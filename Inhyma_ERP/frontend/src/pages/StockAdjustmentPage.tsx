@@ -887,7 +887,7 @@ export function StockAdjustmentPage({
               <div className="adjustment-filter-field">
                 <label htmlFor="filter-adjustment-date" style={{ display: "block", fontSize: "13px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>Adjustment Date Range</label>
                 <DateRangePicker
-                  id="filter-adjustment-date"
+                  id="filter-adjustment-date" data-testid="date-range-input"
                   value={dateRangeFilter}
                   onChange={(val) => setDateRangeFilter(val)}
                   onApply={(val) => {

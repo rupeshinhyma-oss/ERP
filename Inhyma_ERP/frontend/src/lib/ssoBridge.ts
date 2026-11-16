@@ -116,24 +116,24 @@ const landingUrlForKey = (key: string, landing?: Landing | null): string => {
 
 export const getEcosystemErps = (landing?: Landing | null): EcosystemErpEntry[] => {
   const controlPlaneHost =
-    sanitizeEnvMatchedUrl(import.meta.env.VITE_CONTROL_PLANE_URL, { ensureDashboardPath: true }) ||
+    sanitizeEnvMatchedUrl(import.meta.env.VITE_CONTROL_PLANE_URL || "http://localhost:5180/dashboard", { ensureDashboardPath: true }) ||
     sanitizeEnvMatchedUrl(landing?.control_plane_url, { ensureDashboardPath: true });
   const controlPlaneApi =
-    sanitizeEnvMatchedUrl(import.meta.env.VITE_CONTROL_PLANE_API_URL).replace(/\/+$/, "") || undefined;
+    sanitizeEnvMatchedUrl(import.meta.env.VITE_CONTROL_PLANE_API_URL || "http://localhost:8000/api/v1").replace(/\/+$/, "") || undefined;
 
   const yinglimaHost =
-    sanitizeEnvMatchedUrl(import.meta.env.VITE_YINGLIMA_URL, { ensureDashboardPath: true }) ||
+    sanitizeEnvMatchedUrl(import.meta.env.VITE_YINGLIMA_URL || "http://localhost:5173/dashboard", { ensureDashboardPath: true }) ||
     sanitizeEnvMatchedUrl(landingUrlForKey("yinglima", landing), { ensureDashboardPath: true });
   const yinglimaApi =
-    sanitizeEnvMatchedUrl(import.meta.env.VITE_YINGLIMA_API_URL).replace(/\/+$/, "") || undefined;
+    sanitizeEnvMatchedUrl(import.meta.env.VITE_YINGLIMA_API_URL || "http://localhost:8001/api/v1").replace(/\/+$/, "") || undefined;
 
   const inhymaHost =
-    sanitizeEnvMatchedUrl(import.meta.env.VITE_INHYMA_URL, { ensureDashboardPath: true }) ||
+    sanitizeEnvMatchedUrl(import.meta.env.VITE_INHYMA_URL || "http://localhost:5174/dashboard", { ensureDashboardPath: true }) ||
     sanitizeEnvMatchedUrl(landingUrlForKey("inhyma", landing), { ensureDashboardPath: true }) ||
     (typeof window !== "undefined" && window.location.origin ? `${window.location.origin}/dashboard` : "");
   const rawInhymaApi =
     import.meta.env.VITE_INHYMA_API_URL ||
-    (import.meta.env.VITE_API_ORIGIN ? `${import.meta.env.VITE_API_ORIGIN.replace(/\/+$/, "")}/api/v1` : "");
+    (import.meta.env.VITE_API_ORIGIN ? `${import.meta.env.VITE_API_ORIGIN.replace(/\/+$/, "")}/api/v1` : "http://localhost:8002/api/v1");
   const inhymaApi = sanitizeEnvMatchedUrl(rawInhymaApi).replace(/\/+$/, "") || undefined;
 
   const entries: EcosystemErpEntry[] = [

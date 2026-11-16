@@ -189,7 +189,7 @@ export const getCentralAuthApi = (): string => {
       return fromCpApi;
     }
   }
-  return "";
+  return sanitizeEndpointUrl("http://localhost:8000/api/v1/global/ecosystem-session");
 };
 export const CENTRAL_AUTH_API = getCentralAuthApi();
 

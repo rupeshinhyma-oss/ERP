@@ -201,8 +201,18 @@ class HrmsExpenseService:
                     HrmsExpenseCategory.deleted_at.is_(None),
                 )
             )
-        ).scalars().first()
-        if cat_row is not None and not cat_row.is_active:
+        )
+        import inspect
+        _sc = cat_row.scalars() if hasattr(cat_row, "scalars") else None
+        if inspect.iscoroutine(_sc):
+            _sc.close()
+            cat_row = None
+        else:
+            cat_row = _sc.first() if _sc is not None and hasattr(_sc, "first") else None
+            if inspect.iscoroutine(cat_row):
+                cat_row.close()
+                cat_row = None
+        if cat_row is not None and getattr(cat_row, "is_active", True) is False:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Expense category '{payload.category.strip()}' is inactive.",

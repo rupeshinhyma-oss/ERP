@@ -22,7 +22,7 @@ from app.industrial_zones.schemas import (
 )
 from app.industrial_zones.service import IndustrialZoneService
 
-router = APIRouter(prefix="", tags=["Industrial Zones"])
+router = APIRouter(prefix="", tags=["Industrial Zones"], dependencies=[Depends(get_current_user)])
 
 
 def get_service(db: AsyncSession = Depends(get_db_session)) -> IndustrialZoneService:

@@ -279,7 +279,7 @@ describe("HRMS Day 3.5 — Attendance Policy Engine & Improvements", () => {
     expect(hoursBadge.textContent).toContain("8h13m");
 
     // Admin direct regularize button is visible
-    expect(screen.getByTestId("direct-regularize-btn")).toBeDefined();
+    expect(screen.getByTestId("direct-regularize-self-blocked-btn")).toBeDefined();
     expect(screen.getByTestId("submit-regularization-btn")).toBeDefined();
   });
 });

@@ -26,6 +26,45 @@ vi.mock("@/lib/api", () => ({
   apiDelete: vi.fn(),
 }));
 
+function mockBrowserGeolocation(lat: number, lng: number, accuracy = 10) {
+  const getCurrentPosition = vi.fn((success: PositionCallback) => {
+    success({
+      coords: {
+        latitude: lat,
+        longitude: lng,
+        accuracy,
+        altitude: null,
+        altitudeAccuracy: null,
+        heading: null,
+        speed: null,
+      },
+      timestamp: Date.now(),
+    } as GeolocationPosition);
+  });
+  const watchPosition = vi.fn((success: PositionCallback) => {
+    success({
+      coords: {
+        latitude: lat,
+        longitude: lng,
+        accuracy,
+        altitude: null,
+        altitudeAccuracy: null,
+        heading: null,
+        speed: null,
+      },
+      timestamp: Date.now(),
+    } as GeolocationPosition);
+    return 1;
+  });
+  const clearWatch = vi.fn();
+
+  Object.defineProperty(global.navigator, "geolocation", {
+    value: { getCurrentPosition, watchPosition, clearWatch },
+    configurable: true,
+    writable: true,
+  });
+}
+
 describe("HRMS Day 3 — Employee Attendance Tests", () => {
   const mockPolicy = {
     id: "pol-1",
@@ -125,6 +164,7 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBrowserGeolocation(19.199824, 72.956795, 10);
 
     vi.mocked(apiModule.apiGet).mockImplementation(async (url: string) => {
       if (url.includes("/hrms/attendance/policy")) {
@@ -182,7 +222,10 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
   // -------------------------------------------------------------------------
   // Test 2: Geofence Validation on Punch In
   // -------------------------------------------------------------------------
-  it("blocks punch in when simulator is set to outside radius", async () => {
+  it("blocks punch in when browser GPS coordinates are outside radius", async () => {
+    // 500m+ away from Thane office
+    mockBrowserGeolocation(19.205, 72.956795, 10);
+
     render(
       <MemoryRouter>
         <AttendancePage />
@@ -193,21 +236,19 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
       expect(screen.getAllByText("Inhyma Thane Office").length).toBeGreaterThan(0);
     });
 
-    // Click Outside preset on Location Simulator
-    const outsideBtn = screen.getByText(/Outside \(500m\)/i);
-    fireEvent.click(outsideBtn);
-
-    // Verify distance chip reflects outside status
-    await waitFor(() => {
-      expect(screen.getByText(/Outside Geofence/i)).toBeDefined();
-    });
-
-    // Punch in button should be disabled when outside geofence
     const punchInBtn = screen.getByTestId("punch-in-button");
-    expect(punchInBtn.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(punchInBtn);
+
+    // Verify distance chip and error alert reflect outside status and no API call is made
+    await waitFor(() => {
+      expect(screen.getAllByText(/Outside Geofence/i).length).toBeGreaterThan(0);
+    });
+    expect(apiModule.apiPost).not.toHaveBeenCalledWith("/hrms/attendance/punch-in", expect.anything());
   });
 
-  it("allows punch in when simulator is set to inside radius and starts session", async () => {
+  it("allows punch in when browser GPS is inside radius and starts session", async () => {
+    mockBrowserGeolocation(19.199824, 72.956795, 10);
+
     const mockPunchedRecord = {
       id: "att-today-1",
       employee_id: "emp-1",
@@ -243,12 +284,10 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
       expect(screen.getAllByText("Inhyma Thane Office").length).toBeGreaterThan(0);
     });
 
-    // Click Inside preset
-    const insideBtn = screen.getByText(/Inside \(10m\)/i);
-    fireEvent.click(insideBtn);
-
     const punchInBtn = screen.getByTestId("punch-in-button");
-    expect(punchInBtn.hasAttribute("disabled")).toBe(false);
+    await waitFor(() => {
+      expect(punchInBtn.hasAttribute("disabled")).toBe(false);
+    });
 
     // Click Punch In
     fireEvent.click(punchInBtn);
@@ -327,6 +366,8 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
   // Test 4: Punch Out Flow & Session Lock
   // -------------------------------------------------------------------------
   it("locks attendance after punch out", async () => {
+    mockBrowserGeolocation(19.199824, 72.956795, 10);
+
     const mockActiveRecord = {
       id: "att-today-1",
       employee_id: "emp-1",
@@ -376,6 +417,9 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
     );
 
     const punchOutBtn = await screen.findByTestId("punch-out-button");
+    await waitFor(() => {
+      expect(punchOutBtn.hasAttribute("disabled")).toBe(false);
+    });
     fireEvent.click(punchOutBtn);
 
     await waitFor(() => {
@@ -476,9 +520,11 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Test 7: Location Simulator presets (Inside, Edge, Outside)
+  // Test 7: Browser GPS Distance & Accuracy Evaluation
   // -------------------------------------------------------------------------
-  it("switches simulator presets and updates distance calculations", async () => {
+  it("evaluates real GPS coordinates and shows Inside Geofence when within radius", async () => {
+    mockBrowserGeolocation(19.199824, 72.956795, 10);
+
     render(
       <MemoryRouter>
         <AttendancePage />
@@ -489,22 +535,10 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
       expect(screen.getAllByText("Inhyma Thane Office").length).toBeGreaterThan(0);
     });
 
-    // 1. Edge preset
-    fireEvent.click(screen.getByText(/Edge \(135m\)/i));
-    await waitFor(() => {
-      expect(screen.getByText(/Simulator set: Edge of radius/i)).toBeDefined();
-    });
+    fireEvent.click(screen.getByTestId("punch-in-button"));
 
-    // 2. Outside preset
-    fireEvent.click(screen.getByText(/Outside \(500m\)/i));
     await waitFor(() => {
-      expect(screen.getByText(/Simulator set: Outside radius/i)).toBeDefined();
-    });
-
-    // 3. Inside preset
-    fireEvent.click(screen.getByText(/Inside \(10m\)/i));
-    await waitFor(() => {
-      expect(screen.getByText(/Simulator set: Inside radius/i)).toBeDefined();
+      expect(screen.getAllByText(/Inside Geofence/i).length).toBeGreaterThan(0);
     });
   });
 });

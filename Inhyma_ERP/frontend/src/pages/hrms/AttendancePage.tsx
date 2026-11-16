@@ -1006,6 +1006,12 @@ export function AttendancePage() {
     }
   }, [acquireFreshGps]);
 
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      void requestRealGps();
+    }
+  }, [requestRealGps]);
+
   // Simulator Presets
   const applySimulator = (mode: "inside" | "edge" | "outside") => { void applySimulator;
     if (!office) return;
@@ -2158,7 +2164,7 @@ export function AttendancePage() {
                     </div>
                   )}
 
-                  {calendarViewMode === "individual" && isPrivileged && employees.length > 0 && (
+                  {calendarViewMode === "individual" && isPrivileged && (
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                       <label htmlFor="attendance-emp-select" style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
                         Employee:

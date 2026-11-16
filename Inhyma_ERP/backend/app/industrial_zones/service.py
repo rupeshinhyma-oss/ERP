@@ -71,7 +71,7 @@ class IndustrialZoneService:
 
         zone_data = payload.model_dump()
         zone_data["zone_name"] = name
-        return await self.repo.create(zone_data)
+        return await self.repo.create(**zone_data)
 
     async def update_zone(self, zone_id: uuid.UUID, payload: IndustrialZoneUpdate) -> IndustrialZone:
         zone = await self.get_zone(zone_id)
@@ -87,12 +87,13 @@ class IndustrialZoneService:
                 )
             update_data["zone_name"] = name
 
-        updated = await self.repo.update(zone, update_data)
+        updated = await self.repo.update(zone, **update_data)
         return updated
 
     async def delete_zone(self, zone_id: uuid.UUID) -> bool:
         zone = await self.get_zone(zone_id)
-        return await self.repo.soft_delete(zone)
+        await self.repo.delete(zone)
+        return True
 
     async def bulk_delete(self, ids: list[uuid.UUID]) -> int:
         count = 0
@@ -100,7 +101,7 @@ class IndustrialZoneService:
             try:
                 zone = await self.repo.get_by_id(zid)
                 if zone:
-                    await self.repo.soft_delete(zone)
+                    await self.repo.delete(zone)
                     count += 1
             except Exception:
                 continue

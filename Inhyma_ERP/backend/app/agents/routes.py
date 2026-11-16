@@ -23,7 +23,7 @@ from app.agents.service import AgentService
 from app.auth.dependencies import CurrentUser, get_current_user
 from app.database.session import get_db_session
 
-router = APIRouter(prefix="", tags=["Agents"])
+router = APIRouter(prefix="", tags=["Agents"], dependencies=[Depends(get_current_user)])
 
 
 def get_service(db: AsyncSession = Depends(get_db_session)) -> AgentService:

@@ -236,7 +236,11 @@ async def push_password_to_erp_main(email: str | None, new_password: str) -> boo
     the local change already succeeded, and sign-in falls back to a central check on every ERP.
     """
     try:
-        creds = settings.get_expected_erp_main_credentials()
+        creds = [
+            c
+            for c in (settings.ERP_MAIN_SERVICE_CREDENTIAL, settings.FEDERATION_SERVICE_CREDENTIAL)
+            if c and "CHANGE-ME" not in c
+        ]
         if not creds or not email or not new_password:
             return False
         url = f"{settings.ERP_MAIN_API_BASE_URL.rstrip('/')}/internal/users/password"
@@ -259,7 +263,11 @@ async def push_profile_to_erp_main(email: str | None, display_name: str | None) 
     credential is configured.
     """
     try:
-        creds = settings.get_expected_erp_main_credentials()
+        creds = [
+            c
+            for c in (settings.ERP_MAIN_SERVICE_CREDENTIAL, settings.FEDERATION_SERVICE_CREDENTIAL)
+            if c and "CHANGE-ME" not in c
+        ]
         if not creds or not email or not display_name or not display_name.strip():
             return False
         base = (settings.ERP_MAIN_API_BASE_URL or "").strip().rstrip("/")

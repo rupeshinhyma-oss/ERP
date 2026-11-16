@@ -827,7 +827,7 @@ async def _load_discount_enrichment_maps(
     return so_map, comp_map, gp_map
 
 
-@router.get("/sales/discount-payments", summary="List discount payments")
+@router.get("/sales/discount-payments", summary="List discount payments", dependencies=[Depends(get_current_user)])
 async def list_discount_payments(
     request: Request,
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -933,7 +933,7 @@ async def list_discount_payments(
         )
 
 
-@router.post("/sales/discount-payments", status_code=status.HTTP_201_CREATED, summary="Create a discount payment")
+@router.post("/sales/discount-payments", status_code=status.HTTP_201_CREATED, summary="Create a discount payment", dependencies=[Depends(get_current_user)])
 async def create_discount_payment(
     payload: DiscountPaymentCreate,
     request: Request,
@@ -1006,7 +1006,7 @@ async def create_discount_payment(
         )
 
 
-@router.patch("/sales/discount-payments/{payment_id}", summary="Record settlement or adjustment for a discount payment")
+@router.patch("/sales/discount-payments/{payment_id}", summary="Record settlement or adjustment for a discount payment", dependencies=[Depends(get_current_user)])
 async def update_discount_payment_settlement(
     payment_id: str,
     payload: dict,
@@ -1289,9 +1289,9 @@ _DELETED_ORDERS_SEED = [
 ]
 
 
-@router.get("/sales/deleted-orders", summary="List deleted / cancelled orders")
-@router.get("/delete_order_report/list", summary="Alias for deleted orders report")
-@router.get("/delete-order-report/list", summary="Hyphenated alias for deleted orders report matching documentation")
+@router.get("/sales/deleted-orders", summary="List deleted / cancelled orders", dependencies=[Depends(get_current_user)])
+@router.get("/delete_order_report/list", summary="Alias for deleted orders report", dependencies=[Depends(get_current_user)])
+@router.get("/delete-order-report/list", summary="Hyphenated alias for deleted orders report matching documentation", dependencies=[Depends(get_current_user)])
 async def list_deleted_orders(
     request: Request,
     warehouse: Optional[str] = Query(None),
@@ -1366,9 +1366,9 @@ async def list_deleted_orders(
     )
 
 
-@router.post("/sales/deleted-orders/{order_id}/restore", summary="Restore a deleted order")
-@router.post("/delete_order_report/{order_id}/restore", summary="Alias to restore a deleted order")
-@router.post("/delete-order-report/{order_id}/restore", summary="Alias to restore a deleted order")
+@router.post("/sales/deleted-orders/{order_id}/restore", summary="Restore a deleted order", dependencies=[Depends(get_current_user)])
+@router.post("/delete_order_report/{order_id}/restore", summary="Alias to restore a deleted order", dependencies=[Depends(get_current_user)])
+@router.post("/delete-order-report/{order_id}/restore", summary="Alias to restore a deleted order", dependencies=[Depends(get_current_user)])
 async def restore_deleted_order(
     order_id: str,
     request: Request,
