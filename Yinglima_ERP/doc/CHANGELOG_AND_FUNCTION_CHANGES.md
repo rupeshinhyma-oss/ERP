@@ -3,6 +3,10 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 43. Suppliers Table — Clean Emoji-Free Cells, 2-Line Wrap & Hover Popover (`ItemPopoverCell.tsx`, `Suppliers.tsx`)
+- **Multi-Line, Single-Item Popover & Optional Badge Icon (`ItemPopoverCell.tsx`):** Added optional `maxLines` and `showSinglePopover` props to `ItemPopoverCell` (sharing `renderPopoverPortal`), guarded `badgeIcon` so empty strings render clean `+N` pills without emojis, and added `maxLines` to `TextPopoverCell`.
+- **Clean Suppliers Table Columns (`Suppliers.tsx`):** Removed `🏷️`, `📂`, `📦`, and `📍` emojis from Brand pills, `Category & Sub-Category` (`width: 215px`), `Products Supplied & Secondary` (`width: 240px`), and `+N` badges, while enabling 2-line wrapping (`maxLines: 2`) and `showSinglePopover` across both columns.
+
 ### 42. Master Production Readiness Remediation — Security, Finance, Migrations, Reliability & Polish (2026-11-28)
 - **P0 Security (`BUG-001`, `BUG-002`, `BUG-004`, `BUG-005`, `BUG-006`):**
   - Restored Argon2id password hashing (`auth/security.py`, `auth/service.py`) with race-safe conditional rehashing of legacy plaintext passwords on successful login.

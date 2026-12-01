@@ -348,13 +348,13 @@
 
 3. **COMPANY NAME:** Clickable company title opening the Detail Side Drawer.
 
-4. **PRODUCT CATEGORY:** Category badge with `+N` expander popover.
+4. **PRODUCT CATEGORY:** Category name with 2-line wrap and clean `+N` expander popover (emoji-free).
 
-5. **KEY STRENGTH SUB-CATEGORY:** Sub-category badges with popover.
+5. **KEY STRENGTH SUB-CATEGORY:** Sub-category name (`↳` prefix) with 2-line wrap and clean `+N` popover (emoji-free).
 
-6. **PRODUCTS SUPPLIED:** Linked product names with popover.
+6. **PRODUCTS SUPPLIED:** Linked product names with 2-line wrap (`215px` width) and hover/click popover for long single items or `+N` multiple items.
 
-7. **SECONDARY PRODUCTS:** Truncated text cell with view popover.
+7. **SECONDARY PRODUCTS:** 2-line wrapped text (`48` char threshold / `215px` width) with view popover for longer descriptions.
 
 8. **COUNTRY:** Country name.
 
