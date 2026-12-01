@@ -105,10 +105,16 @@ class ErpServiceIdentityService:
         )
         return created, bearer_token
 
-    async def revoke(self, credential_id: uuid.UUID, *, actor: PlatformAdmin) -> ErpServiceCredential:
+    async def revoke(
+        self,
+        credential_id: uuid.UUID,
+        *,
+        actor: PlatformAdmin,
+        erp_instance_id: uuid.UUID | None = None,
+    ) -> ErpServiceCredential:
         """Revoke a service credential. The row remains, with `revoked_at` set."""
         credential = await self.credential_repository.get_by_id(credential_id)
-        if credential is None:
+        if credential is None or (erp_instance_id is not None and credential.erp_instance_id != erp_instance_id):
             raise NotFoundException(f"No service credential found with id {credential_id}.")
 
         credential.revoked_at = datetime.now(timezone.utc)

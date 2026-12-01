@@ -269,14 +269,15 @@ describe("Enterprise Tasks Audit Remediation UI Tests (BUG-12, BUG-16, BUG-17, B
       );
       expect(keyWarnings.length).toBe(0);
 
-      // BUG-17: Switch to Kanban -> both REVIEW and PENDING_APPROVAL columns & cards visible + truncation banner shown
+      // BUG-17 (Updated): Switch to Kanban -> 5 active columns (In Review present, Pending Approval column retired),
+      // legacy notice banner preserves visibility of historical PENDING_APPROVAL records without silent remapping, + truncation banner shown
       fireEvent.click(screen.getByRole("button", { name: /Kanban/i }));
       await waitFor(() => expect(screen.getByTestId("tasks-truncation-banner")).toBeTruthy());
       expect(screen.getByText(/Showing first 2 of 350 matching tasks/i)).toBeTruthy();
-      expect(screen.getByText("In Review")).toBeTruthy();
-      expect(screen.getByText("Pending Approval")).toBeTruthy();
+      expect(screen.getByTestId("kanban-column-REVIEW")).toBeTruthy();
+      expect(screen.queryByTestId("kanban-column-PENDING_APPROVAL")).toBeNull();
       expect(screen.getByText("In Review Task")).toBeTruthy();
-      expect(screen.getByText("Pending Approval Task")).toBeTruthy();
+      expect(screen.getByTestId("legacy-pending-approval-banner")).toBeTruthy();
     } finally {
       consoleErrorSpy.mockRestore();
     }

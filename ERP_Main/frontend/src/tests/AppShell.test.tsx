@@ -201,7 +201,9 @@ describe("AppShell: where a signed-in Global User belongs is ERP_Main's live dec
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
     const url = new URL(String(assign.mock.calls[0][0]));
     expect(url.origin + url.pathname).toBe("https://inh.example.com/dashboard");
-    expect(JSON.parse(atob(url.searchParams.get("sso_handover")!)).allowed_erps).toEqual(["inhyma"]);
+    expect(url.searchParams.get("sso_handover")).toBeNull();
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
+    expect(JSON.parse(atob(hashParams.get("sso_handover")!)).allowed_erps).toEqual(["inhyma"]);
   });
 
   it("no usable ERP -> stays on the dashboard, with NO endless spinner (even if a membership row exists)", async () => {

@@ -188,7 +188,7 @@ async def get_currency_rates_endpoint(
 @router.post("/rates/sync", summary="Synchronize currency rates from Frankfurter/ECB API")
 async def sync_currency_rates_endpoint(
     request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_any_permission("currency.update", "currency.manage")),
 ) -> dict:
     """Trigger an immediate live sync of exchange rates."""
     from app.common.currency import sync_currency_rates_to_db

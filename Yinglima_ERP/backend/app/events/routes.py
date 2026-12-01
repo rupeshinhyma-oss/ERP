@@ -76,14 +76,17 @@ def _authorize_channel(channel: str, current_user: CurrentUser) -> str | None:
             return "You may only subscribe to your own user channel."
         return None
 
+    from app.events.channels import NOTIFICATIONS_CHANNEL
+
+    if channel == NOTIFICATIONS_CHANNEL:
+        return None
+
+    if current_user.is_super_admin or "*" in (current_user.permissions or ()):
+        return None
+
     required_permission = permission_required_for_channel(channel)
     if required_permission is None:
-        # Either an explicitly permission-less channel (e.g.
-        # "notifications") or an entity-specific channel not yet governed
-        # by its own rule -- see permission_required_for_channel's
-        # docstring for why this defaults open rather than closed in
-        # Phase 1.
-        return None
+        return "Subscription to unmapped or restricted channel is not permitted."
     if required_permission not in current_user.permissions:
         return f"This channel requires the {required_permission!r} permission."
     return None

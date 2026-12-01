@@ -393,10 +393,12 @@ def create_application() -> FastAPI:
     app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
+    cors_origins = settings.cors_allowed_origins_list
+    cors_allow_credentials = settings.CORS_ALLOW_CREDENTIALS and "*" not in cors_origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_allowed_origins_list,
-        allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
+        allow_origins=cors_origins,
+        allow_credentials=cors_allow_credentials,
         allow_methods=settings.cors_allowed_methods_list,
         allow_headers=settings.cors_allowed_headers_list,
     )
@@ -420,11 +422,38 @@ def create_application() -> FastAPI:
     (uploads_dir / "private" / "financial_planning").mkdir(parents=True, exist_ok=True)
     (uploads_dir / "private" / "cargo_overview").mkdir(parents=True, exist_ok=True)
 
+    _PRIVATE_SUBFOLDER_PERMS: dict[str, set[str]] = {
+        "quotations": {
+            "crm.view", "crm.leads.view", "crm.quotations.view",
+            "saleorder.view", "proforma.view", "inquiry.view",
+        },
+        "sales_po": {
+            "saleorder.view", "saleorder.accounts", "saleorder.approve",
+            "saleorder.update", "proforma.view",
+        },
+        "sales_tally_bills": {
+            "saleorder.view", "saleorder.accounts", "saleorder.approve",
+            "saleorder.update", "proforma.view",
+        },
+        "financial_planning": {
+            "report.view", "purchase.view", "saleorder.view",
+            "saleorder.accounts", "saleorder.approve",
+        },
+        "cargo_overview": {"cargo_overview.view", "report.view"},
+        "purchases": {
+            "purchase.view", "importpurchase.view", "importpurchase.manage",
+            "localpurchase.view", "localpurchase.download", "localpurchase.manage",
+        },
+    }
+
     @app.get("/uploads/quotations/{filename}", summary="Download quotation attachment (authenticated)")
     async def download_quotation_attachment(
         filename: str,
-        _current_user: CurrentUser = Depends(get_current_user),
+        current_user: CurrentUser = Depends(get_current_user),
     ):
+        perms = set(current_user.permissions or ())
+        if not (current_user.is_admin or "*" in perms or (perms & _PRIVATE_SUBFOLDER_PERMS["quotations"])):
+            raise HTTPException(status_code=403, detail="Insufficient permissions to access quotation attachments.")
         clean = sanitize_filename(filename)
         target = uploads_dir / "private" / "quotations" / clean
         if not target.is_file():
@@ -432,9 +461,16 @@ def create_application() -> FastAPI:
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Quotation attachment not found.")
         base_path = uploads_dir.resolve()
-        if not str(target.resolve()).startswith(str(base_path)):
+        if not target.resolve().is_relative_to(base_path):
             raise HTTPException(status_code=400, detail="Invalid path traversal.")
-        return FileResponse(target)
+        return FileResponse(
+            target,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/uploads/private/{subfolder}/{filename}", summary="Download private file (authenticated)")
     async def download_private_file(
@@ -451,7 +487,7 @@ def create_application() -> FastAPI:
         if not raw_token:
             raise HTTPException(status_code=401, detail="Authentication credentials were not provided.")
         try:
-            await auth_service.verify_access_token(raw_token)
+            current_user = await auth_service.verify_access_token(raw_token)
         except Exception as exc:
             raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
 
@@ -466,9 +502,17 @@ def create_application() -> FastAPI:
                 detail="Confidential HRMS attachments must be accessed via the authorized HRMS endpoint.",
             )
 
+        required_perms = _PRIVATE_SUBFOLDER_PERMS.get(clean_sub)
+        if required_perms is None:
+            raise HTTPException(status_code=403, detail="Access to this private attachment folder is not permitted.")
+        user_perms = set(getattr(current_user, "permissions", None) or ())
+        is_admin = bool(getattr(current_user, "is_admin", False) or getattr(current_user, "is_super_admin", False))
+        if not (is_admin or "*" in user_perms or (user_perms & required_perms)):
+            raise HTTPException(status_code=403, detail="Insufficient permissions to access this private file.")
+
         target = (uploads_dir / "private" / clean_sub / clean_file).resolve()
         base_path = (uploads_dir / "private").resolve()
-        if not str(target).startswith(str(base_path)):
+        if not target.is_relative_to(base_path):
             raise HTTPException(status_code=400, detail="Invalid path traversal.")
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Private file not found.")

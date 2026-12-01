@@ -127,8 +127,12 @@ async def test_password_changed_in_an_erp_is_stored_centrally_and_pushed_to_the_
     assert r.json()["data"]["stored"] is True
     assert seen.get("inhyma") == "FromYinglima#1" and "yinglima" not in seen  # fan-out skips the source ERP
     async with engine_module._sessionmaker() as s:
+        from app.global_auth.models import GlobalUserCredential
+        from app.global_auth.security import verify_password
         u = await s.scalar(select(GlobalUser).where(GlobalUser.primary_email == "pw2@example.com"))
-        assert u.metadata_json["default_password"] == "FromYinglima#1"
+        assert "default_password" not in (u.metadata_json or {})
+        cred = await s.scalar(select(GlobalUserCredential).where(GlobalUserCredential.global_user_id == u.id))
+        assert cred is not None and verify_password("FromYinglima#1", cred.password_hash)
     # and the new central password is what signs the user in now
     es._ECOSYSTEM_SESSION_STORE.clear()
     assert (await client.post(EST, json={"email": "pw2@example.com", "password": "FromYinglima#1", "source_erp": "x"})).status_code == 200

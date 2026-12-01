@@ -1061,9 +1061,9 @@ export function FinancialReportPage() {
                   fontWeight: 600,
                   color: "#334155",
                 }}
-                title="Live USD to RMB conversion rate used for dual-currency equivalents"
+                title="Live spot USD→RMB rate (used for Local Purchases & Agent Freight). Sale Orders use each order's locked FX rate when set."
               >
-                1 USD = ¥{report.usd_to_rmb_rate.toFixed(2)} RMB
+                Spot FX: 1 USD = ¥{report.usd_to_rmb_rate.toFixed(2)} RMB
               </span>
             ) : null}
 

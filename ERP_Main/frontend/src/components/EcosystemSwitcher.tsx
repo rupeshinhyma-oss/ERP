@@ -15,6 +15,10 @@ interface EcosystemSwitcherProps {
   organizationName?: string;
 }
 
+// Circuit-break/cache peer public-name probes per apiUrl so offline spokes aren't hammered on every mount (AUD-013)
+const PEER_PROBE_COOLDOWN_MS = 5 * 60 * 1000;
+const peerProbeTimestamps = new Map<string, number>();
+
 export function EcosystemSwitcher({ currentKey = "control-plane", organizationName }: EcosystemSwitcherProps) {
   const { userType, memberships } = useGlobalSession();
   const [open, setOpen] = useState(false);
@@ -65,10 +69,17 @@ export function EcosystemSwitcher({ currentKey = "control-plane", organizationNa
 
   useEffect(() => {
     let cancelled = false;
+    const now = Date.now();
     getEcosystemErps(landing).forEach(async (erp) => {
       if (erp.key === currentKey || erp.key === "control-plane" || !erp.apiUrl) return;
+      const lastAttempt = peerProbeTimestamps.get(erp.apiUrl) ?? 0;
+      if (now - lastAttempt < PEER_PROBE_COOLDOWN_MS) return;
+      peerProbeTimestamps.set(erp.apiUrl, now);
+
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
       try {
-        const resp = await fetch(`${erp.apiUrl}/organizations/public`);
+        const resp = await fetch(`${erp.apiUrl}/organizations/public`, { signal: controller?.signal });
         if (resp.ok) {
           const body = await resp.json();
           const compName = body?.data?.company_name;
@@ -78,7 +89,9 @@ export function EcosystemSwitcher({ currentKey = "control-plane", organizationNa
           }
         }
       } catch {
-        /* peer may be offline; retain cached name */
+        /* peer may be offline; cooldown prevents hammering while retaining cached name */
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     });
     return () => {

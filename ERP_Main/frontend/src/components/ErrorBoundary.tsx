@@ -48,10 +48,19 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       >
         <div
           className="error-banner"
-          style={{ textAlign: "left", marginBottom: "16px" }}
+          role="alert"
+          style={{
+            textAlign: "left",
+            marginBottom: "16px",
+            padding: "16px",
+            borderRadius: "8px",
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#991b1b",
+          }}
         >
-          <strong>{this.props.title || "Something went wrong."}</strong>
-          <div style={{ marginTop: "6px", opacity: 0.85 }}>
+          <strong style={{ display: "block", color: "#7f1d1d" }}>{this.props.title || "Something went wrong."}</strong>
+          <div style={{ marginTop: "6px", color: "#991b1b" }}>
             {error.message || "An unexpected error occurred while rendering this page."}
           </div>
         </div>

@@ -2193,6 +2193,12 @@ class TaskRepository(BaseRepository[Task]):
                     TaskRecurringSchedule.assignee_id == scoped_user_id,
                     TaskRecurringSchedule.manager_id == scoped_user_id,
                     TaskRecurringSchedule.created_by == scoped_user_id,
+                    exists(
+                        select(1).where(
+                            TaskAssignmentHistory.recurring_schedule_id == TaskRecurringSchedule.id,
+                            TaskAssignmentHistory.user_id == scoped_user_id,
+                        )
+                    ),
                 ])
             if scoped_department_user_ids:
                 dept_clauses.extend([
@@ -2209,6 +2215,12 @@ class TaskRepository(BaseRepository[Task]):
                     TaskRecurringSchedule.assignee_id == scoped_user_id,
                     TaskRecurringSchedule.manager_id == scoped_user_id,
                     TaskRecurringSchedule.created_by == scoped_user_id,
+                    exists(
+                        select(1).where(
+                            TaskAssignmentHistory.recurring_schedule_id == TaskRecurringSchedule.id,
+                            TaskAssignmentHistory.user_id == scoped_user_id,
+                        )
+                    ),
                 )
             )
         if department:

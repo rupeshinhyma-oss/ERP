@@ -18,15 +18,23 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from fastapi import HTTPException, status
 from sqlalchemy import update
 
+from app.core.config import settings
 from app.core.exceptions import ConflictException, ForbiddenException, UnauthorizedException
 from app.global_audit.models import AuditActorType, AuditEventType
 from app.global_audit.service import GlobalAuditService
+from app.global_auth.rate_limit import RateLimiter
 from app.platform_auth.models import PlatformAdmin, PlatformAdminRole
 from app.platform_auth.repository import PlatformAdminRepository
 from app.platform_auth.schemas import PlatformAdminCreate
 from app.platform_auth.security import create_platform_access_token, hash_password, needs_rehash, verify_password
+
+_platform_admin_login_limiter = RateLimiter(
+    max_attempts=settings.GLOBAL_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.GLOBAL_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+)
 
 
 class PlatformAuthService:
@@ -80,6 +88,12 @@ class PlatformAuthService:
 
     async def _authenticate(self, *, email: str, password: str) -> PlatformAdmin:
         """Check the credentials (identical error for unknown admin and wrong password) and return the admin."""
+        rate_key = f"platform_admin:{(email or '').strip().lower()}"
+        if not _platform_admin_login_limiter.check_and_record(rate_key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts. Please wait and try again.",
+            )
         admin = await self.repository.get_by_email(email)
         if admin is None or not admin.is_active or not verify_password(password, admin.password_hash):
             await self.audit.record(
@@ -87,16 +101,9 @@ class PlatformAuthService:
                 actor_type=AuditActorType.HUMAN_ADMIN,
                 actor_label=email,
             )
-            # Explicitly commit here: the exception raised immediately
-            # below would otherwise make `get_db_session()`'s dependency
-            # roll back this whole request's session on the way out,
-            # silently discarding the audit entry just written above.
-            # Discovered as a real, pre-existing bug during Phase 4
-            # (the identical pattern in app.global_auth.service.login
-            # surfaced it first) -- failed platform-admin logins were
-            # never actually reaching the audit log before this fix.
             await self.repository.db.commit()
             raise UnauthorizedException("Invalid email or password.")
+        _platform_admin_login_limiter.reset(rate_key)
         # BUG-001: Safe conditional Argon2id upgrade on successful legacy login.
         stored_hash = admin.password_hash
         if stored_hash and needs_rehash(stored_hash):

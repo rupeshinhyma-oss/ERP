@@ -18,7 +18,7 @@ from app.auth.dependencies import get_auth_service, get_current_user
 from app.auth.service import AuthService, CurrentUser
 from app.common import workflow as wf
 from app.common.storage import guess_content_type, save_uploaded_file
-from app.core.exceptions import AppException, BadRequestException, ConflictException, NotFoundException
+from app.core.exceptions import AppException, BadRequestException, ConflictException, ForbiddenException, NotFoundException
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
 from app.inventory import stock_service
@@ -28,9 +28,14 @@ from app.purchase import costing
 from app.purchase.common import load_parties, party_fields, by_product, check_future, move_stock, product_defaults, resolve_supplier
 from app.purchase.models import ImportPurchase, ImportPurchaseItem
 from app.purchase.schemas import ImportPreviewIn, ImportPurchaseIn, StatusUpdate, fmt_date, parse_date
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/purchase/import-orders", tags=["Purchase - Import"])
 GROUP = "purchase.import.status"
+_IMPORT_VIEW_PERMS = ("purchase.view", "importpurchase.view", "importpurchase.manage")
+_IMPORT_CREATE_PERMS = ("purchase.create", "importpurchase.create", "importpurchase.manage")
+_IMPORT_UPDATE_PERMS = ("purchase.update", "importpurchase.update", "importpurchase.manage")
+_IMPORT_DELETE_PERMS = ("purchase.delete", "importpurchase.delete", "importpurchase.manage")
 
 ITEM_FIELDS = (
     "product_name product_code uom quantity pkg_unit_cbm pkg_qty item_total_cbm unit_rate_usd unit_rate_inr item_total_usd "
@@ -177,7 +182,7 @@ async def list_import_purchases(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=500),
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    _user: CurrentUser = Depends(require_any_permission(*_IMPORT_VIEW_PERMS)),
 ) -> dict:
     rules = await wf.load_status_rules(db, GROUP)
     base = select(ImportPurchase).where(ImportPurchase.deleted_at.is_(None))
@@ -220,7 +225,7 @@ async def preview_import_purchase(
     payload: ImportPreviewIn,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    _user: CurrentUser = Depends(require_any_permission(*_IMPORT_VIEW_PERMS)),
 ) -> dict:
     """Runs the exact formulas used on save, so the form never shows a number the server would not store."""
     lines = []
@@ -342,7 +347,7 @@ async def import_import_purchases(
     request: Request,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_CREATE_PERMS)),
 ) -> dict:
     raw_bytes = await file.read()
     rows = parse_rows_from_file(file.filename or "import.csv", raw_bytes)
@@ -588,7 +593,10 @@ async def import_import_purchases(
 
 @router.get("/{purchase_id}", summary="Get an import purchase")
 async def get_import_purchase(
-    purchase_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session), _user: CurrentUser = Depends(get_current_user)
+    purchase_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+    _user: CurrentUser = Depends(require_any_permission(*_IMPORT_VIEW_PERMS)),
 ) -> dict:
     return build_success_response(data=(await _present(db, [await _get(db, purchase_id)]))[0], request_id=_rid(request))
 
@@ -598,7 +606,7 @@ async def create_import_purchase(
     payload: ImportPurchaseIn,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_CREATE_PERMS)),
 ) -> dict:
     rules = await wf.load_status_rules(db, GROUP)
     supplier, warehouse, result = await _prepare(db, payload, None)
@@ -620,13 +628,11 @@ async def update_import_purchase(
     payload: ImportPurchaseIn,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_UPDATE_PERMS)),
 ) -> dict:
     record = await _get(db, purchase_id)
     rules = await wf.load_status_rules(db, GROUP)
-    # Late Expense Inward Editing allows editing expenses on received consignments, but closed consignments are locked
-    if record.status != "received":
-        wf.check_editable(rules, record.status, user)
+    wf.check_editable(rules, record.status, user, admin_permission="importpurchase.manage")
     supplier, warehouse, result = await _prepare(db, payload, record)
 
     old_warehouse = await stock_service.get_warehouse(db, record.warehouse)
@@ -662,12 +668,12 @@ async def update_import_status(
     payload: StatusUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_UPDATE_PERMS)),
 ) -> dict:
     record = await _get(db, purchase_id)
     rules = await wf.load_status_rules(db, GROUP)
     target = payload.status.strip().lower()
-    wf.check_transition(rules, record.status, target, user, payload.reason)
+    wf.check_transition(rules, record.status, target, user, payload.reason, admin_permission="importpurchase.manage")
     now = datetime.now(timezone.utc)
     record.status = target
     if target == "confirmed":
@@ -683,10 +689,13 @@ async def update_import_status(
 
 @router.delete("/{purchase_id}", summary="Delete an import purchase (reverses its stock)")
 async def delete_import_purchase(
-    purchase_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session), user: CurrentUser = Depends(get_current_user)
+    purchase_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_DELETE_PERMS)),
 ) -> dict:
     record = await _get(db, purchase_id)
-    wf.check_deletable(await wf.load_status_rules(db, GROUP), record.status, user)
+    wf.check_deletable(await wf.load_status_rules(db, GROUP), record.status, user, admin_permission="importpurchase.manage")
     if record.stock_applied:
         await move_stock(db, record.warehouse, [(i.product_name, i.quantity) for i in record.items], -1)
         record.stock_applied = False
@@ -701,10 +710,10 @@ async def upload_import_bill(
     request: Request,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_UPDATE_PERMS)),
 ) -> dict:
     record = await _get(db, purchase_id)
-    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user)
+    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user, admin_permission="importpurchase.manage")
     url, _stored = await save_uploaded_file(
         content=await file.read(), original_filename=file.filename or "invoice", bucket="purchase-bills",
         local_subfolder="purchases", content_type=file.content_type,
@@ -717,10 +726,13 @@ async def upload_import_bill(
 
 @router.delete("/{purchase_id}/bill", summary="Remove the attached invoice")
 async def delete_import_bill(
-    purchase_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session), user: CurrentUser = Depends(get_current_user)
+    purchase_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+    user: CurrentUser = Depends(require_any_permission(*_IMPORT_UPDATE_PERMS)),
 ) -> dict:
     record = await _get(db, purchase_id)
-    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user)
+    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user, admin_permission="importpurchase.manage")
     record.bill_file_url = record.bill_file_name = None
     await db.flush()
     await db.refresh(record, attribute_names=["items"])
@@ -743,9 +755,17 @@ async def get_import_bill_file(
     if not raw_token:
         raise HTTPException(status_code=401, detail="Authentication credentials were not provided.")
     try:
-        await auth_service.verify_access_token(raw_token)
+        user = await auth_service.verify_access_token(raw_token)
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
+
+    perms = set(user.permissions or ())
+    if not (
+        user.is_admin
+        or "*" in perms
+        or bool(perms & {"purchase.view", "importpurchase.view", "importpurchase.download", "importpurchase.manage"})
+    ):
+        raise ForbiddenException("Viewing or downloading import purchase invoice files requires purchase view permission.")
 
     record = await _get(db, purchase_id)
     if not record.bill_file_url:
@@ -755,11 +775,13 @@ async def get_import_bill_file(
         return RedirectResponse(url=record.bill_file_url)
 
     clean_name = Path(record.bill_file_url).name
-    target = (Path("uploads") / "private" / "purchases" / clean_name).resolve()
-    if not target.is_file():
-        target = (Path("uploads") / "purchases" / clean_name).resolve()
-    if not target.is_file():
-        raise NotFoundException("Attached invoice file not found on disk.")
+    private_base = (Path("uploads") / "private" / "purchases").resolve()
+    legacy_base = (Path("uploads") / "purchases").resolve()
+    target = (private_base / clean_name).resolve()
+    if not target.is_relative_to(private_base) or not target.is_file():
+        target = (legacy_base / clean_name).resolve()
+        if not target.is_relative_to(legacy_base) or not target.is_file():
+            raise NotFoundException("Attached invoice file not found on disk.")
 
     ext = target.suffix.lower().lstrip(".")
     media_type = guess_content_type(target.name)
@@ -767,5 +789,15 @@ async def get_import_bill_file(
         media_type = "application/pdf"
 
     disp = "attachment" if download else "inline"
-    return FileResponse(target, media_type=media_type, filename=record.bill_file_name or target.name, content_disposition_type=disp)
+    return FileResponse(
+        target,
+        media_type=media_type,
+        filename=record.bill_file_name or target.name,
+        content_disposition_type=disp,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 

@@ -374,7 +374,8 @@ async def test_report_definitions_catalog(admin_client):
     assert buyer_report["status"] == "AVAILABLE"
     supplier_report = next((r for r in data if r["report_key"] == "global_supplier_summary"), None)
     assert supplier_report is not None
-    assert supplier_report["is_available"] is False
+    assert supplier_report["is_available"] is True
+    assert supplier_report["status"] == "AVAILABLE"
 
 
 async def test_list_my_export_jobs(admin_client):

@@ -588,3 +588,10 @@ The supplier list search bar (`placeholder="Search company, country, contact, ci
 5. **Products & Categories:**
    - Matches linked product categories, sub-categories, and catalogue products (`product_name`, `product_code`, `product_name_tally`, `product_name_invoice`).
 
+
+---
+
+## Production Readiness Targeted Remediation (2026-11-30)
+
+- **Supplier Media Upload Validation (`AUD-040` — `suppliers/routes.py`):**
+  - Applied unified file size, extension allowlist, and magic-byte verification on `POST /api/v1/suppliers/upload-media`, blocking SVG/HTML Stored XSS payloads.

@@ -33,6 +33,7 @@ from app.integration.routes import admin_router as integration_admin_router
 from app.integration.routes import internal_router as integration_internal_router
 from app.platform_auth.routes import router as platform_auth_router
 from app.platform_authz.routes import router as platform_authz_router
+from app.platform_settings.routes import router as platform_settings_router
 from app.reporting.routes import router as reporting_router
 from app.service_identity.routes import router as service_identity_router
 from app.sync_policy.routes import router as sync_policy_router
@@ -57,6 +58,7 @@ api_router.include_router(federation_discovery_router)
 api_router.include_router(federation_client_router)
 api_router.include_router(federation_flow_router)
 api_router.include_router(platform_authz_router)
+api_router.include_router(platform_settings_router)
 api_router.include_router(integration_internal_router)
 api_router.include_router(integration_admin_router)
 api_router.include_router(reporting_router)

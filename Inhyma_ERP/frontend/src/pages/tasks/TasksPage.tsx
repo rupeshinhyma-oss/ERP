@@ -24,6 +24,7 @@ import type {
 import { isTaskOverdue } from "@/types/tasks";
 import { CreateTaskModal } from "./CreateTaskModal";
 import { EscalateTaskModal } from "./EscalateTaskModal";
+import { PutTaskOnHoldModal, type PutTaskOnHoldConfirmPayload } from "./PutTaskOnHoldModal";
 import { TaskDrawer } from "./TaskDrawer";
 import { RecurringTasksTab } from "./RecurringTasksTab";
 import { getTaskIdFromSearchParams } from "@/lib/tasksDeepLink";
@@ -120,14 +121,13 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
   REVIEW: "In Review",
   DONE: "Completed",
   ON_HOLD: "⏸️ On Hold",
-  PENDING_APPROVAL: "⏳ Pending Approval",
+  PENDING_APPROVAL: "⏳ Pending Approval (Legacy)",
 };
 
 const KANBAN_COLUMNS: { key: TaskStatus; label: string; color: string; bg: string }[] = [
   { key: "TODO", label: "To Do", color: "#64748b", bg: "#f1f5f9" },
   { key: "IN_PROGRESS", label: "In Progress", color: "#2563eb", bg: "#eff6ff" },
   { key: "REVIEW", label: "In Review", color: "#0284c7", bg: "#f0f9ff" },
-  { key: "PENDING_APPROVAL", label: "Pending Approval", color: "#7c3aed", bg: "#faf5ff" },
   { key: "ON_HOLD", label: "On Hold", color: "#d97706", bg: "#fffbeb" },
   { key: "DONE", label: "Completed", color: "#16a34a", bg: "#f0fdf4" },
 ];
@@ -193,9 +193,10 @@ export const TasksPage: React.FC = () => {
   const [scopeView, setScopeView] = useState<ScopeViewKey>(initialScopeView);
   const [departmentFilter, setDepartmentFilter] = useState<string>("");
 
-  // Kanban Drag-and-Drop state
+  // Kanban Drag-and-Drop & On Hold Modal state
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
+  const [holdModalTask, setHoldModalTask] = useState<TaskSummary | null>(null);
 
   // Calendar Click Date & Hover/Popover state
   const [createTaskDates, setCreateTaskDates] = useState<{ start?: string; due?: string }>({});
@@ -636,7 +637,7 @@ export const TasksPage: React.FC = () => {
     setSelectedSavedFilterId(f.id);
     const json = f.filter_config || f.filter_json || {};
     setSearchQuery(json.searchQuery || "");
-    setStatusFilter(json.statusFilter || "");
+    setStatusFilter(json.statusFilter === "PENDING_APPROVAL" ? "" : (json.statusFilter || ""));
     setPriorityFilter(json.priorityFilter || "");
     setIssueTypeFilter(json.issueTypeFilter || "");
     setLabelFilter(json.labelFilter || "");
@@ -734,9 +735,20 @@ export const TasksPage: React.FC = () => {
   };
 
   const handleQuickStatusChange = async (taskId: string, newStatus: TaskStatus) => {
+    const targetTask = tasks.find((t) => t.id === taskId);
+    if (!targetTask || targetTask.status === newStatus) {
+      return;
+    }
     if (newStatus === "PENDING_APPROVAL") {
-      toast("To submit a task for approval, open the task details and use 'Submit for Approval' with a designated approver.", "info");
-      setSelectedTaskId(taskId);
+      return;
+    }
+    if (!canMutateRowTask(targetTask)) {
+      toast("You do not have permission to update this task's status.", "error");
+      return;
+    }
+    if (newStatus === "ON_HOLD") {
+      // Open the existing Put Task On Hold modal without changing status until confirmed
+      setHoldModalTask(targetTask);
       return;
     }
     const previousTasks = [...tasks];
@@ -750,6 +762,33 @@ export const TasksPage: React.FC = () => {
       setTasks(previousTasks);
       toast(err?.message || err?.response?.data?.detail || "Failed to update status", "error");
     }
+  };
+
+  const handleConfirmKanbanHold = async ({
+    taskId,
+    hold_reason,
+    hold_until,
+  }: PutTaskOnHoldConfirmPayload) => {
+    const updated = await tasksApi.updateTask(taskId, {
+      status: "ON_HOLD",
+      hold_reason,
+      hold_until,
+    });
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              status: updated.status,
+              hold_reason: updated.hold_reason ?? hold_reason,
+              hold_until: updated.hold_until ?? hold_until,
+            }
+          : t
+      )
+    );
+    setHoldModalTask(null);
+    toast("Task placed on hold.", "success");
+    void fetchTasks(true);
   };
 
   // Calendar Helpers
@@ -1189,16 +1228,24 @@ export const TasksPage: React.FC = () => {
                           ? "#dcfce7"
                           : t.status === "IN_PROGRESS"
                           ? "#eff6ff"
+                          : t.status === "REVIEW"
+                          ? "#e0f2fe"
                           : t.status === "ON_HOLD"
                           ? "#fef3c7"
+                          : t.status === "PENDING_APPROVAL"
+                          ? "#f3e8ff"
                           : "#f1f5f9",
                       color:
                         t.status === "DONE"
                           ? "#166534"
                           : t.status === "IN_PROGRESS"
                           ? "#1e40af"
+                          : t.status === "REVIEW"
+                          ? "#0369a1"
                           : t.status === "ON_HOLD"
                           ? "#b45309"
+                          : t.status === "PENDING_APPROVAL"
+                          ? "#6b21a8"
                           : "#475569",
                       padding: "2px 8px",
                       borderRadius: "12px",
@@ -1779,6 +1826,8 @@ export const TasksPage: React.FC = () => {
 
             {/* Status Filter */}
             <select
+              aria-label="Filter by status"
+              data-testid="tasks-status-filter"
               value={statusFilter}
               onChange={(e) => {
                 setStatusFilter(e.target.value as TaskStatus);
@@ -1789,6 +1838,7 @@ export const TasksPage: React.FC = () => {
               <option value="">All Statuses</option>
               <option value="TODO">To Do</option>
               <option value="IN_PROGRESS">In Progress</option>
+              <option value="REVIEW">In Review</option>
               <option value="ON_HOLD">On Hold</option>
               <option value="DONE">Completed</option>
             </select>
@@ -2131,6 +2181,44 @@ export const TasksPage: React.FC = () => {
                   Showing first {tasks.length} of {totalCount} matching tasks in Kanban view. Refine filters or switch to List view for full pagination.
                 </div>
               )}
+              {tasks.some((t) => t.status === "PENDING_APPROVAL") && (
+                <div
+                  data-testid="legacy-pending-approval-banner"
+                  style={{
+                    marginBottom: "12px",
+                    padding: "8px 12px",
+                    borderRadius: "6px",
+                    background: "#faf5ff",
+                    border: "1px solid #e9d5ff",
+                    color: "#6b21a8",
+                    fontSize: "12.5px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    {tasks.filter((t) => t.status === "PENDING_APPROVAL").length} historical task(s) have the retired{" "}
+                    <strong>Pending Approval</strong> status and remain preserved in the list view.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => handleTabChange(canViewAllTasks ? "all" : "my")}
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #d8b4fe",
+                      color: "#6b21a8",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                    }}
+                  >
+                    View in List
+                  </button>
+                </div>
+              )}
               <div className="kanban-board-grid">
                 {KANBAN_COLUMNS.map((col) => {
                   const colTasks = tasks.filter((t) => t.status === col.key);
@@ -2138,6 +2226,7 @@ export const TasksPage: React.FC = () => {
                   return (
                     <div
                       key={col.key}
+                      data-testid={`kanban-column-${col.key}`}
                       className={`kanban-column-dropzone ${isColOver ? "drag-over" : ""}`}
                       onDragOver={(e) => {
                         e.preventDefault();
@@ -2218,6 +2307,7 @@ export const TasksPage: React.FC = () => {
                             return (
                               <div
                                 key={t.id}
+                                data-testid={`kanban-card-${t.id}`}
                                 draggable={canDragTask}
                                 onDragStart={(e) => {
                                   if (!canDragTask) {
@@ -2838,6 +2928,16 @@ export const TasksPage: React.FC = () => {
             fetchTasks();
             if (selectedTaskId) setSelectedTaskId(selectedTaskId);
           }}
+        />
+
+        <PutTaskOnHoldModal
+          isOpen={Boolean(holdModalTask)}
+          taskId={holdModalTask?.id ?? null}
+          taskTitle={holdModalTask?.title ?? null}
+          initialReason={holdModalTask?.hold_reason ?? ""}
+          initialHoldUntil={holdModalTask?.hold_until ?? ""}
+          onClose={() => setHoldModalTask(null)}
+          onConfirm={handleConfirmKanbanHold}
         />
 
         {/* Bulk Action Bar */}

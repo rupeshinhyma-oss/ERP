@@ -30,13 +30,12 @@ _VIEW_PERMS = (
 )
 
 _WRITE_PERMS = (
-    "report.view",
-    "purchase.view",
     "purchase.create",
     "purchase.update",
     "localpurchase.update",
     "localpurchase.manage",
     "importpurchase.update",
+    "importpurchase.manage",
     "saleorder.accounts",
     "saleorder.update",
     "saleorder.approve",

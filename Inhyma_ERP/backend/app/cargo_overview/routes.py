@@ -28,17 +28,17 @@ _VIEW_PERMS = (
 
 _EDIT_CARGO_PERMS = (
     "cargo_overview.cargo_status.edit",
-    "report.view",
+    "cargo_overview.manage",
 )
 
 _UPLOAD_DOC_PERMS = (
     "cargo_overview.gallery.upload",
-    "report.view",
+    "cargo_overview.manage",
 )
 
 _DELETE_DOC_PERMS = (
     "cargo_overview.gallery.delete",
-    "report.view",
+    "cargo_overview.manage",
 )
 
 

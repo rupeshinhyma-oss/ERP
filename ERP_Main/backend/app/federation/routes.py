@@ -122,7 +122,7 @@ async def update_client(
     service: FederationService = Depends(get_federation_service),
 ) -> dict:
     """Update a federation client's redirect URIs and/or federation_enabled flag (Step 38)."""
-    client = await service.update_client(client_row_id, payload, actor=principal)
+    client = await service.update_client(client_row_id, payload, actor=principal, erp_instance_id=erp_id)
     return build_success_response(
         FederationClientRead.model_validate(client).model_dump(mode="json"),
         request_id=_request_id(request),
@@ -134,7 +134,9 @@ async def update_client(
 async def get_client(
     request: Request,
     erp_id: uuid.UUID,
-    _principal: AuthorizedPrincipal = Depends(require_authenticated_principal),
+    _principal: AuthorizedPrincipal = Depends(
+        require_platform_permission("platform.federation.read", erp_scope_param="erp_id")
+    ),
     service: FederationService = Depends(get_federation_service),
 ) -> dict:
     """Fetch the federation client for an ERP instance. Exposes no secrets."""

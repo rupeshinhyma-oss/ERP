@@ -22,6 +22,7 @@ import { AttachmentList } from "@/components/AttachmentList";
 import { CommentComposer, type CommentSubmitData } from "@/components/CommentComposer";
 import { ReactionPicker } from "@/components/ReactionPicker";
 import { InlineTextSkeleton } from "@/components/Skeleton";
+import { PutTaskOnHoldModal, type PutTaskOnHoldConfirmPayload } from "./PutTaskOnHoldModal";
 
 
 function getUserDepartment(user?: { department?: string; roles?: string[] } | null): string {
@@ -327,12 +328,8 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
 
   // On Hold State
   const [isHoldModalOpen, setIsHoldModalOpen] = useState(false);
-  const [holdReasonDraft, setHoldReasonDraft] = useState("");
-  const [holdUntilDraft, setHoldUntilDraft] = useState("");
 
-  // Approval Workflow State (BUG-12)
-  const [showSubmitApprovalForm, setShowSubmitApprovalForm] = useState(false);
-  const [selectedApproverId, setSelectedApproverId] = useState("");
+  // Legacy Approval Resolution State (historical PENDING_APPROVAL records only)
   const [approvalNotesDraft, setApprovalNotesDraft] = useState("");
   const [approvalSubmitting, setApprovalSubmitting] = useState(false);
 
@@ -376,8 +373,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       setTask(data);
       setTitleDraft(data.title);
       setDescDraft(data.description || "");
-      setHoldReasonDraft(data.hold_reason || "");
-      setHoldUntilDraft(data.hold_until || "");
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Failed to load task details");
     } finally {
@@ -434,8 +429,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       setShowAddWatcher(false);
       setIsHoldModalOpen(false);
       setIsAddingDependency(false);
-      setShowSubmitApprovalForm(false);
-      setSelectedApproverId("");
       setApprovalNotesDraft("");
     } else {
       setTask(null);
@@ -447,8 +440,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       setShowAddWatcher(false);
       setIsHoldModalOpen(false);
       setIsAddingDependency(false);
-      setShowSubmitApprovalForm(false);
-      setSelectedApproverId("");
       setApprovalNotesDraft("");
     }
   }, [isOpen, taskId]);
@@ -609,9 +600,8 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
 
   const handleStatusChange = async (newStatus: TaskStatus) => {
     if (!task) return;
+    if (newStatus === "PENDING_APPROVAL") return;
     if (newStatus === "ON_HOLD") {
-      setHoldReasonDraft(task.hold_reason || "");
-      setHoldUntilDraft(task.hold_until || "");
       setIsHoldModalOpen(true);
       return;
     }
@@ -632,23 +622,29 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
     if (updated) loadTimeline(task.id);
   };
 
-  const handleConfirmHold = async () => {
-    if (!task) return;
-    if (!holdReasonDraft.trim()) {
-      alert("A valid, non-empty hold reason is required when placing a task ON_HOLD.");
-      return;
-    }
-    const updated = await updateTaskOptimistically(
-      {
+  const handleConfirmHold = async ({
+    taskId: targetTaskId,
+    hold_reason,
+    hold_until,
+  }: PutTaskOnHoldConfirmPayload) => {
+    if (!task || task.id !== targetTaskId) return;
+    try {
+      const updated = await tasksApi.updateTask(targetTaskId, {
         status: "ON_HOLD",
-        hold_reason: holdReasonDraft.trim(),
-        hold_until: holdUntilDraft || null,
-      },
-      "Failed to put task on hold"
-    );
-    if (updated) {
+        hold_reason,
+        hold_until,
+        version: task.version,
+      });
+      setTask(updated);
       setIsHoldModalOpen(false);
-      loadTimeline(task.id);
+      onTaskUpdated();
+      loadTimeline(targetTaskId);
+    } catch (err: any) {
+      const status = err?.status ?? err?.response?.status;
+      if (status === 409) {
+        await loadTask(targetTaskId);
+      }
+      throw err;
     }
   };
 
@@ -656,27 +652,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
     if (!task) return;
     const updated = await updateTaskOptimistically({ status: "IN_PROGRESS" }, "Failed to resume task");
     if (updated) loadTimeline(task.id);
-  };
-
-  const handleSubmitForApproval = async () => {
-    if (!task || !selectedApproverId || approvalSubmitting) return;
-    setApprovalSubmitting(true);
-    try {
-      const updated = await tasksApi.submitTaskForApproval(task.id, {
-        approver_id: selectedApproverId,
-        notes: approvalNotesDraft.trim() || undefined,
-      });
-      setTask(updated);
-      setShowSubmitApprovalForm(false);
-      setSelectedApproverId("");
-      setApprovalNotesDraft("");
-      onTaskUpdated();
-      loadTimeline(task.id);
-    } catch (err: any) {
-      alert(err?.message || err?.response?.data?.detail || "Failed to submit task for approval");
-    } finally {
-      setApprovalSubmitting(false);
-    }
   };
 
   const handleApprovalAction = async (approved: boolean) => {
@@ -964,7 +939,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       task.status === "PENDING_APPROVAL" &&
       (canManage || (profile?.id && task.approver_id === profile.id && !isCreatorOrAssignee))
   );
-  const approverCandidates = availableUsers.filter((u) => u.id !== profile?.id);
 
   const subtaskCount = task?.subtasks.length || 0;
   const completedCount = task?.subtasks.filter((s) => s.completed || s.status === "DONE").length || 0;
@@ -1051,7 +1025,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 {task?.status === "ON_HOLD"
                   ? "⏸️ ON HOLD"
                   : task?.status === "PENDING_APPROVAL"
-                  ? "⏳ PENDING APPROVAL"
+                  ? "⏳ PENDING APPROVAL (LEGACY)"
                   : task?.status?.replace(/_/g, " ")}
               </span>
               <span
@@ -1454,7 +1428,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                       <span style={{ fontSize: "18px" }}>⏳</span>
                       <div>
                         <div style={{ fontWeight: 700, color: "#6b21a8", fontSize: "13.5px" }}>
-                          Pending Approval
+                          Pending Approval (Legacy)
                         </div>
                         <div style={{ fontSize: "11.5px", color: "#7e22ce" }}>
                           Approver: <strong>{task.approver?.full_name || "Designated Approver"}</strong>
@@ -1512,70 +1486,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 </div>
               )}
 
-              {task.status !== "PENDING_APPROVAL" && task.status !== "DONE" && canEditTask && (
-                <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 14px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                    <div style={{ fontSize: "12px", color: "#475569" }}>
-                      <strong>Approval Workflow</strong>
-                      {task.approval_status === "REJECTED" && (
-                        <span style={{ marginLeft: "8px", color: "#b91c1c", fontWeight: 600 }}>
-                          (Previously Rejected{task.approval_notes ? `: ${task.approval_notes}` : ""})
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-small"
-                      onClick={() => setShowSubmitApprovalForm(!showSubmitApprovalForm)}
-                      style={{
-                        background: showSubmitApprovalForm ? "#f3e8ff" : "#ffffff",
-                        color: "#6b21a8",
-                        border: "1px solid #d8b4fe",
-                        fontWeight: 600,
-                        fontSize: "11.5px",
-                      }}
-                    >
-                      {showSubmitApprovalForm ? "Cancel" : "📤 Submit for Approval"}
-                    </button>
-                  </div>
-                  {showSubmitApprovalForm && (
-                    <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                      <select
-                        aria-label="Select Approver"
-                        value={selectedApproverId}
-                        onChange={(e) => setSelectedApproverId(e.target.value)}
-                        style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
-                      >
-                        <option value="">Select approver...</option>
-                        {approverCandidates.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.display_name || u.full_name} ({u.department || "General"})
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        placeholder="Optional notes for approver..."
-                        value={approvalNotesDraft}
-                        onChange={(e) => setApprovalNotesDraft(e.target.value)}
-                        style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
-                      />
-                      <div>
-                        <button
-                          type="button"
-                          disabled={!selectedApproverId || approvalSubmitting}
-                          onClick={handleSubmitForApproval}
-                          className="btn btn-small btn-primary"
-                          style={{ background: "#7c3aed", borderColor: "#6d28d9", fontSize: "12px" }}
-                        >
-                          {approvalSubmitting ? "Submitting..." : "Confirm Submit for Approval"}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {/* Status & Priority Selectors */}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                 <div>
@@ -1583,6 +1493,8 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                     Status
                   </label>
                   <select
+                    aria-label="Task Status"
+                    data-testid="drawer-status-select"
                     value={task.status}
                     disabled={!canEditTask}
                     onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
@@ -1592,9 +1504,11 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                     <option value="IN_PROGRESS">In Progress</option>
                     <option value="REVIEW">In Review</option>
                     <option value="ON_HOLD">⏸️ On Hold</option>
-                    <option value="PENDING_APPROVAL" disabled>
-                      ⏳ Pending Approval
-                    </option>
+                    {task.status === "PENDING_APPROVAL" && (
+                      <option value="PENDING_APPROVAL" disabled>
+                        ⏳ Pending Approval (Legacy)
+                      </option>
+                    )}
                     <option value="DONE" disabled={task.status === "PENDING_APPROVAL" && !canManage}>
                       Completed
                     </option>
@@ -2764,113 +2678,16 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
         </div>
       </div>
 
-      {/* On Hold Modal Dialog */}
-      {isHoldModalOpen && (
-        <div
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: "rgba(15, 23, 42, 0.55)",
-            backdropFilter: "blur(3px)",
-            zIndex: 10005,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "16px",
-          }}
-          onClick={() => setIsHoldModalOpen(false)}
-        >
-          <div
-            style={{
-              background: "#ffffff",
-              borderRadius: "12px",
-              width: "480px",
-              maxWidth: "100%",
-              padding: "20px",
-              boxShadow: "0 20px 30px rgba(0,0,0,0.22)",
-              border: "1px solid #fde68a",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <span style={{ fontSize: "20px" }}>⏸️</span>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#92400e" }}>
-                  Put Task On Hold
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsHoldModalOpen(false)}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  fontSize: "18px",
-                  cursor: "pointer",
-                  color: "#92400e",
-                  lineHeight: 1,
-                  padding: "4px",
-                }}
-                title="Close"
-              >
-                ✕
-              </button>
-            </div>
-            <p style={{ fontSize: "12.5px", color: "#78350f", margin: "0 0 14px" }}>
-              Specify a reason for placing this task on hold and an optional expected resume date. All assignees and watchers will be notified.
-            </p>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                  Reason for Hold <span style={{ color: "#ef4444" }}>*</span>
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="e.g. Awaiting client review, pending vendor delivery, external blocker..."
-                  value={holdReasonDraft}
-                  onChange={(e) => setHoldReasonDraft(e.target.value)}
-                  style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                  Hold Until Date (Optional)
-                </label>
-                <input
-                  type="date"
-                  value={holdUntilDraft}
-                  onChange={(e) => setHoldUntilDraft(e.target.value)}
-                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
-                />
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setIsHoldModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ background: "#d97706", borderColor: "#b45309" }}
-                  onClick={handleConfirmHold}
-                  disabled={!holdReasonDraft.trim()}
-                >
-                  Confirm On Hold
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* On Hold Modal Dialog (Shared) */}
+      <PutTaskOnHoldModal
+        isOpen={isHoldModalOpen}
+        taskId={task?.id ?? null}
+        taskTitle={task?.title ?? null}
+        initialReason={task?.hold_reason ?? ""}
+        initialHoldUntil={task?.hold_until ?? ""}
+        onClose={() => setIsHoldModalOpen(false)}
+        onConfirm={handleConfirmHold}
+      />
     </div>
   );
 };

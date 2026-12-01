@@ -136,7 +136,6 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
             <option value="TODO">To Do</option>
             <option value="IN_PROGRESS">In Progress</option>
             <option value="IN_REVIEW">In Review</option>
-            <option value="PENDING_APPROVAL">Pending Approval</option>
             <option value="COMPLETED">Completed</option>
             <option value="ON_HOLD">On Hold</option>
             <option value="CANCELLED">Cancelled</option>

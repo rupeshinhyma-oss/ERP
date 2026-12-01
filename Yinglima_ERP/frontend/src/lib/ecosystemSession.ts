@@ -128,10 +128,11 @@ export function isExplicitlyLoggedOut(currentSessionId?: string): boolean {
 
   // 1. If an incoming SSO handover ticket is in the URL, this is an explicit cross-ERP login or switch!
   // Any prior logout in this tab or cookie is superseded.
-  if (typeof window !== "undefined" && window.location.search) {
+  if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
     try {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
       const params = new URLSearchParams(window.location.search);
-      if (params.has("sso_handover")) {
+      if (hashParams.has("sso_handover") || params.has("sso_handover")) {
         if (typeof sessionStorage !== "undefined") {
           sessionStorage.removeItem("ihm_explicit_logout");
         }
@@ -342,14 +343,28 @@ export async function establishCentralEcosystemSession(params: {
   return run;
 }
 
+const deadCentralSessionIds = new Set<string>();
+
+export function isLocalStandaloneSessionId(sessionId: string | null | undefined): boolean {
+  if (!sessionId) return true;
+  const s = sessionId.trim();
+  return (
+    !s ||
+    s.startsWith("ylm-sess-") ||
+    s.startsWith("ihm-sess-") ||
+    s.startsWith("loc-") ||
+    s.startsWith("local-")
+  );
+}
+
 /**
  * Validates whether an ecosystem session is currently active or revoked.
  */
 export async function verifyCentralEcosystemSession(sessionId: string): Promise<{ active: boolean; revoked?: boolean; session?: EcosystemSessionData }> {
   const apiUrl = getCentralAuthApi();
-  // Local standalone sessions (ihm-sess-*) are strictly internal to this ERP
-  // and must NEVER be queried against ERP_Main or considered revoked.
-  if (!sessionId || sessionId.startsWith("ihm-sess-") || !apiUrl) {
+  // Local standalone sessions (ihm-sess-*, loc-*, local-*) are strictly internal to this ERP
+  // and must NEVER be queried against ERP_Main or considered revoked (AUD-046).
+  if (isLocalStandaloneSessionId(sessionId) || deadCentralSessionIds.has(sessionId) || !apiUrl) {
     return { active: true, revoked: false };
   }
 
@@ -364,6 +379,11 @@ export async function verifyCentralEcosystemSession(sessionId: string): Promise<
       signal: controller?.signal,
     });
 
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      // Stop polling ERP_Main for an unrecognized/terminal session ID (eliminates 401/404 storms)
+      deadCentralSessionIds.add(sessionId);
+      return { active: true, revoked: false };
+    }
     if (!res.ok) {
       // Offline, network hiccup, or non-200 from central server must never kill an active session
       return { active: true, revoked: false };
@@ -407,7 +427,7 @@ export async function globalEcosystemLogout(sessionId?: string): Promise<void> {
   broadcastEcosystemEvent({ type: "LOGOUT", session_id: idToRevoke });
 
   const apiUrl = getCentralAuthApi();
-  if (idToRevoke && !idToRevoke.startsWith("ihm-sess-") && apiUrl) {
+  if (idToRevoke && !isLocalStandaloneSessionId(idToRevoke) && apiUrl) {
     try {
       await fetch(`${apiUrl}/${idToRevoke}/revoke`, {
         method: "POST",
@@ -475,7 +495,7 @@ export function initEcosystemSessionWatcher(
     }
 
     // 2. Only verify central ecosystem session if one was established (not local standalone)
-    if (currentSessionId && !currentSessionId.startsWith("ihm-sess-")) {
+    if (currentSessionId && !isLocalStandaloneSessionId(currentSessionId)) {
       const res = await verifyCentralEcosystemSession(currentSessionId);
       if (res.revoked === true) {
         clearEcosystemCookie(currentSessionId);

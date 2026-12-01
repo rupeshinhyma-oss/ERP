@@ -110,7 +110,7 @@ export function GlobalAudit() {
     }
     setError(null);
     try {
-      const data = await apiGet<GlobalAuditEvent[]>("/global/audit");
+      const data = await apiGet<GlobalAuditEvent[]>("/global/audit?limit=200");
       setEvents(Array.isArray(data) ? data : []);
     } catch (err) {
       setError(err);

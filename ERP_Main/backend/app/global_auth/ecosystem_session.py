@@ -41,6 +41,7 @@ from app.global_audit.repository import GlobalAuditRepository
 from app.global_audit.service import GlobalAuditService
 from app.global_auth.landing import attach_landing
 from app.global_auth.models import GlobalSession, GlobalUserCredential
+from app.global_auth.rate_limit import RateLimiter
 from app.global_auth.security import (
     InvalidGlobalTokenError,
     create_global_access_token,
@@ -66,6 +67,11 @@ logger = logging.getLogger(__name__)
 
 # In-memory synchronized session cache for fast sub-millisecond lookups across all origins
 _ECOSYSTEM_SESSION_STORE: Dict[str, Dict[str, Any]] = {}
+
+_ecosystem_login_limiter = RateLimiter(
+    max_attempts=settings.GLOBAL_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.GLOBAL_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+)
 
 # BUG-003: Single-use signed exchange authorization code registry: jti -> (expires_at_epoch, consumed)
 _EXCHANGE_ISS = "erp-main-ecosystem-session"
@@ -703,7 +709,15 @@ async def establish_ecosystem_session(
         )
         return build_success_response(await attach_landing(db, public_live), request_id=_request_id(request))
 
-    # --- B. Password login.
+    # --- B. Password login (rate-limited per client + identifier).
+    client_ip = request.client.host if request.client else "unknown"
+    eco_rate_key = f"eco:{client_ip}:{email_clean}"
+    if not _ecosystem_login_limiter.check_and_record(eco_rate_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please wait and try again.",
+        )
+
     is_super_admin = False
     display_name = "User"
     user_type = "global_user"
@@ -712,10 +726,14 @@ async def establish_ecosystem_session(
     global_user_id: Optional[uuid.UUID] = None  # row used to persist the session
     principal_id: str = ""
 
+    def _escape_like_prefix(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     admin_conditions = [func.lower(PlatformAdmin.email) == email_clean]
     for key in search_keys:
         admin_conditions.append(func.lower(PlatformAdmin.display_name) == key)
-        admin_conditions.append(func.lower(PlatformAdmin.email).like(f"{key}@%"))
+        if not any(ch in key for ch in ("%", "_")):
+            admin_conditions.append(func.lower(PlatformAdmin.email).like(f"{_escape_like_prefix(key)}@%", escape="\\"))
     admin = await db.scalar(select(PlatformAdmin).where(or_(*admin_conditions)))
 
     if admin is not None and admin.is_active and verify_platform_password(password, admin.password_hash):
@@ -756,10 +774,15 @@ async def establish_ecosystem_session(
         user_conditions = [func.lower(GlobalUser.primary_email) == email_clean]
         for key in search_keys:
             user_conditions.append(func.lower(GlobalUser.display_name) == key)
-            user_conditions.append(func.lower(GlobalUser.primary_email).like(f"{key}@%"))
+            if not any(ch in key for ch in ("%", "_")):
+                user_conditions.append(
+                    func.lower(GlobalUser.primary_email).like(f"{_escape_like_prefix(key)}@%", escape="\\")
+                )
         user = await db.scalar(select(GlobalUser).where(or_(*user_conditions)))
 
         if user is not None and user.status == GlobalUserStatus.ACTIVE:
+            from app.global_users.password_sync import strip_sensitive_metadata
+
             email_clean = (user.primary_email or "").strip().lower()
             cred = await db.scalar(select(GlobalUserCredential).where(GlobalUserCredential.global_user_id == user.id))
             stored_pwd = (
@@ -770,7 +793,7 @@ async def establish_ecosystem_session(
             if not stored_pwd or not verify_password(password, stored_pwd):
                 raise _unauthorized("Invalid email or password.")
             if not cred:
-                # BUG-001: Always persist an Argon2id hash, never plaintext
+                # BUG-001 / AUD-001: Persist Argon2id hash and scrub any legacy plaintext password from metadata_json
                 db.add(
                     GlobalUserCredential(
                         global_user_id=user.id,
@@ -778,20 +801,26 @@ async def establish_ecosystem_session(
                         must_change_password=False,
                     )
                 )
+                user.metadata_json = strip_sensitive_metadata(user.metadata_json)
                 await db.flush()
-            elif needs_rehash(cred.password_hash):
-                old_cred_hash = cred.password_hash
-                upgraded = hash_password(password)
-                res = await db.execute(
-                    update(GlobalUserCredential)
-                    .where(
-                        GlobalUserCredential.id == cred.id,
-                        GlobalUserCredential.password_hash == old_cred_hash,
+            else:
+                if user.metadata_json and any(
+                    k in user.metadata_json for k in ("default_password", "password")
+                ):
+                    user.metadata_json = strip_sensitive_metadata(user.metadata_json)
+                if needs_rehash(cred.password_hash):
+                    old_cred_hash = cred.password_hash
+                    upgraded = hash_password(password)
+                    res = await db.execute(
+                        update(GlobalUserCredential)
+                        .where(
+                            GlobalUserCredential.id == cred.id,
+                            GlobalUserCredential.password_hash == old_cred_hash,
+                        )
+                        .values(password_hash=upgraded)
                     )
-                    .values(password_hash=upgraded)
-                )
-                if (res.rowcount or 0) > 0:
-                    cred.password_hash = upgraded
+                    if (res.rowcount or 0) > 0:
+                        cred.password_hash = upgraded
 
             global_user_id = user.id
             principal_id = str(user.id)
@@ -815,6 +844,8 @@ async def establish_ecosystem_session(
             principal_id = "dev-bootstrap-admin"
         else:
             raise _unauthorized()
+
+    _ecosystem_login_limiter.reset(eco_rate_key)
 
     # --- Session id: reuse the caller's id only if it is not someone else's.
     session_id = payload.existing_session_id or ""

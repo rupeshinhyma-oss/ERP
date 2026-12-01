@@ -45,7 +45,17 @@ TABLES = [
     Warehouse.__table__,
 ]
 
-REPORT_USER = CurrentUser(id=uuid.uuid4(), username="cargo_mgr", permissions={"report.view"})
+REPORT_USER = CurrentUser(
+    id=uuid.uuid4(),
+    username="cargo_mgr",
+    permissions={
+        "report.view",
+        "cargo_overview.view",
+        "cargo_overview.cargo_status.edit",
+        "cargo_overview.gallery.upload",
+        "cargo_overview.gallery.delete",
+    },
+)
 GRANULAR_VIEW_ONLY = CurrentUser(
     id=uuid.uuid4(),
     username="cargo_viewer",

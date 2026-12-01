@@ -622,9 +622,10 @@ class DashboardService:
         all_erps = await self.erp_instance_repository.list_all()
         active_erps = [e for e in all_erps if e.status.value == "ACTIVE"]
 
-        global_users = await self.global_user_repository.list_all(limit=100_000)
-        recent_inbox = await self.inbox_repository.list_recent(limit=10_000)
-        dead_letters = await self.dead_letter_repository.list_unreplayed(limit=10_000)
+        # Use SQL COUNT(*) instead of materializing 100k+ rows into Python memory (AUD-013)
+        global_users_count = await self.global_user_repository.count_all()
+        events_received_total = await self.inbox_repository.count_all()
+        events_dead_lettered_total = await self.dead_letter_repository.count_unreplayed()
         active_membership_count = await self.membership_repository.count_active()
 
         erp_health = [await self.get_erp_health(erp) for erp in all_erps]
@@ -633,10 +634,10 @@ class DashboardService:
         return GlobalDashboardRead(
             active_erps=len(active_erps),
             total_erps=len(all_erps),
-            global_users=len(global_users),
+            global_users=global_users_count,
             active_memberships=active_membership_count,
-            events_received_total=len(recent_inbox),
-            events_dead_lettered_total=len(dead_letters),
+            events_received_total=events_received_total,
+            events_dead_lettered_total=events_dead_lettered_total,
             erp_health=erp_health,
             projection_health=projection_health,
             data_as_of=datetime.now(timezone.utc),
@@ -675,12 +676,12 @@ class ReportEngine:
             ReportDefinitionRead(
                 report_key="global_supplier_summary",
                 name="Global Supplier Summary",
-                description="Cross-ERP supplier catalog (awaiting supplier integration event support in Phase 6/7).",
+                description="Cross-ERP supplier projection catalog synchronized from supplier integration events.",
                 entity_type="supplier",
                 supported_formats=["csv", "xlsx"],
                 supported_filters=["query", "status", "erp_ids"],
-                status="NOT_YET_SUPPORTED",
-                is_available=False,
+                status="AVAILABLE",
+                is_available=True,
             ),
             ReportDefinitionRead(
                 report_key="global_quotation_summary",
@@ -693,14 +694,24 @@ class ReportEngine:
                 is_available=False,
             ),
             ReportDefinitionRead(
-                report_key="global_product_summary",
+                report_key="global_product_catalog",
                 name="Global Product Catalog Projections",
-                description="Cross-ERP product read model (awaiting product integration events).",
+                description="Cross-ERP product read model synchronized from product integration events.",
                 entity_type="product",
                 supported_formats=["csv", "xlsx"],
-                supported_filters=["category", "erp_ids"],
-                status="NOT_YET_SUPPORTED",
-                is_available=False,
+                supported_filters=["query", "category", "erp_ids"],
+                status="AVAILABLE",
+                is_available=True,
+            ),
+            ReportDefinitionRead(
+                report_key="global_inquiry_pipeline",
+                name="Global Inquiry Pipeline",
+                description="Cross-ERP inquiry projection catalog synchronized from inquiry integration events.",
+                entity_type="inquiry",
+                supported_formats=["csv", "xlsx"],
+                supported_filters=["query", "status", "erp_ids"],
+                status="AVAILABLE",
+                is_available=True,
             ),
             ReportDefinitionRead(
                 report_key="cross_erp_overview",
@@ -786,7 +797,7 @@ class ReportEngine:
             ]
             return columns, rows
 
-        elif report_key == "global_product_catalog":
+        elif report_key in ("global_product_catalog", "global_product_summary"):
             columns = ["ID", "Source ERP", "Product Code", "Name", "Category", "UOM", "Status", "Active", "Version", "Synced At"]
             if not target_erp_ids:
                 return columns, []
@@ -934,7 +945,14 @@ class ExportService:
             filters = json.loads(job.filters_json or "{}")
             all_erps = await self.erp_instance_repository.list_all()
             all_erp_ids = [e.id for e in all_erps]
-            allowed_erp_ids = await self.search_service.resolve_allowed_erp_ids(job.requested_by, all_erp_ids)
+            # PlatformAdmins are stored in `platform_admins`, not `global_users`, so
+            # check PlatformAdmin first before delegating to GlobalUser ERP scoping.
+            from app.platform_auth.models import PlatformAdmin
+            admin_requester = await self.job_repository.db.get(PlatformAdmin, job.requested_by)
+            if admin_requester is not None and admin_requester.is_active:
+                allowed_erp_ids = all_erp_ids
+            else:
+                allowed_erp_ids = await self.search_service.resolve_allowed_erp_ids(job.requested_by, all_erp_ids)
 
             columns, rows = await self.report_engine.query_report_data(
                 report_key=job.report_type,
@@ -949,12 +967,17 @@ class ExportService:
             filename = f"{job.id}.{job.export_format}"
             file_path = os.path.join(export_dir, filename)
 
+            def _safe_cell(val: Any) -> Any:
+                if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+                    return f"'{val}"
+                return val
+
             if job.export_format == "csv":
                 with open(file_path, mode="w", newline="", encoding="utf-8") as f:
                     writer = csv.DictWriter(f, fieldnames=columns)
                     writer.writeheader()
                     for row in rows:
-                        writer.writerow(row)
+                        writer.writerow({k: _safe_cell(v) for k, v in row.items()})
                 content_type = "text/csv"
 
             elif job.export_format == "xlsx":
@@ -963,7 +986,7 @@ class ExportService:
                 ws.title = job.report_type[:30]
                 ws.append(columns)
                 for row in rows:
-                    ws.append([row.get(col, "") for col in columns])
+                    ws.append([_safe_cell(row.get(col, "")) for col in columns])
                 wb.save(file_path)
                 content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -1019,10 +1042,13 @@ class ExportService:
         if not job or job.status != ExportStatus.COMPLETED or not job.file_path:
             raise NotFoundException("Export file is not available.")
 
-        # Authenticate via token or user ownership
+        # Authenticate via explicit download token OR authenticated owner Bearer session.
+        # When an explicit download_token parameter is supplied, validate it strictly so
+        # tampered/forged tokens are never silently bypassed by an Authorization header.
         authorized = False
-        if download_token and job.download_token and secrets.compare_digest(download_token, job.download_token):
-            authorized = True
+        if download_token is not None:
+            if job.download_token and secrets.compare_digest(download_token, job.download_token):
+                authorized = True
         elif user_id and job.requested_by == user_id:
             authorized = True
 

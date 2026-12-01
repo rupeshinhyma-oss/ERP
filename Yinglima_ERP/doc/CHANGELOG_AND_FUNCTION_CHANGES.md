@@ -3,6 +3,24 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 43. Production Readiness Targeted Remediation (2026-11-30)
+- **Wave 1 — Critical Security & AuthZ (`AUD-035`, `AUD-036`, `AUD-037`, `AUD-038`, `AUD-039`, `AUD-040`, `AUD-042`, `AUD-047a`, `AUD-048`, `AUD-051`):**
+  - Removed hardcoded `PEER_SERVICE_CREDENTIALS` from `core/config.py` and hardcoded WeCom credentials + `@all` broadcast fallback from `inquiries/wechat_service.py` (enforced constant-time HMAC, replay guard, strict PKCS7/corp_id, DTD-safe XML).
+  - Replaced unsigned Public RFQ tokens in `inquiries/public_quotes.py` with signed expiring HS256 JWTs, supplier membership verification, rate limiting, and `409` duplicate submission protection; validated `FRONTEND_URL` origin and registered supplier recipients on manual RFQ sends.
+  - Enforced per-entity RBAC in `search/service.py` (`GET /api/v1/search`), RBAC non-escalation & `super_admin` clone guard in `rbac/service.py`, and self-`PATCH` allow-listing in `users/routes.py`.
+  - Enforced `planning.view` before accepting `WS /planning/sheets/{id}/live` (`4403` reject) with first-frame auth protocol in `planning/routes.py` & `Planning.tsx`; failed closed on unmapped channels in `events/routes.py`.
+  - Blocked `.svg`/HTML uploads across 6 upload endpoints, added raster magic-byte + CSP sandbox headers on `/organizations/logo`, kept `purchase-bills`/consignment/quotation buckets private with signed URLs, and enforced subfolder RBAC + `is_relative_to()` on `/uploads/private/` & `/uploads/quotations/`.
+  - Tightened CORS allowlists (disallowing `*` with credentials), added CSP/HSTS headers, moved SSO handover to `#sso_handover=`, and gated `POST /masters/currencies/rates/sync`, `GET /masters/products/{id}`, and `GET /positions/{id}`.
+- **Wave 2 — Data Integrity, Finance & Inventory Concurrency (`AUD-036`, `AUD-044`, `AUD-045`, `AUD-048`, `AUD-049`):**
+  - Fixed inbound quotation matching in `inquiries/routes.py` & `email_inbound_worker.py` to decode signed `rfq_token` via `rfq_id` without blind fallback to `item.proposed_by` or arbitrary first `Supplier`.
+  - Hardened `finance/service.py` (`_verify_source_exists(..., lock=True)` in `add_payment`/`update_meta`, currency match & overpayment caps on payments and VAT receipts, USD Local Purchase double-division fix, storage cleanup on doc delete, process-guarded DDL) and clarified `Spot FX` vs Order-Locked FX in `FinancialReport.tsx`.
+  - Hardened `sales/service.py`, `purchases/local/service.py`, and `stock/*` (blocked `dispatched`/`lr`/`Inwarded` spoofing on create/PUT, blocked deleting dispatched SO or inwarded PO, added row & PG advisory locks, collision-safe `movement_no`, `_unlink_source_document()` on stock cancel/delete, scoped stock RBAC, fixed currency symbol in sale notifications).
+  - Neutralized CSV/XLSX formula cells and added 20 MB / 10k-row import caps in `masters/import_export.py`.
+- **Waves 3, 4, 5 & 6 — Startup Safety, Performance, Contracts & UI Polish (`AUD-041`, `AUD-043`, `AUD-046`, `AUD-047a`, `AUD-049`, `AUD-050a`):**
+  - Bootstrapped default durable-event consumers before starting background worker in `main.py` and added worker singleton reset in `tests/conftest.py`.
+  - Recognized `ylm-sess-`/`ihm-sess-`/`loc-`/`local-` standalone sessions and stopped terminal `401`/`403`/`404` polling storms in `ecosystemSession.ts`; suppressed `logger.exception` tracebacks for handled 4xx rollbacks in `database/session.py`.
+  - Moved `GET /inquiries/sample-template` above `GET /inquiries/{inquiry_id}`, removed duplicate `/organizations/public` route in `api/v1/router.py`, wrapped all protected routes in `App.tsx` with `<RouteGuard>`, made Inquiries KPI buckets mutually exclusive (`Inquiries.tsx`), prevented Stuffing Date pill wrapping (`Planning.tsx`), and enabled horizontal scroll on `Trash.tsx`.
+
 ### 42. Master Production Readiness Remediation — Security, Finance, Migrations, Reliability & Polish (2026-11-28)
 - **P0 Security (`BUG-001`, `BUG-002`, `BUG-004`, `BUG-005`, `BUG-006`):**
   - Restored Argon2id password hashing (`auth/security.py`, `auth/service.py`) with race-safe conditional rehashing of legacy plaintext passwords on successful login.

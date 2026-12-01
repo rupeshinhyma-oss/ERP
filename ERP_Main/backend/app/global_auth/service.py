@@ -339,7 +339,7 @@ class GlobalAuthService:
             return
 
         raw_token = secrets.token_urlsafe(32)
-        token_hash = hash_password(raw_token)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         expires_at = datetime.now(timezone.utc) + timedelta(
             minutes=settings.GLOBAL_PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
         )
@@ -351,17 +351,16 @@ class GlobalAuthService:
 
     async def confirm_password_reset(self, *, raw_token: str, new_password: str) -> None:
         """Complete a password reset using a single-use token issued by `request_password_reset`."""
-        matched_hash: str | None = None
-        matched_user_id: uuid.UUID | None = None
         now = datetime.now(timezone.utc)
-        for token_hash, (user_id, expires_at) in list(_password_reset_tokens.items()):
-            if expires_at <= now:
-                _password_reset_tokens.pop(token_hash, None)
-                continue
-            if verify_password(raw_token, token_hash):
-                matched_hash = token_hash
-                matched_user_id = user_id
-                break
+        # Prune expired entries opportunistically without expensive KDF scans
+        for k, (_, exp) in list(_password_reset_tokens.items()):
+            if exp <= now:
+                _password_reset_tokens.pop(k, None)
+
+        lookup_hash = hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+        entry = _password_reset_tokens.get(lookup_hash)
+        matched_hash: str | None = lookup_hash if entry is not None and entry[1] > now else None
+        matched_user_id: uuid.UUID | None = entry[0] if matched_hash is not None else None
 
         if matched_hash is None or matched_user_id is None:
             raise UnauthorizedException("Invalid or expired password reset token.")

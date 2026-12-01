@@ -4930,3 +4930,25 @@ A standardized suite of 8 production-grade Excel (`.xlsx`) files is maintained d
 6. **Fresh PG18 Migration & Test DB Isolation (`BUG-005`, `BUG-013`):**
    - Run `pytest tests/test_db_isolation_safety.py` -> verify Supabase/hosted DB URLs are rejected.
    - On a fresh local PG18 database, run `alembic heads` (single head `h0c1d2e3f4a5`), `alembic upgrade head`, `alembic downgrade -1`, and `alembic upgrade head` -> verify all exit `0`.
+
+
+### Test Case SEC-REL-02: Production Readiness Targeted Remediation (2026-11-30)
+1. **Hardcoded Secret Removal & WeCom Security (`AUD-035`, `AUD-051`):**
+   - Run `pytest tests/test_wave1_security_remediation.py` -> verify `PEER_SERVICE_CREDENTIALS` defaults to `""`, WeCom credentials default to `""`, empty recipient list fails closed (never broadcasts `@all`), invalid signatures / replayed nonces / malformed XML DTDs are rejected.
+2. **Signed Public RFQ Tokens & Inbound Matching (`AUD-036`, `AUD-048`):**
+   - Generate a public RFQ quote token -> verify it is a signed 3-segment HS256 JWT; submitting with a tampered token, non-invited supplier, or second duplicate submit returns `400`/`403`/`409` without exposing PyJWT internals.
+   - Verify manual RFQ email sends reject spoofed `quote_url` origins and unregistered recipient emails.
+3. **Universal Search, RBAC Escalation & Self-PATCH Guards (`AUD-037`, `AUD-038`, `AUD-047a`):**
+   - Call `GET /api/v1/search` as a low-privilege user -> verify unauthorized modules (Users, Trash, Buyers, Organization) return zero records.
+   - Attempt to self-grant permissions or clone `super_admin` as a non-`super_admin`, or self-`PATCH` `position_id`/`manager_id` -> expect `403`.
+   - Call `POST /api/v1/masters/currencies/rates/sync` without `currency.update` -> expect `403`.
+4. **WebSocket Auth & Private Upload/Logo Security (`AUD-039`, `AUD-040`):**
+   - Connect to `WS /api/v1/planning/sheets/{id}/live` without `planning.view` -> expect close `4403`; connect with `planning.view` and send first-frame `{"action": "auth", "token": ...}` -> expect live subscription.
+   - Upload an `.svg` file to `/organizations/logo` or `/suppliers/upload-media` -> expect `400`; verify `GET /organizations/logo` emits `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
+   - Access `/uploads/private/...` without auth/module permission -> expect `401`/`403`.
+5. **Finance, Sales, Local Purchase & Stock Integrity (`AUD-044`, `AUD-045`, `AUD-048`, `AUD-049`):**
+   - Run `pytest tests/test_wave2_data_integrity.py` -> verify orphan payment rejection, overpayment cap, currency mismatch rejection, USD Local Purchase accurate conversion, pre-dispatch SO / pre-inward PO status enforcement, delete guards on dispatched SO / inwarded PO, CSV/XLSX formula neutralization, and dynamic currency symbol in sale notifications.
+6. **Route Ordering, Pre-Mount Route Guards, 401 Storm Prevention & UI Polish (`AUD-041`, `AUD-043`, `AUD-046`, `AUD-047a`, `AUD-049`, `AUD-050a`):**
+   - Run `pytest tests/test_wave5_contracts.py tests/test_wave4_perf_and_logging.py` -> verify `GET /api/v1/inquiries/sample-template` returns `200 text/csv`, `/api/v1/organizations/public` is registered once, and handled 4xx rollbacks emit zero `logger.exception` tracebacks.
+   - Run `npx vitest run src/tests/Wave5And6UiRemediation.test.tsx` -> verify unauthenticated `/inquiries` redirects to `/login`, unauthorized `/planning` blocks mount, and `ylm-sess-*` local sessions skip central verify with terminal 401 halting repeat retries.
+   - Verify `/inquiries` KPI counters (`Pending` + `Ongoing` + `Completed`) sum cleanly to `Total Order`, `/planning` Stuffing Date pills stay single-line (`nowrap`), and `/trash` scrolls horizontally without clipping Actions.

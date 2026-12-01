@@ -179,6 +179,18 @@ export function Modal({
   const isModalOpen = Boolean(open ?? isOpen);
   useBodyScrollLock(isModalOpen);
 
+  useEffect(() => {
+    if (!isModalOpen || locked) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isModalOpen, locked, onClose]);
+
   if (!isModalOpen) return null;
 
   const isCenter = variant === "center";

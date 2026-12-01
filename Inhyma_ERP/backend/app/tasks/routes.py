@@ -1041,7 +1041,7 @@ async def check_expired_holds(
 @router.post("/check-deadlines", summary="Check approaching & overdue deadlines for self and assigned escalations")
 async def check_task_deadlines(
     request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_any_permission("task.manage", "task.escalate")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     count = await service.check_task_deadlines(user_id=current_user.id)

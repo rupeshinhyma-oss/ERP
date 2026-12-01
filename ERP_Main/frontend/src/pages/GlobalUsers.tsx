@@ -79,10 +79,6 @@ export function GlobalUsers() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Drawer Password Visibility
-  const [showDrawerPassword, setShowDrawerPassword] = useState(false);
-
-
   // User Detail Drawer / Modal
   const [detailUser, setDetailUser] = useState<GlobalUser | null>(null);
   const [userMemberships, setUserMemberships] = useState<ErpMembership[]>([]);
@@ -645,7 +641,7 @@ export function GlobalUsers() {
         try {
           await apiPatch(`/global/users/${createdUser.id}`, {
             metadata: {
-              ...(createPassword.trim() ? { default_password: createPassword.trim() } : {}),
+              ...(createPassword.trim() ? { password: createPassword.trim() } : {}),
               role: createRole,
             },
           });
@@ -696,7 +692,7 @@ export function GlobalUsers() {
     setEditEmail(user.primary_email || user.email || "");
     const userMeta = (user as any).metadata || (user as any).metadata_json || {};
     const isAdmin = isRowUserAdmin(user);
-    setEditPassword(userMeta.default_password || userMeta.password || (isAdmin ? "ChangeMe!12345" : ""));
+    setEditPassword("");
     setShowEditPassword(false);
     const rawRole = userMeta.role;
     const resolvedRole = isAdmin ? "PLATFORM_SUPER_ADMIN" : (rawRole || "");
@@ -722,11 +718,13 @@ export function GlobalUsers() {
     setSavingEdit(true);
     try {
       const existingMeta = (editingUser as any).metadata || (editingUser as any).metadata_json || {};
-      const updatedMeta = {
+      const updatedMeta: Record<string, unknown> = {
         ...existingMeta,
-        default_password: editPassword.trim(),
         role: editRole,
       };
+      if (editPassword.trim()) {
+        updatedMeta.password = editPassword.trim();
+      }
 
       await apiPatch(`/global/users/${editingUser.id}`, {
         display_name: editDisplayName.trim() || undefined,
@@ -1840,54 +1838,8 @@ export function GlobalUsers() {
                       <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.02em" }}>
                         Password
                       </span>
-                      <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#1e293b", fontWeight: 500, display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span style={{ fontFamily: "monospace", fontSize: "13px", letterSpacing: showDrawerPassword ? "0.02em" : "0.15em", color: "#334155" }}>
-                          {showDrawerPassword
-                            ? ((detailUser as any)?.metadata?.default_password || (isRowUserAdmin(detailUser) ? "ChangeMe!12345" : "—"))
-                            : "••••••••••••"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowDrawerPassword(!showDrawerPassword)}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "#64748b",
-                            cursor: "pointer",
-                            padding: "2px 4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            borderRadius: "4px",
-                          }}
-                          title={showDrawerPassword ? "Hide password" : "Show password"}
-                        >
-                          {showDrawerPassword ? <ICONS.eyeOff width={13} height={13} /> : <ICONS.eye width={13} height={13} />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const pwd = (detailUser as any)?.metadata?.default_password || (isRowUserAdmin(detailUser) ? "ChangeMe!12345" : "");
-                            if (pwd) {
-                              navigator.clipboard.writeText(pwd);
-                              toast("Password copied to clipboard.", "info");
-                            } else {
-                              toast("No password configured for this user.", "warning");
-                            }
-                          }}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "#64748b",
-                            cursor: "pointer",
-                            padding: "2px 4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            borderRadius: "4px",
-                          }}
-                          title="Copy password"
-                        >
-                          <ICONS.copy width={12} height={12} />
-                        </button>
+                      <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#475569", fontWeight: 500 }}>
+                        Managed securely (hashed)
                       </div>
                     </div>
 

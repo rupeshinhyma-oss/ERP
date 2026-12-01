@@ -9,7 +9,7 @@ from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission, require_permission
 from app.trash.schemas import TrashItemResponse, TrashRestoreRequest, TrashPermanentDeleteRequest
 from app.trash.service import TrashService
 
@@ -19,10 +19,6 @@ router = APIRouter(prefix="/trash", tags=["Trash Management"])
 @router.get("", summary="List all soft-deleted items")
 async def list_trash(
     request: Request,
-    # Deliberately view-only: restore/permanent-delete/empty below are NOT
-    # gated by this or any other permission, by explicit design choice --
-    # this single check only controls whether the Trash list itself is
-    # visible.
     current_user: CurrentUser = Depends(require_permission("trash.view")),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
@@ -37,7 +33,7 @@ async def list_trash(
 async def restore_trash(
     payload: TrashRestoreRequest,
     request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_any_permission("trash.restore", "trash.manage", "trash.view")),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Restore selected soft-deleted items back to active state."""
@@ -60,7 +56,7 @@ async def restore_trash(
 async def permanent_delete_trash(
     payload: TrashPermanentDeleteRequest,
     request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_any_permission("trash.delete", "trash.manage", "trash.view")),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Permanently delete selected soft-deleted items from the database."""
@@ -82,7 +78,7 @@ async def permanent_delete_trash(
 @router.post("/empty", summary="Empty all items in trash permanently")
 async def empty_trash(
     request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_any_permission("trash.delete", "trash.manage", "trash.view")),
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Permanently delete ALL soft-deleted records from the database."""

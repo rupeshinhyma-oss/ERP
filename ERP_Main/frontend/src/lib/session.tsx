@@ -7,7 +7,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { apiGet, apiPost } from "./api";
+import { apiGet, apiPost, setUnauthorizedHandler } from "./api";
 import { Auth, type CurrentUser } from "./auth";
 import {
   establishCentralEcosystemSession,
@@ -103,15 +103,22 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
     refreshSession();
   }, [refreshSession]);
 
-  // Listen for auth store changes
+  // Listen for auth store changes and server 401 unauthorized events
   useEffect(() => {
     const unsubAuth = Auth.subscribe((profile) => {
       setCurrentUser(profile);
       setUserType(Auth.getPrincipalType());
     });
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setUserType(null);
+      setMemberships([]);
+      setSessionExpired(true);
+    });
 
     return () => {
       unsubAuth();
+      setUnauthorizedHandler(null);
     };
   }, []);
 
@@ -272,7 +279,7 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
     sessionExpired,
     isSuperAdmin:
       Auth.isSuperAdmin() ||
-      Boolean(currentUser && "role" in currentUser && (currentUser.role === "SUPER_ADMIN" || currentUser.role === "PLATFORM_ADMIN")),
+      Boolean(currentUser && "role" in currentUser && currentUser.role === "SUPER_ADMIN"),
     login,
     logout,
     refreshSession,

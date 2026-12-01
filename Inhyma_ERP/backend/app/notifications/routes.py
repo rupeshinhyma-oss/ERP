@@ -5,7 +5,7 @@ Notifications API Routes.
 from __future__ import annotations
 
 import uuid
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user
@@ -27,7 +27,7 @@ def get_notification_service(db: AsyncSession = Depends(get_db_session)) -> Noti
 async def get_my_notifications(
     request: Request,
     unread_only: bool = False,
-    limit: int = 50,
+    limit: int = Query(default=50, ge=1, le=200),
     current_user: CurrentUser = Depends(get_current_user),
     service: NotificationService = Depends(get_notification_service),
 ) -> dict:

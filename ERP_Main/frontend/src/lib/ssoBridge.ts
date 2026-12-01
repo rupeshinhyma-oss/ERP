@@ -251,11 +251,26 @@ export function createSsoHandoverUrl(
     if (targetPath) {
       url.pathname = targetPath;
     }
-    url.searchParams.set("sso_handover", btoa(JSON.stringify(payload)));
+    const existingHash = url.hash.replace(/^#/, "");
+    const hashParams = new URLSearchParams(existingHash);
+    hashParams.set("sso_handover", btoa(JSON.stringify(payload)));
+    url.hash = hashParams.toString();
     return url.toString();
   } catch {
-    const separator = safeBaseUrl.includes("?") ? "&" : "?";
+    const separator = safeBaseUrl.includes("#") ? "&" : "#";
     return `${safeBaseUrl}${separator}sso_handover=${encodeURIComponent(btoa(JSON.stringify(payload)))}`;
+  }
+}
+
+export function hasSsoHandoverInLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    if (hashParams.has("sso_handover")) return true;
+    const searchParams = new URLSearchParams(window.location.search);
+    return searchParams.has("sso_handover");
+  } catch {
+    return false;
   }
 }
 
@@ -336,7 +351,7 @@ let handoverInFlight: Promise<HandoverResult> | null = null;
 export function processIncomingSsoHandover(): Promise<HandoverResult> {
   if (!handoverInFlight) {
     try {
-      if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover")) {
+      if (hasSsoHandoverInLocation()) {
         sessionStorage.setItem("ihm_handover_pending", "1");
       }
     } catch {
@@ -364,8 +379,11 @@ export function resetIncomingSsoHandoverForTests(): void {
 async function runIncomingSsoHandover(): Promise<HandoverResult> {
   if (typeof window === "undefined") return "not-logged-in";
 
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const urlParams = new URLSearchParams(window.location.search);
-  const token = urlParams.get("sso_handover");
+  const tokenFromHash = hashParams.get("sso_handover");
+  const tokenFromSearch = urlParams.get("sso_handover");
+  const token = tokenFromHash || tokenFromSearch;
   let hasValidToken = false;
   let targetSessionId: string | undefined;
   let targetExchangeCode: string | undefined;
@@ -373,7 +391,7 @@ async function runIncomingSsoHandover(): Promise<HandoverResult> {
   let targetEmail = "admin@example.com";
   let allowedErps = ["*"];
 
-  // 1. Process URL token if present
+  // 1. Process URL token if present (prefer hash fragment; fallback to legacy query param)
   if (token) {
     try {
       const json = atob(token);
@@ -390,10 +408,12 @@ async function runIncomingSsoHandover(): Promise<HandoverResult> {
         if (payload.email) targetEmail = payload.email;
         if (payload.allowed_erps) allowedErps = payload.allowed_erps;
 
-        // Clean query parameter from address bar
+        // Clean token from address bar (both hash fragment and legacy query param)
+        hashParams.delete("sso_handover");
         urlParams.delete("sso_handover");
         const newQuery = urlParams.toString() ? `?${urlParams.toString()}` : "";
-        window.history.replaceState(null, "", `${window.location.pathname}${newQuery}${window.location.hash}`);
+        const newHash = hashParams.toString() ? `#${hashParams.toString()}` : "";
+        window.history.replaceState(null, "", `${window.location.pathname}${newQuery}${newHash}`);
       }
     } catch (err) {
       console.warn("Could not parse sso_handover in ERP_Main:", err);

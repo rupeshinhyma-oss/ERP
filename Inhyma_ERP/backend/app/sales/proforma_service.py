@@ -153,7 +153,8 @@ async def price_items(db: AsyncSession, items: list[ProformaLineItemSchema]) -> 
         taxable = round((unit_price - discount) * it.quantity, 2)
         gst = round(taxable * pct / 100.0, 2)
         min_price, catalog_uom = catalog.get(it.product_name.strip().lower(), (None, None))
-        if not it.is_additional_charge and min_price and unit_price < min_price:
+        net_unit_price = round(unit_price - discount, 2)
+        if not it.is_additional_charge and min_price and net_unit_price < min_price:
             below_min = True
         lines.append(
             PricedLine(

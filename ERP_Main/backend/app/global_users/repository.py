@@ -27,6 +27,11 @@ class GlobalUserRepository:
         result = await self.db.execute(select(GlobalUser).where(GlobalUser.primary_email == primary_email))
         return result.scalar_one_or_none()
 
+    async def count_all(self) -> int:
+        """Return total count of global users via SQL COUNT(*) without materializing rows."""
+        result = await self.db.execute(select(func.count(GlobalUser.id)))
+        return int(result.scalar_one() or 0)
+
     async def list_all(
         self,
         *,

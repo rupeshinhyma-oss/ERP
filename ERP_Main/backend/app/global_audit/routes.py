@@ -35,7 +35,7 @@ def _request_id(request: Request) -> str:
 @router.get("", summary="List recent control-plane audit entries")
 async def list_audit_entries(
     request: Request,
-    limit: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=200, ge=1, le=500),
     event_type: AuditEventType | None = None,
     target_id: uuid.UUID | None = None,
     _principal: AuthorizedPrincipal = Depends(require_platform_permission("platform.audit.view")),

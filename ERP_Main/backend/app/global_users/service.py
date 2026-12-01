@@ -74,14 +74,19 @@ class GlobalUserService:
         if existing is not None:
             raise ConflictException(f"A Global User with email {payload.primary_email!r} already exists.")
 
+        from app.global_users.password_sync import strip_sensitive_metadata
+
+        raw_meta = dict(payload.metadata or {})
+        pwd = raw_meta.get("default_password") or raw_meta.get("password")
+        safe_meta = strip_sensitive_metadata(raw_meta)
+
         user = GlobalUser(
             display_name=payload.display_name,
             primary_email=payload.primary_email,
             external_identity_id=payload.external_identity_id,
-            metadata_json=payload.metadata,
+            metadata_json=safe_meta,
         )
         created = await self.repository.create(user)
-        pwd = (payload.metadata or {}).get("default_password") or (payload.metadata or {}).get("password")
         if pwd:
             from app.global_auth.models import GlobalUserCredential
             from app.global_auth.security import hash_password as hash_global_password
@@ -129,13 +134,18 @@ class GlobalUserService:
 
     async def update(self, user_id: uuid.UUID, payload: GlobalUserUpdate, *, actor: PlatformAdmin) -> GlobalUser:
         """Update Global User metadata. Cannot change `status` -- use the dedicated transition methods."""
+        from app.global_users.password_sync import strip_sensitive_metadata
+
         user = await self.get(user_id)
         updates = payload.model_dump(exclude_unset=True, by_alias=False)
         old_email = user.primary_email
         old_display_name = user.display_name
-        old_password = (user.metadata_json or {}).get("default_password") or (user.metadata_json or {}).get("password")
+        incoming_meta = updates.get("metadata") if "metadata" in updates else None
+        pwd = (incoming_meta or {}).get("default_password") or (incoming_meta or {}).get("password")
         if "metadata" in updates:
-            updates["metadata_json"] = updates.pop("metadata")
+            updates["metadata_json"] = strip_sensitive_metadata(updates.pop("metadata"))
+        elif user.metadata_json:
+            user.metadata_json = strip_sensitive_metadata(user.metadata_json)
         if "primary_email" in updates and updates["primary_email"] != user.primary_email:
             existing = await self.repository.get_by_email(updates["primary_email"])
             if existing is not None:
@@ -158,9 +168,7 @@ class GlobalUserService:
                 admin.display_name = user.display_name
             await self.repository.db.flush()
 
-        # If password in metadata was updated, sync credential and PlatformAdmin login
-        meta = user.metadata_json or {}
-        pwd = meta.get("default_password") or meta.get("password")
+        # If a new password was provided in the update payload, hash and sync credential + PlatformAdmin login
         if pwd:
             from app.global_auth.models import GlobalUserCredential
             from app.global_auth.security import hash_password as hash_global_password
@@ -183,7 +191,7 @@ class GlobalUserService:
                 admin.password_hash = hash_platform_password(pwd)
             await self.repository.db.flush()
 
-        password_changed = bool(pwd and pwd != old_password)
+        password_changed = bool(pwd)
         display_name_changed = bool(user.display_name and user.display_name != old_display_name)
         if password_changed or display_name_changed:
             # Keep every ERP the person can use on the SAME display_name / password.

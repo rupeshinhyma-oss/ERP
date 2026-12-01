@@ -106,10 +106,10 @@ export function ErpRegistry() {
   };
 
   const filtered = erps.filter((erp) => {
-    const matchesSearch =
-      search.trim() === "" ||
-      erp.name.toLowerCase().includes(search.toLowerCase()) ||
-      erp.erp_key.toLowerCase().includes(search.toLowerCase());
+    const q = search.trim().toLowerCase();
+    const erpName = (erp.name || erp.display_name || "").toLowerCase();
+    const erpKey = (erp.erp_key || erp.key || "").toLowerCase();
+    const matchesSearch = q === "" || erpName.includes(q) || erpKey.includes(q);
 
     const matchesStatus =
       statusFilter === "ALL" || erp.status === statusFilter;
@@ -215,11 +215,11 @@ export function ErpRegistry() {
                     <td>
                       <div style={{ fontWeight: 700, color: "var(--color-text)", fontSize: "14px" }}>
                         <Link to={`/erps/${erp.id}`} style={{ color: "var(--color-text)", textDecoration: "none" }}>
-                          {erp.name}
+                          {erp.name || erp.display_name || erp.key || erp.erp_key}
                         </Link>
                       </div>
                       <div style={{ fontSize: "12px", color: "var(--color-muted)", fontFamily: "monospace" }}>
-                        {erp.erp_key}
+                        {erp.erp_key || erp.key || "—"}
                       </div>
                     </td>
                     <td>
@@ -229,7 +229,7 @@ export function ErpRegistry() {
                       v{erp.version}
                     </td>
                     <td style={{ fontSize: "12px", fontFamily: "monospace", color: "var(--color-primary)" }}>
-                      {resolveErpTargetUrl(erp.erp_key, erp.base_url) || erp.base_url}
+                      {resolveErpTargetUrl(erp.erp_key || erp.key || "", erp.base_url) || erp.base_url}
                     </td>
                     <td>
                       <div className="capability-pills">

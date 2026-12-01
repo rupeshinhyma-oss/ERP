@@ -128,12 +128,13 @@ export function getRawEcosystemCookie(): EcosystemSessionData | null {
 export function isExplicitlyLoggedOut(currentSessionId?: string): boolean {
   if (typeof window === "undefined") return false;
 
-  // 1. If an incoming SSO handover ticket is in the URL, this is an explicit cross-ERP login or switch!
+  // 1. If an incoming SSO handover ticket is in the URL (hash fragment or legacy query), this is an explicit cross-ERP login or switch!
   // Any prior logout in this tab or cookie is superseded.
-  if (typeof window !== "undefined" && window.location.search) {
+  if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
     try {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
       const params = new URLSearchParams(window.location.search);
-      if (params.has("sso_handover")) {
+      if (hashParams.has("sso_handover") || params.has("sso_handover")) {
         if (typeof sessionStorage !== "undefined") {
           sessionStorage.removeItem("ihm_explicit_logout");
         }

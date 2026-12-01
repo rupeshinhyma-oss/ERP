@@ -25,10 +25,13 @@ from app.auth.service import CurrentUser
 from app.core.exception_handlers import register_exception_handlers
 from app.database.base import Base
 from app.database.session import get_db_session
+from app.inventory.models import ProductStock
 from app.masters.option_lists.models import OptionList
-from app.masters.products.models import Product
+from app.masters.products.models import Product, ProductDimensionRow
+from app.masters.taxes.models import Tax
 from app.masters.uom.models import UnitOfMeasurement
-from app.sales.models import ProformaInvoice, ProformaInvoiceLineItem
+from app.masters.warehouses.models import Warehouse
+from app.sales.models import ProformaInvoice, ProformaInvoiceLineItem, SaleOrder, SaleOrderItem
 from app.sales.routes import router as sales_router
 
 def _import_all_models() -> None:
@@ -44,8 +47,14 @@ VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 TABLES = [
     ProformaInvoice.__table__,
     ProformaInvoiceLineItem.__table__,
+    SaleOrder.__table__,
+    SaleOrderItem.__table__,
+    Warehouse.__table__,
+    Tax.__table__,
+    ProductStock.__table__,
     OptionList.__table__,
     Product.__table__,
+    ProductDimensionRow.__table__,
     UnitOfMeasurement.__table__,
 ]
 
@@ -87,7 +96,54 @@ async def factory():
     async with engine.begin() as conn:
         await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=TABLES))
         await conn.run_sync(_run_migration, "k1a2b3c4d5e8_seed_proforma_rules.py")
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sf = async_sessionmaker(engine, expire_on_commit=False)
+    async with sf() as seed_s:
+        seed_s.add(Warehouse(name="Mumbai", address="Mumbai Hub", billing_company="Inhyma"))
+        cat_id, uom_id = uuid.uuid4(), uuid.uuid4()
+        seed_s.add(
+            Product(
+                product_name="Band Sealer",
+                product_name_tally="Band Sealer",
+                product_code="BS-1",
+                category_id=cat_id,
+                uom_id=uom_id,
+            )
+        )
+        seed_s.add(
+            Product(
+                product_name="Y",
+                product_name_tally="Y",
+                product_code="Y-1",
+                category_id=cat_id,
+                uom_id=uom_id,
+            )
+        )
+        seed_s.add(
+            ProductStock(
+                product_name_tally="Band Sealer",
+                product_code="BS-1",
+                category="Machines",
+                uom="NOS",
+                mumbai=100.0,
+                ahmedabad=100.0,
+                indore=100.0,
+                total_qty=300.0,
+            )
+        )
+        seed_s.add(
+            ProductStock(
+                product_name_tally="Y",
+                product_code="Y-1",
+                category="Machines",
+                uom="NOS",
+                mumbai=100.0,
+                ahmedabad=100.0,
+                indore=100.0,
+                total_qty=300.0,
+            )
+        )
+        await seed_s.commit()
+    yield sf
     await engine.dispose()
 
 

@@ -423,6 +423,23 @@ async def create_items_bulk(
     return build_success_response(data=data, request_id=request.state.request_id, message=f"Added {len(items)} inquiry items.")
 
 
+@router.get("/sample-template", summary="Download inquiry product items CSV template")
+async def download_sample_template(
+    _current_user: CurrentUser = Depends(require_permission('inquiry.view')),
+) -> Response:
+    """Download standard CSV template for importing inquiry product items."""
+    content = (
+        "Product Name,Product Code,Quantity,UOM,Brand Preference,Product Specs / Remarks,Status\r\n"
+        "FR900 Continuous Band Sealer,PC10956df,10,Sets,Yinglima,220V 50Hz with Teflon belts,Proposed\r\n"
+        "Ink Cup Set 90mm,,25,PCS,Brother,Ceramic ring standard cup,Proposed\r\n"
+    )
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="Sample_Inquiry_Items_Template.csv"'},
+    )
+
+
 @router.get("/{inquiry_id}/items", summary="Layer 2: list items in a consignment")
 async def list_items(
     inquiry_id: uuid.UUID,
@@ -536,23 +553,6 @@ async def import_inquiry_items(
         data=summary.as_dict(),
         request_id=request.state.request_id,
         message=f"Imported {summary.created} item(s)." if summary.created else "Import completed.",
-    )
-
-
-@router.get("/sample-template", summary="Download inquiry product items CSV template")
-async def download_sample_template(
-    _current_user: CurrentUser = Depends(require_permission('inquiry.view')),
-) -> Response:
-    """Download standard CSV template for importing inquiry product items."""
-    content = (
-        "Product Name,Product Code,Quantity,UOM,Brand Preference,Product Specs / Remarks,Status\r\n"
-        "FR900 Continuous Band Sealer,PC10956df,10,Sets,Yinglima,220V 50Hz with Teflon belts,Proposed\r\n"
-        "Ink Cup Set 90mm,,25,PCS,Brother,Ceramic ring standard cup,Proposed\r\n"
-    )
-    return Response(
-        content=content.encode("utf-8"),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="Sample_Inquiry_Items_Template.csv"'},
     )
 
 
@@ -1067,7 +1067,10 @@ async def create_item_rfq(
         })
 
     # Automatically dispatch emails in the background for suppliers with email addresses
-    base_host = (request.headers.get("origin") or getattr(settings, "FRONTEND_URL", "") or "").rstrip("/")
+    # Always use server-configured FRONTEND_URL (never untrusted request Origin header - AUD-048)
+    base_host = (getattr(settings, "FRONTEND_URL", "") or "").strip().rstrip("/")
+    if not base_host:
+        base_host = (settings.cors_allowed_origins_list[0] if settings.cors_allowed_origins_list else "").rstrip("/")
     for link in supplier_links:
         if link.get("emails"):
             full_quote_url = f"{base_host}{link['quote_path']}"
@@ -1112,17 +1115,74 @@ class RFQManualEmailSendPayload(BaseModel):
 async def send_rfq_email_manual(
     payload: RFQManualEmailSendPayload,
     request: Request,
+    db: AsyncSession = Depends(get_db_session),
     current_user: CurrentUser = Depends(require_permission('inquiry.send_message')),
 ) -> dict:
-    """Send an automated RFQ email with the quotation link to a supplier via SMTP."""
+    """Send an automated RFQ email with a verified quotation link to registered supplier email(s) via SMTP."""
+    from urllib.parse import urlparse
+    from app.core.exceptions import BadRequestException
+    from app.suppliers.models import Supplier, SupplierContact, SupplierEmail
+
+    # 1. Validate quote_url origin against configured FRONTEND_URL / allowed origins (blocks phishing link injection - AUD-048)
+    raw_url = (payload.quote_url or "").strip()
+    parsed_url = urlparse(raw_url)
+    allowed_origins = {
+        o.strip().rstrip("/").lower()
+        for o in ([getattr(settings, "FRONTEND_URL", "") or ""] + list(settings.cors_allowed_origins_list))
+        if o and o.strip() and o.strip() != "*"
+    }
+    if parsed_url.scheme:
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            raise BadRequestException("Invalid quote_url format.")
+        origin_str = f"{parsed_url.scheme}://{parsed_url.netloc}".lower()
+        if allowed_origins and origin_str not in allowed_origins:
+            raise BadRequestException("quote_url origin is not an authorized ERP frontend origin.")
+        if not parsed_url.path.startswith("/quote/"):
+            raise BadRequestException("quote_url must point to a valid /quote/ path.")
+    elif not raw_url.startswith("/quote/"):
+        raise BadRequestException("quote_url must point to a valid /quote/ path.")
+
+    # 2. Validate every recipient belongs to a registered non-deleted supplier (blocks arbitrary SMTP relay - AUD-048)
+    clean_recipients = [e.strip().lower() for e in (payload.to_emails or []) if e and e.strip()]
+    if not clean_recipients:
+        raise BadRequestException("At least one valid supplier email recipient is required.")
+    known_sup_emails_rows = (
+        await db.execute(
+            select(SupplierEmail.email)
+            .join(Supplier, Supplier.id == SupplierEmail.supplier_id)
+            .where(Supplier.deleted_at.is_(None))
+        )
+    ).scalars().all()
+    known_contact_emails_rows = (
+        await db.execute(
+            select(SupplierContact.email)
+            .join(Supplier, Supplier.id == SupplierContact.supplier_id)
+            .where(
+                Supplier.deleted_at.is_(None),
+                SupplierContact.deleted_at.is_(None),
+                SupplierContact.email.is_not(None),
+            )
+        )
+    ).scalars().all()
+    registered_emails = {
+        e.strip().lower()
+        for e in (*known_sup_emails_rows, *known_contact_emails_rows)
+        if e and e.strip()
+    }
+    unauthorized_recipients = [e for e in clean_recipients if e not in registered_emails]
+    if unauthorized_recipients:
+        raise BadRequestException(
+            "All RFQ email recipients must belong to registered active suppliers."
+        )
+
     success = await send_rfq_email(
-        to_emails=payload.to_emails,
+        to_emails=clean_recipients,
         contact_name=payload.contact_name,
         company_name=payload.company_name,
         product_name=payload.product_name,
         product_code=payload.product_code,
         quantity=payload.quantity,
-        quote_url=payload.quote_url,
+        quote_url=raw_url,
         expected_receiving_date=payload.expected_receiving_date,
         notes=payload.notes,
     )
@@ -1651,7 +1711,14 @@ async def inbound_quotation_webhook(
     if not matched_item_id and payload.rfq_token:
         try:
             rfq_data = decode_rfq_token(payload.rfq_token)
-            matched_item_id = uuid.UUID(rfq_data["inquiry_item_id"])
+            if rfq_data.get("rfq_id"):
+                rfq_obj = await session.get(RFQ, uuid.UUID(rfq_data["rfq_id"]))
+                if rfq_obj and rfq_obj.deleted_at is None:
+                    matched_item_id = rfq_obj.inquiry_item_id
+            elif rfq_data.get("inquiry_item_id"):
+                matched_item_id = uuid.UUID(rfq_data["inquiry_item_id"])
+            if not supplier and rfq_data.get("supplier_id"):
+                supplier = await session.get(Supplier, uuid.UUID(rfq_data["supplier_id"]))
         except Exception:
             pass
 
@@ -1712,14 +1779,19 @@ async def inbound_quotation_webhook(
         ),
     )
 
-    # 2. Resolve Supplier ID properly
+    # 2. Resolve Supplier ID properly — never fall back to item.proposed_by (a User ID) or an arbitrary first Supplier (AUD-036)
     quote_supplier_id = supplier.id if supplier else None
     if not quote_supplier_id:
-        if item.proposed_by:
-            quote_supplier_id = item.proposed_by
-        else:
-            first_supp = (await session.execute(select(Supplier.id).where(Supplier.deleted_at.is_(None)).limit(1))).scalar_one_or_none()
-            quote_supplier_id = first_supp
+        logger.warning(
+            "Inbound webhook message for item %s could not be matched to a known supplier (sender=%r); skipping quotation creation.",
+            item.id,
+            payload.sender,
+        )
+        return build_success_response(
+            data={"created": False, "is_quotation_detected": False, "reason": "unmatched_supplier"},
+            request_id=request.state.request_id,
+            message="Inbound message logged to timeline, but sender could not be matched to a registered supplier.",
+        )
 
     # Check if an initial quote already exists for this (Item, Supplier)
     # Policy: AI extracts quotation ONLY on first conversation. Subsequent talk/negotiations bypass AI.

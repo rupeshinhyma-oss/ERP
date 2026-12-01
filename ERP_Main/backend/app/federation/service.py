@@ -123,11 +123,16 @@ class FederationService:
         return created, client_secret
 
     async def update_client(
-        self, client_row_id: uuid.UUID, payload: FederationClientUpdate, *, actor: PlatformAdmin
+        self,
+        client_row_id: uuid.UUID,
+        payload: FederationClientUpdate,
+        *,
+        actor: PlatformAdmin,
+        erp_instance_id: uuid.UUID | None = None,
     ) -> FederationClient:
         """Update a federation client's redirect URIs and/or federation_enabled flag."""
         client = await self.client_repository.get_by_id(client_row_id)
-        if client is None:
+        if client is None or (erp_instance_id is not None and client.erp_instance_id != erp_instance_id):
             raise NotFoundException(f"No federation client found with id {client_row_id}.")
 
         updates = payload.model_dump(exclude_unset=True)

@@ -18,13 +18,46 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncGenerator
+from urllib.parse import urlparse
+
+_FORBIDDEN_DB_HOST_FRAGMENTS: tuple[str, ...] = (
+    "supabase.com",
+    "supabase.co",
+    "pooler.supabase",
+    "render.com",
+    "neon.tech",
+    "rds.amazonaws.com",
+    "database.azure.com",
+    "cloudsql",
+    "aivencloud.com",
+    "elephantsql.com",
+    "railway.app",
+    "heroku.com",
+)
+_ALLOWED_LOCAL_PG_HOSTS: set[str] = {"localhost", "127.0.0.1", "::1", "postgres", "db"}
+
+
+def _is_unsafe_hosted_db_url(url: str) -> bool:
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    lowered = raw.lower()
+    if lowered.startswith("sqlite"):
+        return False
+    if any(frag in lowered for frag in _FORBIDDEN_DB_HOST_FRAGMENTS):
+        return True
+    host = (urlparse(raw).hostname or "").lower()
+    return host not in _ALLOWED_LOCAL_PG_HOSTS
+
+
+def assert_safe_test_database_url(url: str) -> None:
+    """Raise RuntimeError if url points to a hosted or non-local database."""
+    if _is_unsafe_hosted_db_url(url):
+        raise RuntimeError(f"SAFETY BLOCK: Refusing to run Inhyma pytest against non-local/hosted database URL.")
+
 
 _configured_db_url = os.environ.get("DATABASE_URL", "").strip()
-if os.environ.get("ALLOW_LIVE_DB_TESTS") != "1" and (
-    not _configured_db_url
-    or "supabase.com" in _configured_db_url.lower()
-    or "supabase.co" in _configured_db_url.lower()
-):
+if os.environ.get("ALLOW_LIVE_DB_TESTS") != "1" and _is_unsafe_hosted_db_url(_configured_db_url):
     os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
     os.environ["DIRECT_URL"] = ""
     os.environ.setdefault("ENVIRONMENT", "test")
@@ -43,10 +76,7 @@ from app.main import create_application
 purge_retired_qa_files()
 
 # Also enforce isolation if Settings was imported before conftest ran.
-if os.environ.get("ALLOW_LIVE_DB_TESTS") != "1" and (
-    "supabase.com" in str(settings.DATABASE_URL).lower()
-    or "supabase.co" in str(settings.DATABASE_URL).lower()
-):
+if os.environ.get("ALLOW_LIVE_DB_TESTS") != "1" and _is_unsafe_hosted_db_url(str(settings.DATABASE_URL)):
     object.__setattr__(settings, "DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 

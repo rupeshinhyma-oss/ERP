@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.common.currency import get_active_rates
-from app.common.storage import sanitize_filename, save_uploaded_file
+from app.common.storage import delete_stored_file, sanitize_filename, save_uploaded_file
 from app.core.exceptions import NotFoundException, ValidationException
 from app.core.logging import get_logger
 from app.finance.models import (
@@ -73,6 +73,7 @@ logger = get_logger(__name__)
 EXCLUDED_STATUSES = ("pending", "draft", "cancelled", "canceled")
 _TABLES_VERIFIED = True
 _CONSIGNMENT_TABLE_VERIFIED = False
+_VAT_TABLES_VERIFIED = False
 _CACHED_USD_TO_RMB: float | None = None
 _CACHED_RATE_TS: float = 0.0
 _QUANT_2DP = Decimal("0.01")
@@ -551,6 +552,16 @@ class FinanceService:
 
             last_pay_date = max((p.payment_date for p in pays), default=None)
 
+            lp_currency = normalize_currency_code(lp.currency, default="RMB")
+            if lp_currency == "USD":
+                total_amt_usd = round(total_amt, 2)
+                paid_amt_usd = round(paid_amt, 2)
+                balance_amt_usd = round(balance_amt, 2)
+            else:
+                total_amt_usd = round(total_amt / usd_to_rmb, 2) if (usd_to_rmb and usd_to_rmb > 0) else 0.0
+                paid_amt_usd = round(paid_amt / usd_to_rmb, 2) if (usd_to_rmb and usd_to_rmb > 0) else 0.0
+                balance_amt_usd = round(balance_amt / usd_to_rmb, 2) if (usd_to_rmb and usd_to_rmb > 0) else 0.0
+
             row = LocalPurchaseFinanceRow(
                 source_id=lp.id,
                 source_type="local_purchase",
@@ -562,7 +573,7 @@ class FinanceService:
                 organization_name=lp.organization_name,
                 branch_name=lp.branch_name,
                 source_status=lp.status or "Confirmed",
-                currency=lp.currency or "RMB",
+                currency=lp_currency,
                 items_summary=items_summary,
                 items_list=items_list,
                 items_count=len(active_items),
@@ -574,9 +585,9 @@ class FinanceService:
                 balance_amount=balance_amt,
                 total_bank_charges=bank_chg,
                 usd_exchange_rate=usd_to_rmb,
-                total_amount_usd=round(total_amt / usd_to_rmb, 2) if (usd_to_rmb and usd_to_rmb > 0) else 0.0,
-                paid_amount_usd=round(paid_amt / usd_to_rmb, 2) if (usd_to_rmb and usd_to_rmb > 0) else 0.0,
-                balance_amount_usd=round(balance_amt / usd_to_rmb, 2) if (usd_to_rmb and usd_to_rmb > 0) else 0.0,
+                total_amount_usd=total_amt_usd,
+                paid_amount_usd=paid_amt_usd,
+                balance_amount_usd=balance_amt_usd,
                 stage=row_stage,
                 payment_terms=meta.payment_terms if meta else None,
                 expected_dispatch_date=meta.expected_dispatch_date if meta else None,
@@ -709,32 +720,71 @@ class FinanceService:
 
         # Compute KPI summaries across filtered rows (before stage filter so Pending/Cleared counts are always shown)
         rate_dec = validate_exchange_rate(usd_to_rmb)
-        lp_total_dec = sum((_to_decimal(r.total_amount) for r in lp_all_rows), Decimal("0"))
-        lp_paid_dec = sum((_to_decimal(r.paid_amount) for r in lp_all_rows), Decimal("0"))
-        lp_bal_dec = sum((_to_decimal(r.balance_amount) for r in lp_all_rows), Decimal("0"))
+        lp_breakdown: dict[str, dict[str, Any]] = {}
+        lp_total_rmb_dec = Decimal("0")
+        lp_paid_rmb_dec = Decimal("0")
+        lp_bal_rmb_dec = Decimal("0")
+        lp_total_usd_dec = Decimal("0")
+        lp_paid_usd_dec = Decimal("0")
+        lp_bal_usd_dec = Decimal("0")
+        lp_conversion_unavailable = False
+
+        for r in lp_all_rows:
+            cur = normalize_currency_code(r.currency, default="RMB")
+            t_dec = _to_decimal(r.total_amount)
+            p_dec = _to_decimal(r.paid_amount)
+            b_dec = _to_decimal(r.balance_amount)
+            bucket = lp_breakdown.setdefault(
+                cur, {"records": 0, "total": Decimal("0"), "paid": Decimal("0"), "balance": Decimal("0")}
+            )
+            bucket["records"] += 1
+            bucket["total"] += t_dec
+            bucket["paid"] += p_dec
+            bucket["balance"] += b_dec
+
+            if cur == "USD":
+                lp_total_usd_dec += t_dec
+                lp_paid_usd_dec += p_dec
+                lp_bal_usd_dec += b_dec
+                if rate_dec is not None:
+                    lp_total_rmb_dec += t_dec * rate_dec
+                    lp_paid_rmb_dec += p_dec * rate_dec
+                    lp_bal_rmb_dec += b_dec * rate_dec
+                else:
+                    lp_conversion_unavailable = True
+            else:
+                lp_total_rmb_dec += t_dec
+                lp_paid_rmb_dec += p_dec
+                lp_bal_rmb_dec += b_dec
+                if rate_dec is not None:
+                    lp_total_usd_dec += t_dec / rate_dec
+                    lp_paid_usd_dec += p_dec / rate_dec
+                    lp_bal_usd_dec += b_dec / rate_dec
+                else:
+                    lp_conversion_unavailable = True
+
         lp_kpi = SectionKpiSummary(
             total_records=len(lp_all_rows),
             pending_records=sum(1 for r in lp_all_rows if r.stage == "pending"),
             cleared_records=sum(1 for r in lp_all_rows if r.stage == "cleared"),
             currency="RMB",
-            total_amount=_q2(lp_total_dec),
-            paid_amount=_q2(lp_paid_dec),
-            balance_amount=_q2(lp_bal_dec),
+            total_amount=_q2(lp_total_rmb_dec),
+            paid_amount=_q2(lp_paid_rmb_dec),
+            balance_amount=_q2(lp_bal_rmb_dec),
             secondary_currency="USD",
-            total_amount_secondary=_q2(lp_total_dec / rate_dec) if rate_dec is not None else None,
-            paid_amount_secondary=_q2(lp_paid_dec / rate_dec) if rate_dec is not None else None,
-            balance_amount_secondary=_q2(lp_bal_dec / rate_dec) if rate_dec is not None else None,
-            conversion_unavailable=rate_dec is None,
+            total_amount_secondary=_q2(lp_total_usd_dec) if not lp_conversion_unavailable else None,
+            paid_amount_secondary=_q2(lp_paid_usd_dec) if not lp_conversion_unavailable else None,
+            balance_amount_secondary=_q2(lp_bal_usd_dec) if not lp_conversion_unavailable else None,
+            conversion_unavailable=lp_conversion_unavailable or rate_dec is None,
             currency_breakdown={
-                "RMB": CurrencyTotals(
-                    records=len(lp_all_rows),
-                    total_amount=_q2(lp_total_dec),
-                    paid_amount=_q2(lp_paid_dec),
-                    balance_amount=_q2(lp_bal_dec),
+                code: CurrencyTotals(
+                    records=vals["records"],
+                    total_amount=_q2(vals["total"]),
+                    paid_amount=_q2(vals["paid"]),
+                    balance_amount=_q2(vals["balance"]),
                 )
-            }
-            if lp_all_rows
-            else {},
+                for code, vals in lp_breakdown.items()
+            },
         )
 
         # BUG-006: Respect each SaleOrder's actual currency; never label RMB as USD or multiply RMB by usd_to_rmb.
@@ -840,29 +890,35 @@ class FinanceService:
             created_at=p.created_at,
         )
 
-    async def _verify_source_exists(self, source_type: str, source_id: uuid.UUID) -> str:
-        """Verify source record exists and return its default currency."""
+    async def _verify_source_exists(
+        self, source_type: str, source_id: uuid.UUID, *, lock: bool = False
+    ) -> tuple[str, Decimal]:
+        """Verify source record exists and return (normalized_currency, total_amount_decimal)."""
         await self._ensure_tables()
+        use_lock = bool(lock and self.session.bind and self.session.bind.dialect.name != "sqlite")
         if source_type == "local_purchase":
-            res = await self.session.execute(
-                select(LocalPurchase).where(
-                    LocalPurchase.id == source_id, LocalPurchase.deleted_at.is_(None)
-                )
+            stmt = select(LocalPurchase).where(
+                LocalPurchase.id == source_id, LocalPurchase.deleted_at.is_(None)
             )
+            if use_lock:
+                stmt = stmt.with_for_update()
+            res = await self.session.execute(stmt)
             lp = res.scalar_one_or_none()
             if not lp:
                 raise NotFoundException("Local Purchase record not found.")
-            return lp.currency or "RMB"
+            total_dec = _to_decimal(lp.invoice_total_value) + _to_decimal(lp.total_expenses)
+            return normalize_currency_code(lp.currency, default="RMB"), total_dec
         elif source_type == "sale_order":
-            res = await self.session.execute(
-                select(SaleOrder).where(
-                    SaleOrder.id == source_id, SaleOrder.deleted_at.is_(None)
-                )
+            stmt = select(SaleOrder).where(
+                SaleOrder.id == source_id, SaleOrder.deleted_at.is_(None)
             )
+            if use_lock:
+                stmt = stmt.with_for_update()
+            res = await self.session.execute(stmt)
             so = res.scalar_one_or_none()
             if not so:
                 raise NotFoundException("Sale Process order not found.")
-            return so.currency or "USD"
+            return normalize_currency_code(so.currency, default="USD"), _to_decimal(so.total_amount)
         else:
             raise ValidationException(f"Unsupported source_type: {source_type}")
 
@@ -877,15 +933,43 @@ class FinanceService:
     ) -> FinancePaymentResponse:
         if source_type not in ("local_purchase", "sale_order"):
             raise ValidationException(f"Unsupported source_type: {source_type}")
-        default_currency = "RMB" if source_type == "local_purchase" else "USD"
+        src_currency, src_total = await self._verify_source_exists(
+            source_type, source_id, lock=True
+        )
+        payment_amt = Decimal(str(round(float(payload.amount), 2)))
+        if payment_amt <= Decimal("0.00"):
+            raise ValidationException("Payment amount must be greater than zero.")
+        if payload.bank_charges is not None and float(payload.bank_charges) < 0:
+            raise ValidationException("Bank charges cannot be negative.")
+
+        req_currency = normalize_currency_code(payload.currency, default=src_currency)
+        if payload.currency and req_currency != src_currency:
+            raise ValidationException(
+                f"Payment currency '{req_currency}' does not match {source_type.replace('_', ' ')} currency '{src_currency}'."
+            )
+
+        paid_res = await self.session.execute(
+            select(func.coalesce(func.sum(FinancePayment.amount), 0)).where(
+                FinancePayment.source_type == source_type,
+                FinancePayment.source_id == source_id,
+                FinancePayment.deleted_at.is_(None),
+            )
+        )
+        existing_paid = _to_decimal(paid_res.scalar_one_or_none())
+        if src_total > Decimal("0.00") and (existing_paid + payment_amt) > (src_total + Decimal("0.01")):
+            remaining = max(Decimal("0.00"), src_total - existing_paid)
+            raise ValidationException(
+                f"Payment amount ({payment_amt:.2f} {src_currency}) exceeds remaining balance ({remaining:.2f} {src_currency})."
+            )
+
         now_utc = datetime.now(timezone.utc)
         payment = FinancePayment(
             id=uuid.uuid4(),
             source_type=source_type,
             source_id=source_id,
             payment_date=payload.payment_date,
-            amount=Decimal(str(round(payload.amount, 2))),
-            currency=(payload.currency or default_currency).upper(),
+            amount=payment_amt,
+            currency=src_currency,
             payment_mode=payload.payment_mode,
             bank_charges=Decimal(str(round(payload.bank_charges or 0.0, 2))),
             reference_no=payload.reference_no,
@@ -967,6 +1051,7 @@ class FinanceService:
     ) -> dict[str, Any]:
         if source_type not in ("local_purchase", "sale_order"):
             raise ValidationException(f"Unsupported source_type: {source_type}")
+        await self._verify_source_exists(source_type, source_id)
         meta = await self._get_or_create_meta(source_type, source_id)
 
         fields = payload.model_dump(exclude_unset=True)
@@ -1355,6 +1440,9 @@ class FinanceService:
     async def _ensure_consignment_table(self) -> None:
         global _CONSIGNMENT_TABLE_VERIFIED
         if _CONSIGNMENT_TABLE_VERIFIED:
+            return
+        if self.session.bind and self.session.bind.dialect.name == "sqlite":
+            _CONSIGNMENT_TABLE_VERIFIED = True
             return
         try:
             await self.session.execute(
@@ -1996,11 +2084,24 @@ class FinanceService:
             except Exception:
                 existing_docs = {}
 
-        existing_docs.pop(slot_key, None)
+        removed_doc = existing_docs.pop(slot_key, None)
         meta.documents_json = json.dumps(existing_docs)
         meta.updated_by_id = user_id
         meta.updated_by_name = user_name
         await self.session.commit()
+
+        # Delete backing storage object so removed documents do not leave orphaned files (AUD-044)
+        removed_url = removed_doc.get("url") if isinstance(removed_doc, dict) else None
+        if removed_url:
+            try:
+                await delete_stored_file(
+                    removed_url,
+                    allowed_buckets={"purchase-bills"},
+                    allowed_local_subfolders={"consignment_docs", "purchase-bills"},
+                )
+            except Exception as exc:
+                logger.warning("Failed to delete consignment document file %s: %s", removed_url, exc)
+
         return {"deleted": True, "slot_key": slot_key, "consignment_key": consignment_key}
 
     # ==========================================================================
@@ -2008,7 +2109,12 @@ class FinanceService:
     # ==========================================================================
 
     async def _ensure_vat_return_tables(self) -> None:
-        global _CONSIGNMENT_TABLE_VERIFIED
+        global _VAT_TABLES_VERIFIED
+        if _VAT_TABLES_VERIFIED:
+            return
+        if self.session.bind and self.session.bind.dialect.name == "sqlite":
+            _VAT_TABLES_VERIFIED = True
+            return
         try:
             await self.session.execute(
                 text("""
@@ -2056,6 +2162,7 @@ class FinanceService:
                 """)
             )
             await self.session.commit()
+            _VAT_TABLES_VERIFIED = True
         except Exception as exc:
             logger.warning("Could not auto-create vat_return tables: %s", exc)
             await self.session.rollback()
@@ -2902,6 +3009,30 @@ class FinanceService:
         vr = await self._resolve_or_create_vat_record(
             record_key=record_key, user_id=user_id, user_name=user_name
         )
+        receipt_amt = Decimal(str(round(float(payload.amount_rmb), 2)))
+        if receipt_amt <= Decimal("0.00"):
+            raise ValidationException("VAT receipt amount must be greater than zero.")
+
+        # Enforce remaining-balance overpayment cap when expected VAT return total is known (AUD-044)
+        expected_vat_dec = (
+            _to_decimal(vr.total_vat_return_override)
+            if vr.total_vat_return_override is not None
+            else Decimal("0.00")
+        )
+        if expected_vat_dec > Decimal("0.00"):
+            existing_sum_res = await self.session.execute(
+                select(func.coalesce(func.sum(VatReturnReceipt.amount_rmb), 0)).where(
+                    VatReturnReceipt.vat_record_id == vr.id,
+                    VatReturnReceipt.deleted_at.is_(None),
+                )
+            )
+            existing_received = _to_decimal(existing_sum_res.scalar_one_or_none())
+            if (existing_received + receipt_amt) > (expected_vat_dec + Decimal("0.01")):
+                remaining = max(Decimal("0.00"), expected_vat_dec - existing_received)
+                raise ValidationException(
+                    f"VAT receipt amount ({receipt_amt:.2f} RMB) exceeds remaining VAT receivable ({remaining:.2f} RMB)."
+                )
+
         # Clear status_override if it was manually forced so receipt math governs status
         if vr.status_override in ("PENDING", "PARTIAL RECEIVED", "RECEIVED"):
             vr.status_override = None
@@ -2911,7 +3042,7 @@ class FinanceService:
             vat_record_id=vr.id,
             exp_no=vr.exp_no,
             receipt_date=payload.receipt_date,
-            amount_rmb=Decimal(str(round(payload.amount_rmb, 2))),
+            amount_rmb=receipt_amt,
             reference_no=payload.reference_no,
             remarks=payload.remarks,
             created_by_id=user_id,

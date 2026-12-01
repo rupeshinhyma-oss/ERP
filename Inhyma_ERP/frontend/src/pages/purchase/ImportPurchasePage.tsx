@@ -2096,12 +2096,12 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
             <div
               key={key}
               data-testid={`kpi-card-${key}`}
-              style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "14px 18px", boxShadow: "0 1px 3px rgba(0,0,0,0.02)" }}
+              style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "14px 18px", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", minWidth: 0 }}
             >
               <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em" }}>
                 {key === "all" ? "ALL" : statusRules[key]?.card_label || statusRules[key]?.label || key}
               </div>
-              <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#1e293b", marginTop: "4px" }}>
+              <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#1e293b", marginTop: "4px", overflowWrap: "anywhere" }}>
                 {formatIndianCurrency(kpi(key).amount)} ({kpi(key).count})
               </div>
             </div>

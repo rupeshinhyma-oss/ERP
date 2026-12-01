@@ -254,7 +254,7 @@ export function App() {
             }
           />
           <Route path="/monitoring/*" element={<Navigate to="/monitoring/audit" replace />} />
-          <Route path="/health" element={<Navigate to="/access/users/me" replace />} />
+          <Route path="/health" element={<Navigate to="/monitoring/audit" replace />} />
           <Route
             path="/reporting"
             element={

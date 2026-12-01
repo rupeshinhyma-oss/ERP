@@ -160,6 +160,32 @@ async def create_adjustment_purpose(
     return build_success_response(data=data, message="Adjustment purpose created successfully.")
 
 
+@router.get("/export", summary="Export adjustment purposes to CSV/XLSX")
+@router.get("/export/file", summary="Export adjustment purposes to CSV/XLSX")
+async def export_adjustment_purposes(
+    format: str = "xlsx",
+    service: AdjustmentPurposeService = Depends(get_adjustment_purpose_service),
+    _perm: CurrentUser = Depends(require_permission("adjustment_purpose.export")),
+) -> Response:
+    """Download export file containing all adjustment purposes."""
+    fmt = format.lower().strip()
+    if fmt not in ("csv", "xlsx"):
+        raise BadRequestException("Format must be 'csv' or 'xlsx'.")
+
+    file_bytes = await service.export_file(fmt)
+    media_type = (
+        "text/csv"
+        if fmt == "csv"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    filename = f"adjustment_purposes.{fmt}"
+    return Response(
+        content=file_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
 @router.get("/{purpose_id}", summary="Get adjustment purpose details by ID")
 async def get_adjustment_purpose(
     purpose_id: uuid.UUID,
@@ -387,30 +413,4 @@ async def import_adjustment_purposes(
     return build_success_response(
         data=read_summary.model_dump(),
         message=f"Import completed. {summary.imported_rows} row(s) imported.",
-    )
-
-
-@router.get("/export", summary="Export adjustment purposes to CSV/XLSX")
-@router.get("/export/file", summary="Export adjustment purposes to CSV/XLSX")
-async def export_adjustment_purposes(
-    format: str = "xlsx",
-    service: AdjustmentPurposeService = Depends(get_adjustment_purpose_service),
-    _perm: CurrentUser = Depends(require_permission("adjustment_purpose.export")),
-) -> Response:
-    """Download export file containing all adjustment purposes."""
-    fmt = format.lower().strip()
-    if fmt not in ("csv", "xlsx"):
-        raise BadRequestException("Format must be 'csv' or 'xlsx'.")
-
-    file_bytes = await service.export_file(fmt)
-    media_type = (
-        "text/csv"
-        if fmt == "csv"
-        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
-    filename = f"adjustment_purposes.{fmt}"
-    return Response(
-        content=file_bytes,
-        media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )

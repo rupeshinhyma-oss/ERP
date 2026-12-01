@@ -9,17 +9,19 @@ entry for ``"product" -> moduleChannel("inventory")``.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
-from app.auth.dependencies import get_current_user
-from app.auth.service import CurrentUser
+from app.auth.dependencies import get_auth_service, get_current_user
+from app.auth.service import AuthService, CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
 from app.common.storage import MAX_FILE_SIZE, guess_content_type, sanitize_filename, save_uploaded_file
@@ -353,7 +355,8 @@ async def upload_product_specification_document(
     await db.flush()
 
     origin = _resolve_public_api_origin(request)
-    doc_url = f"{origin}{settings.API_V1_PREFIX}/masters/products/specification-documents/{doc.id}/{clean_name}"
+    sig = _sign_spec_doc_id(doc.id)
+    doc_url = f"{origin}{settings.API_V1_PREFIX}/masters/products/specification-documents/{doc.id}/{clean_name}?sig={sig}"
 
     if parsed_product_id is not None:
         from app.masters.products.models import Product as ProductModel
@@ -384,6 +387,44 @@ async def upload_product_specification_document(
     )
 
 
+def _sign_spec_doc_id(doc_id: uuid.UUID) -> str:
+    """Create a deterministic HMAC-SHA256 access signature bound to a specification document ID."""
+    key = (settings.JWT_SECRET_KEY or "spec-doc-key").encode("utf-8")
+    msg = f"spec-doc:{doc_id}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+
+
+def _verify_spec_doc_sig(doc_id: uuid.UUID, sig: str | None) -> bool:
+    if not sig:
+        return False
+    expected = _sign_spec_doc_id(doc_id)
+    return hmac.compare_digest(sig.strip(), expected)
+
+
+async def _authorize_specification_document_request(
+    doc_id: uuid.UUID,
+    request: Request,
+    sig: str | None,
+    auth_service: AuthService,
+) -> None:
+    """Require either a valid signed link (?sig=) OR an authenticated Bearer session."""
+    if _verify_spec_doc_sig(doc_id, sig):
+        return
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        raw_token = auth_header[7:].strip()
+        if raw_token:
+            try:
+                await auth_service.verify_access_token(raw_token)
+                return
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication or a valid signed specification link is required.",
+    )
+
+
 async def _serve_specification_document(doc_id: uuid.UUID, db: AsyncSession) -> Response:
     doc = await db.get(ProductSpecificationDocument, doc_id)
     if doc is None or not doc.file_data:
@@ -397,7 +438,9 @@ async def _serve_specification_document(doc_id: uuid.UUID, db: AsyncSession) -> 
         media_type=media_type,
         headers={
             "Content-Disposition": f'{disposition}; filename="{safe_name}"',
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -405,9 +448,13 @@ async def _serve_specification_document(doc_id: uuid.UUID, db: AsyncSession) -> 
 @router.get("/specification-documents/{doc_id}", summary="Stream specification document from DB")
 async def get_product_specification_document(
     doc_id: uuid.UUID,
+    request: Request,
+    sig: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db_session),
+    auth_service: AuthService = Depends(get_auth_service),
 ) -> Response:
-    """Serve a DB-stored product specification document by ID."""
+    """Serve a DB-stored product specification document by ID (authenticated or signed link)."""
+    await _authorize_specification_document_request(doc_id, request, sig, auth_service)
     return await _serve_specification_document(doc_id, db)
 
 
@@ -415,9 +462,13 @@ async def get_product_specification_document(
 async def get_product_specification_document_named(
     doc_id: uuid.UUID,
     filename: str,
+    request: Request,
+    sig: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db_session),
+    auth_service: AuthService = Depends(get_auth_service),
 ) -> Response:
-    """Serve a DB-stored product specification document with clean filename in URL."""
+    """Serve a DB-stored product specification document with clean filename in URL (authenticated or signed link)."""
+    await _authorize_specification_document_request(doc_id, request, sig, auth_service)
     return await _serve_specification_document(doc_id, db)
 
 
@@ -560,7 +611,23 @@ async def get_product(
     product_id: uuid.UUID,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "product.view",
+            "product.read",
+            "product.manage",
+            "inventory.view",
+            "purchase.view",
+            "localpurchase.view",
+            "importpurchase.view",
+            "saleorder.view",
+            "proforma.view",
+            "crm.leads.view",
+            "crm.view",
+            "inquiry.view",
+            "report.view",
+        )
+    ),
 ) -> dict:
     """Fetch a single product by ID (authenticated lookup)."""
     product = await service.get_by_id_or_raise(product_id)

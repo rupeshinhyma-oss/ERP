@@ -1,88 +1,141 @@
 /**
- * Settings Hub Page for ERP_Main Control Plane.
+ * Settings Hub Page for ERP_Main Control Plane (AUD-009).
  *
- * Configures platform-wide control plane behavior:
- * - ERP_Main Settings (Ecosystem environment, titles, session limits)
+ * Displays live, read-only control-plane runtime configuration fetched from
+ * GET /api/v1/global/settings so operators see truthful deployment values
+ * rather than unpersisted local form state.
  */
 
-import { useState } from "react";
-import { useToast } from "@/lib/toast";
+import { useEffect, useState } from "react";
+import { apiGet } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
+import { Banner, LoadingSpinner } from "@/components/ui";
+
+interface RuntimeSettings {
+  read_only: boolean;
+  managed_by: string;
+  app_name: string;
+  app_version: string;
+  environment: string;
+  api_v1_prefix: string;
+  federation_issuer: string;
+  platform_access_token_expire_minutes: number;
+  global_access_token_expire_minutes: number;
+  global_refresh_token_expire_days: number;
+  ecosystem_session_revalidate_ttl_seconds: number;
+  global_self_registration_enabled: boolean;
+  cors_allowed_origins: string[];
+}
 
 export function SettingsHub() {
-  const toast = useToast();
+  const [settings, setSettings] = useState<RuntimeSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
 
-  // General Settings State
-  const [appName, setAppName] = useState("ERP_Main Control Plane");
-  const [envName, setEnvName] = useState("Production Cluster");
-  const [tokenTtl, setTokenTtl] = useState(60);
-  const [sessionTimeout, setSessionTimeout] = useState(15);
-
-  const handleSaveGeneral = (e: React.FormEvent) => {
-    e.preventDefault();
-    toast("Control plane settings saved successfully.", "success");
-  };
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    apiGet<RuntimeSettings>("/global/settings")
+      .then((data) => {
+        if (!cancelled) setSettings(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
-    <AppShell
-      activeKey="settings-general"
-      pageTitle="System Settings"
-    >
-      {/* General Settings Form */}
-      <div className="card" style={{ padding: "24px", maxWidth: "680px" }}>
-        <h3 style={{ fontSize: "16px", fontWeight: 600, marginBottom: "16px" }}>
-          General Platform Settings
-        </h3>
-        <form onSubmit={handleSaveGeneral}>
-          <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-            <div>
-              <label className="form-label">Application Display Name</label>
-              <input
-                type="text"
-                className="form-input"
-                value={appName}
-                onChange={(e) => setAppName(e.target.value)}
-              />
-            </div>
+    <AppShell activeKey="settings-general" pageTitle="System Settings">
+      <Banner error={error} />
 
-            <div>
-              <label className="form-label">Environment Cluster Label</label>
-              <input
-                type="text"
-                className="form-input"
-                value={envName}
-                onChange={(e) => setEnvName(e.target.value)}
-              />
-            </div>
+      <div className="card" style={{ padding: "24px", maxWidth: "740px" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+            marginBottom: "8px",
+          }}
+        >
+          <h3 style={{ fontSize: "16px", fontWeight: 600, margin: 0 }}>
+            Runtime Platform Configuration
+          </h3>
+          <span className="badge badge-info">Read-Only</span>
+        </div>
+        <p style={{ fontSize: "13px", color: "var(--color-muted)", marginTop: 0, marginBottom: "20px" }}>
+          Control-plane settings are managed via deployment environment variables and are shown below for verification.
+        </p>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
-              <div>
-                <label className="form-label">Access Token TTL (Minutes)</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  value={tokenTtl}
-                  onChange={(e) => setTokenTtl(Number(e.target.value))}
-                />
-              </div>
-              <div>
-                <label className="form-label">Idle Inactivity Timeout (Minutes)</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  value={sessionTimeout}
-                  onChange={(e) => setSessionTimeout(Number(e.target.value))}
-                />
+        {loading ? (
+          <LoadingSpinner text="Loading live runtime configuration..." />
+        ) : !settings ? (
+          <div style={{ fontSize: "13px", color: "var(--color-muted)" }}>
+            Runtime configuration could not be loaded.
+          </div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
+            <div>
+              <div className="form-label">Application Name</div>
+              <div style={{ fontWeight: 600, fontSize: "14px" }}>{settings.app_name}</div>
+            </div>
+            <div>
+              <div className="form-label">Version</div>
+              <div style={{ fontWeight: 600, fontSize: "14px" }}>v{settings.app_version}</div>
+            </div>
+            <div>
+              <div className="form-label">Environment</div>
+              <div style={{ fontWeight: 600, fontSize: "14px", textTransform: "uppercase" }}>
+                {settings.environment}
               </div>
             </div>
-
-            <div style={{ marginTop: "12px" }}>
-              <button type="submit" className="btn btn-primary">
-                Save Changes
-              </button>
+            <div>
+              <div className="form-label">Federation Issuer</div>
+              <div style={{ fontFamily: "monospace", fontSize: "13px" }}>
+                {settings.federation_issuer || "—"}
+              </div>
+            </div>
+            <div>
+              <div className="form-label">Platform Admin Token TTL</div>
+              <div style={{ fontWeight: 600, fontSize: "14px" }}>
+                {settings.platform_access_token_expire_minutes} minutes
+              </div>
+            </div>
+            <div>
+              <div className="form-label">Global User Token TTL</div>
+              <div style={{ fontWeight: 600, fontSize: "14px" }}>
+                {settings.global_access_token_expire_minutes} minutes (refresh: {settings.global_refresh_token_expire_days}d)
+              </div>
+            </div>
+            <div>
+              <div className="form-label">Session Revalidation TTL</div>
+              <div style={{ fontWeight: 600, fontSize: "14px" }}>
+                {settings.ecosystem_session_revalidate_ttl_seconds} seconds
+              </div>
+            </div>
+            <div>
+              <div className="form-label">Public Self-Registration</div>
+              <div style={{ fontWeight: 600, fontSize: "14px" }}>
+                {settings.global_self_registration_enabled ? "Enabled" : "Disabled"}
+              </div>
+            </div>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <div className="form-label">Allowed CORS Origins</div>
+              <div style={{ fontFamily: "monospace", fontSize: "12px", color: "var(--color-text-secondary)" }}>
+                {settings.cors_allowed_origins.length > 0
+                  ? settings.cors_allowed_origins.join(", ")
+                  : "Default configured local origins"}
+              </div>
             </div>
           </div>
-        </form>
+        )}
       </div>
     </AppShell>
   );

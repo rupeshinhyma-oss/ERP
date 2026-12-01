@@ -555,6 +555,19 @@ export function CrmLeadsPage() {
 
   // Manual Lead Creation State
   const [createLeadModalOpen, setCreateLeadModalOpen] = useState(false);
+
+  // Dismiss Create / Import modals on Escape key (AUD-032a)
+  useEffect(() => {
+    if (!createLeadModalOpen && !importModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (createLeadModalOpen) setCreateLeadModalOpen(false);
+        else if (importModalOpen) setImportModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [createLeadModalOpen, importModalOpen]);
   const [createName, setCreateName] = useState("");
   const [createPhone, setCreatePhone] = useState("");
   const [createEmail, setCreateEmail] = useState("");
@@ -758,6 +771,19 @@ export function CrmLeadsPage() {
   const [reassignReason, setReassignReason] = useState("");
   const [reassigning, setReassigning] = useState(false);
   const [reassignError, setReassignError] = useState<string | null>(null);
+
+  // Dismiss open CRM modals on Escape key (AUD-032a)
+  useEffect(() => {
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (createLeadModalOpen) setCreateLeadModalOpen(false);
+      else if (importModalOpen) setImportModalOpen(false);
+      else if (changeStageModalOpen) setChangeStageModalOpen(false);
+      else if (reassignModalOpen) setReassignModalOpen(false);
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [createLeadModalOpen, importModalOpen, changeStageModalOpen, reassignModalOpen]);
 
   const canViewLeads = Auth.hasPermission("crm.leads.view");
   const canManageLeads = Auth.hasPermission("crm.leads.manage");
@@ -2744,24 +2770,6 @@ export function CrmLeadsPage() {
               >
                 Reset
               </button>
-
-              <button
-                type="button"
-                onClick={handleOpenCreateModal}
-                style={{
-                  padding: "0.45rem 0.85rem",
-                  fontSize: "0.8125rem",
-                  fontWeight: 600,
-                  borderRadius: "0.375rem",
-                  backgroundColor: "#059669",
-                  color: "#fff",
-                  border: "none",
-                  cursor: "pointer",
-                  marginLeft: "auto",
-                }}
-              >
-                + Add Lead
-              </button>
             </>
           )}
 
@@ -3401,22 +3409,6 @@ export function CrmLeadsPage() {
                     </>
                   )}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleOpenCreateModal}
-                  style={{
-                    padding: "0.45rem 0.85rem",
-                    fontSize: "0.8125rem",
-                    fontWeight: 600,
-                    borderRadius: "0.375rem",
-                    backgroundColor: "#059669",
-                    color: "#fff",
-                    border: "none",
-                    cursor: "pointer",
-                  }}
-                >
-                  + Add Lead
-                </button>
               </div>
             </div>
 

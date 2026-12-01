@@ -16,7 +16,9 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import AppException
 from app.database.engine import get_sessionmaker
@@ -36,7 +38,17 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
             await session.rollback()
         except Exception:
             pass
-        if not isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt, GeneratorExit, AppException)):
+        if not isinstance(
+            exc,
+            (
+                asyncio.CancelledError,
+                KeyboardInterrupt,
+                GeneratorExit,
+                AppException,
+                StarletteHTTPException,
+                RequestValidationError,
+            ),
+        ):
             logger.exception("Session rolled back due to an unhandled exception.")
         raise
     finally:

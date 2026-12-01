@@ -65,8 +65,9 @@ export const Auth = {
   },
 
   isExpired(): boolean {
-    // Sessions never expire automatically - they only end when user explicitly logs out.
-    return false;
+    const expiresAt = this.getExpiresAt();
+    if (!expiresAt) return false;
+    return expiresAt.getTime() <= Date.now();
   },
 
   getProfile(): CurrentUser | null {

@@ -161,6 +161,32 @@ async def create_call_type(
     return build_success_response(data=data, message="Call type created successfully.")
 
 
+@router.get("/export", summary="Export call types to CSV/XLSX")
+@router.get("/export/file", summary="Export call types to CSV/XLSX")
+async def export_call_types(
+    format: str = "xlsx",
+    service: CallTypeService = Depends(get_call_type_service),
+    _perm: CurrentUser = Depends(require_permission("call_type.export")),
+) -> Response:
+    """Download export file containing all call types."""
+    fmt = format.lower().strip()
+    if fmt not in ("csv", "xlsx"):
+        raise BadRequestException("Format must be 'csv' or 'xlsx'.")
+
+    file_bytes = await service.export_file(fmt)
+    media_type = (
+        "text/csv"
+        if fmt == "csv"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    filename = f"call_types.{fmt}"
+    return Response(
+        content=file_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
 @router.get("/{call_type_id}", summary="Get call type details by ID")
 async def get_call_type(
     call_type_id: uuid.UUID,
@@ -388,30 +414,4 @@ async def import_call_types(
     return build_success_response(
         data=read_summary.model_dump(),
         message=f"Import completed. {summary.imported_rows} row(s) imported.",
-    )
-
-
-@router.get("/export", summary="Export call types to CSV/XLSX")
-@router.get("/export/file", summary="Export call types to CSV/XLSX")
-async def export_call_types(
-    format: str = "xlsx",
-    service: CallTypeService = Depends(get_call_type_service),
-    _perm: CurrentUser = Depends(require_permission("call_type.export")),
-) -> Response:
-    """Download export file containing all call types."""
-    fmt = format.lower().strip()
-    if fmt not in ("csv", "xlsx"):
-        raise BadRequestException("Format must be 'csv' or 'xlsx'.")
-
-    file_bytes = await service.export_file(fmt)
-    media_type = (
-        "text/csv"
-        if fmt == "csv"
-        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
-    filename = f"call_types.{fmt}"
-    return Response(
-        content=file_bytes,
-        media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )

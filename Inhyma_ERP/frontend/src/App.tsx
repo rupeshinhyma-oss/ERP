@@ -314,29 +314,29 @@ export function App() {
           <Route path="/purchase/local/addedit" element={<Navigate to="/purchase/localpurchase/addedit" replace />} />
 
           {/* IMPORT PURCHASE routes under /purchase/importpurchase */}
-          <Route path="/purchase/importpurchase" element={<HrmsRouteGuard><ImportPurchasePage /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/add" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/addedit" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/addedit/:id" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase" element={<HrmsRouteGuard anyPermissions={["purchase.view", "importpurchase.view", "importpurchase.manage"]}><ImportPurchasePage /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/add" element={<HrmsRouteGuard anyPermissions={["purchase.create", "importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/addedit" element={<HrmsRouteGuard anyPermissions={["purchase.create", "purchase.update", "importpurchase.create", "importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/addedit/:id" element={<HrmsRouteGuard anyPermissions={["purchase.update", "importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/Purchase/importpurchase" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase/import-purchase" element={<Navigate to="/purchase/importpurchase" replace />} />
-          <Route path="/purchase/import-purchase/add" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/import-purchase/addedit" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/import-purchase/addedit/:id" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/import-purchase/add" element={<HrmsRouteGuard anyPermissions={["purchase.create", "importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/import-purchase/addedit" element={<HrmsRouteGuard anyPermissions={["purchase.create", "purchase.update", "importpurchase.create", "importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/import-purchase/addedit/:id" element={<HrmsRouteGuard anyPermissions={["purchase.update", "importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/purchase-order/import-purchase-list" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase/import" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase/import/list" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase-order/import" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase-order/import/list" element={<Navigate to="/purchase/importpurchase" replace />} />
-          <Route path="/purchase-order/import-purchase/addedit" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase-order/import-purchase/addedit/:id" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase-order/import-purchase/add" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-purchase/addedit" element={<HrmsRouteGuard anyPermissions={["purchase.create", "purchase.update", "importpurchase.create", "importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-purchase/addedit/:id" element={<HrmsRouteGuard anyPermissions={["purchase.update", "importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-purchase/add" element={<HrmsRouteGuard anyPermissions={["purchase.create", "importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/purchase/import/add" element={<Navigate to="/purchase/importpurchase/addedit" replace />} />
-          <Route path="/purchase-order/import-bill-file/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase-order/import-bill-file" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/bill-file/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/pdf/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/import/bill-file/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-bill-file/:id" element={<HrmsRouteGuard anyPermissions={["purchase.view", "importpurchase.view", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-bill-file" element={<HrmsRouteGuard anyPermissions={["purchase.view", "importpurchase.view", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/bill-file/:id" element={<HrmsRouteGuard anyPermissions={["purchase.view", "importpurchase.view", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/pdf/:id" element={<HrmsRouteGuard anyPermissions={["purchase.view", "importpurchase.view", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/import/bill-file/:id" element={<HrmsRouteGuard anyPermissions={["purchase.view", "importpurchase.view", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
 
           {/* REPORTS routes */}
           <Route path="/reports/re-order" element={<HrmsRouteGuard><ProductReorderPage /></HrmsRouteGuard>} />

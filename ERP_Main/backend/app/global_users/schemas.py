@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.global_users.models import GlobalUserStatus
+from app.global_users.password_sync import strip_sensitive_metadata
 
 
 class GlobalUserCreate(BaseModel):
@@ -52,5 +53,12 @@ class GlobalUserRead(BaseModel):
     metadata: dict | None = Field(validation_alias="metadata_json", serialization_alias="metadata")
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _strip_secret_metadata(cls, value: dict | None) -> dict | None:
+        if isinstance(value, dict):
+            return strip_sensitive_metadata(value)
+        return value
 
     model_config = {"from_attributes": True, "populate_by_name": True}

@@ -36,7 +36,7 @@ import {
 } from "@/lib/brand";
 import { ICONS, IconBell, IconChevronDown, IconChevronRight } from "./icons";
 import { EcosystemSwitcher } from "./EcosystemSwitcher";
-import { enforceCentralLanding, processIncomingSsoHandover } from "@/lib/ssoBridge";
+import { enforceCentralLanding, hasSsoHandoverInLocation, processIncomingSsoHandover } from "@/lib/ssoBridge";
 import { globalEcosystemLogout, initEcosystemSessionWatcher, isExplicitlyLoggedOut } from "@/lib/ecosystemSession";
 import { liveClient } from "@/lib/live/liveClient";
 import { userChannel, type LiveEvent } from "@/lib/live/liveEvent";
@@ -1475,7 +1475,7 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
   //     in flight, logging out users -- including Super Admins -- who
   //     had a perfectly valid session about to be established.
   const [ssoCheckPending, setSsoCheckPending] = useState(
-    () => !loggedIn && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover")
+    () => !loggedIn && hasSsoHandoverInLocation()
   );
 
   useEffect(() => {

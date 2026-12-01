@@ -61,7 +61,19 @@ TABLES = [
     ProductSubCategory.__table__, BillingCompany.__table__, City.__table__, State.__table__, SupplierEmail.__table__,
 ]
 
-NORMAL = CurrentUser(id=uuid.uuid4(), username="marketing", permissions={"localpurchase.view", "localpurchase.create", "localpurchase.import"})
+NORMAL = CurrentUser(
+    id=uuid.uuid4(),
+    username="marketing",
+    permissions={
+        "localpurchase.view",
+        "localpurchase.create",
+        "localpurchase.import",
+        "purchase.view",
+        "purchase.create",
+        "purchase.update",
+        "purchase.delete",
+    },
+)
 ACCOUNTS = CurrentUser(id=uuid.uuid4(), username="accounts", permissions={"localpurchase.view", "localpurchase.create", "localpurchase.update", "localpurchase.confirm"})
 ADMIN = CurrentUser(id=uuid.uuid4(), username="boss", is_super_admin=True)
 

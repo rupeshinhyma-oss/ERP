@@ -172,6 +172,44 @@ async def isolate_test_engine_and_peer_health() -> AsyncGenerator[None, None]:
         await engine_module.dispose_engine()
 
 
+@pytest.fixture(autouse=True)
+def reset_worker_singletons():
+    """Reset process-wide worker singletons between tests so asyncio.Event loops never leak across tests."""
+    from app.cache import dependency as c_dep
+    from app.durable_events import notify as d_notify
+    from app.durable_events import worker as d_worker
+    from app.queue import worker as q_worker
+
+    q_worker._worker = None
+    c_dep._cleanup_worker = None
+    d_worker._worker = None
+    d_notify._listener = None
+    yield
+    q_worker._worker = None
+    c_dep._cleanup_worker = None
+    d_worker._worker = None
+    d_notify._listener = None
+
+
+@pytest.fixture(autouse=True)
+def reset_singletons():
+    """Ensure process-wide worker singletons are cleanly reset between test functions."""
+    from app.cache import dependency as c_dep
+    from app.durable_events import notify as d_notify
+    from app.durable_events import worker as d_worker
+    from app.queue import worker as q_worker
+
+    q_worker._worker = None
+    c_dep._cleanup_worker = None
+    d_worker._worker = None
+    d_notify._listener = None
+    yield
+    q_worker._worker = None
+    c_dep._cleanup_worker = None
+    d_worker._worker = None
+    d_notify._listener = None
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Remove disposable per-session SQLite temp directory cleanly."""
     global _TEMP_SQLITE_DIR

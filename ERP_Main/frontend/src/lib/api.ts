@@ -99,7 +99,14 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     clearTimeout(timeoutId);
 
     if (response.status === 401) {
-      // Sessions persist until explicit user logout - do not clear or force expired modal
+      const isAuthFlow =
+        endpoint.includes("/auth/login") ||
+        endpoint.includes("/user-auth/login") ||
+        endpoint.includes("/ecosystem-session/");
+      if (!isAuthFlow && Auth.isLoggedIn()) {
+        Auth.clear();
+        invokeUnauthorizedHandler();
+      }
       throw new ApiError("Unauthorized request.", 401, "UNAUTHORIZED");
     }
 

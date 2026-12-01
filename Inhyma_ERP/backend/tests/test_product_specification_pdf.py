@@ -67,14 +67,21 @@ async def test_upload_docx_and_pdf_specification_documents_stored_in_db():
             assert docx_data["pdf_link"] is None
             assert docx_data["file_size"] == len(docx_bytes)
 
-            # Public retrieval without auth headers streams exact bytes back as attachment
+            # Unauthenticated unsigned retrieval must be rejected (AUD-018)
             del app.dependency_overrides[get_current_user]
-            dl_docx = await ac.get(
+            unauth_docx = await ac.get(
                 f"/api/v1/masters/products/specification-documents/{docx_data['doc_id']}/{docx_data['clean_filename']}"
             )
+            assert unauth_docx.status_code == 401
+
+            # Signed retrieval URL streams exact bytes back as attachment
+            from urllib.parse import urlparse
+            signed_docx_path = urlparse(docx_data["url"])
+            dl_docx = await ac.get(f"{signed_docx_path.path}?{signed_docx_path.query}")
             assert dl_docx.status_code == 200
             assert dl_docx.content == docx_bytes
             assert "attachment" in dl_docx.headers.get("content-disposition", "")
+            assert dl_docx.headers.get("cache-control") == "private, no-store"
 
             # 2. Upload a PDF document (.pdf) -> stored in DB AND pdf_link auto-created
             app.dependency_overrides[get_current_user] = lambda: fake_user
@@ -88,17 +95,22 @@ async def test_upload_docx_and_pdf_specification_documents_stored_in_db():
             assert pdf_data["filename"] == "AFM500_Technical_Spec.pdf"
             assert pdf_data["is_pdf"] is True
             assert pdf_data["pdf_link"] == pdf_data["url"]
-            assert pdf_data["url"].endswith("/AFM500_Technical_Spec.pdf")
+            assert "/AFM500_Technical_Spec.pdf?sig=" in pdf_data["url"]
 
-            # Public retrieval without auth headers streams PDF inline so Quotation PDF readers open it directly
+            # Unauthenticated unsigned PDF retrieval is rejected; signed URL streams PDF inline
             del app.dependency_overrides[get_current_user]
-            dl_pdf = await ac.get(
+            unauth_pdf = await ac.get(
                 f"/api/v1/masters/products/specification-documents/{pdf_data['doc_id']}/{pdf_data['clean_filename']}"
             )
+            assert unauth_pdf.status_code == 401
+
+            signed_pdf_path = urlparse(pdf_data["url"])
+            dl_pdf = await ac.get(f"{signed_pdf_path.path}?{signed_pdf_path.query}")
             assert dl_pdf.status_code == 200
             assert dl_pdf.content == pdf_bytes
             assert dl_pdf.headers.get("content-type", "").startswith("application/pdf")
             assert "inline" in dl_pdf.headers.get("content-disposition", "")
+            assert dl_pdf.headers.get("x-content-type-options") == "nosniff"
     finally:
         await engine.dispose()
 

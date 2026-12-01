@@ -17,8 +17,50 @@ from __future__ import annotations
 
 import os
 import uuid
+from urllib.parse import urlparse
 
-os.environ.setdefault("ENVIRONMENT", "test")
+_FORBIDDEN_DB_HOST_FRAGMENTS: tuple[str, ...] = (
+    "supabase.com",
+    "supabase.co",
+    "pooler.supabase",
+    "render.com",
+    "neon.tech",
+    "rds.amazonaws.com",
+    "database.azure.com",
+    "cloudsql",
+    "aivencloud.com",
+    "elephantsql.com",
+    "railway.app",
+    "heroku.com",
+)
+_ALLOWED_LOCAL_PG_HOSTS: set[str] = {"localhost", "127.0.0.1", "::1", "postgres", "db"}
+
+
+def assert_safe_test_database_url(url: str) -> None:
+    """Fail-closed guard refusing hosted/shared/non-local database URLs during pytest."""
+    raw = (url or "").strip()
+    if not raw:
+        raise RuntimeError("Refusing to run pytest with an empty DATABASE_URL.")
+    lowered = raw.lower()
+    if lowered.startswith("sqlite"):
+        return
+    for fragment in _FORBIDDEN_DB_HOST_FRAGMENTS:
+        if fragment in lowered:
+            raise RuntimeError(
+                f"SAFETY BLOCK: Refusing to run ERP_Main pytest against hosted database matching {fragment!r}."
+            )
+    host = (urlparse(raw).hostname or "").lower()
+    if host not in _ALLOWED_LOCAL_PG_HOSTS:
+        raise RuntimeError(
+            f"SAFETY BLOCK: Refusing to run ERP_Main pytest against non-local database host {host!r}."
+        )
+
+
+_configured_db_url = os.environ.get("DATABASE_URL", "").strip()
+if _configured_db_url and not _configured_db_url.lower().startswith("sqlite"):
+    assert_safe_test_database_url(_configured_db_url)
+
+os.environ["ENVIRONMENT"] = "test"
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("FEDERATION_ISSUER", "https://erp-main.test")
 os.environ.setdefault("YINGLIMA_FRONTEND_URL", "")

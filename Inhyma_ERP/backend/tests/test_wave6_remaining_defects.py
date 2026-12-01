@@ -46,16 +46,31 @@ _TINY_PNG_B64 = (
 )
 
 
+def _collect_all_routes(routes, prefix: str = ""):
+    found = []
+    for route in routes:
+        orig = getattr(route, "original_router", None)
+        if orig is not None:
+            ctx = getattr(route, "include_context", None)
+            sub_prefix = prefix + (getattr(ctx, "prefix", "") or "")
+            found.extend(_collect_all_routes(orig.routes, sub_prefix))
+        elif hasattr(route, "path"):
+            found.append((prefix + route.path, route))
+    return found
+
+
 async def test_organizations_public_route_is_not_duplicated_in_api_router() -> None:
     import app.api.v1.router as router_mod
 
     assert not hasattr(router_mod, "get_public_org_info")
-    # api_router includes organizations_router once, so /organizations/public must appear exactly once
-    api_router_matches = [
-        r for r in api_router.routes if getattr(r, "path", None) == "/organizations/public"
+    # Resolved app routes must register /api/v1/organizations/public exactly once
+    app = create_application()
+    app_matches = [
+        route for full_path, route in _collect_all_routes(app.routes)
+        if full_path == "/api/v1/organizations/public"
     ]
-    assert len(api_router_matches) == 1
-    assert api_router_matches[0].endpoint.__name__ == "get_public_organization_branding"
+    assert len(app_matches) == 1
+    assert app_matches[0].endpoint.__name__ == "get_public_organization_branding"
 
     org_router_matches = [
         r for r in org_router.routes if getattr(r, "path", None) == "/organizations/public"
@@ -63,7 +78,6 @@ async def test_organizations_public_route_is_not_duplicated_in_api_router() -> N
     assert len(org_router_matches) == 1
     assert org_router_matches[0].endpoint.__name__ == "get_public_organization_branding"
 
-    app = create_application()
     openapi = app.openapi()
     op_id = openapi["paths"]["/api/v1/organizations/public"]["get"]["operationId"]
     assert op_id.startswith("get_public_organization_branding")
@@ -180,7 +194,11 @@ async def test_bug019_health_endpoints_minimize_public_metadata_and_preserve_ope
 
 async def test_bug020_private_upload_headers_auth_and_zero_token_logging(caplog) -> None:
     app = create_application()
-    fake_auth = SimpleNamespace(verify_access_token=AsyncMock(return_value=SimpleNamespace(id="syn-user")))
+    fake_auth = SimpleNamespace(
+        verify_access_token=AsyncMock(
+            return_value=SimpleNamespace(id="syn-user", is_admin=False, permissions={"saleorder.view"})
+        )
+    )
     app.dependency_overrides[get_auth_service] = lambda: fake_auth
 
     priv_dir = Path("uploads") / "private" / "sales_po"

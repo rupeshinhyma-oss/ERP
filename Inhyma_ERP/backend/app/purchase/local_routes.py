@@ -613,11 +613,13 @@ async def get_local_bill_file(
         return RedirectResponse(url=record.bill_file_url)
 
     clean_name = Path(record.bill_file_url).name
-    target = (Path("uploads") / "private" / "purchases" / clean_name).resolve()
-    if not target.is_file():
-        target = (Path("uploads") / "purchases" / clean_name).resolve()
-    if not target.is_file():
-        raise NotFoundException("Attached bill file not found on disk.")
+    private_base = (Path("uploads") / "private" / "purchases").resolve()
+    legacy_base = (Path("uploads") / "purchases").resolve()
+    target = (private_base / clean_name).resolve()
+    if not target.is_relative_to(private_base) or not target.is_file():
+        target = (legacy_base / clean_name).resolve()
+        if not target.is_relative_to(legacy_base) or not target.is_file():
+            raise NotFoundException("Attached bill file not found on disk.")
 
     ext = target.suffix.lower().lstrip(".")
     media_type = guess_content_type(target.name)
@@ -625,5 +627,15 @@ async def get_local_bill_file(
         media_type = "application/pdf"
 
     disp = "attachment" if download else "inline"
-    return FileResponse(target, media_type=media_type, filename=record.bill_file_name or target.name, content_disposition_type=disp)
+    return FileResponse(
+        target,
+        media_type=media_type,
+        filename=record.bill_file_name or target.name,
+        content_disposition_type=disp,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 

@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.audit.constants import AuditAction
 from app.audit.service import AuditService
@@ -957,10 +958,17 @@ class TaskService:
             if not sprint:
                 raise ValidationException("Specified sprint does not exist.")
 
+        if payload.status == TaskStatus.PENDING_APPROVAL:
+            raise ValidationException(
+                "PENDING_APPROVAL status has been retired from active task workflows. Use REVIEW (In Review) instead."
+            )
+
         hold_reason_val = getattr(payload, "hold_reason", None)
         hold_until_val = getattr(payload, "hold_until", None)
         if payload.status == TaskStatus.ON_HOLD and (not hold_reason_val or not hold_reason_val.strip()):
-            raise ValidationException("Hold reason is required when setting task status to ON_HOLD.")
+            raise ValidationException("A valid, non-empty hold reason is required when placing a task ON_HOLD.")
+        if hold_reason_val is not None:
+            hold_reason_val = hold_reason_val.strip()
 
         # Validate all referenced target users are active, eligible organization members
         if payload.assignee_ids:
@@ -1003,11 +1011,6 @@ class TaskService:
         )
         if payload.approver_id:
             task.approver_id = payload.approver_id
-            task.approval_status = "PENDING_APPROVAL"
-            task.status = TaskStatus.PENDING_APPROVAL
-        elif issue_type_str == "APPROVAL":
-            task.approval_status = "PENDING_APPROVAL"
-            task.status = TaskStatus.PENDING_APPROVAL
 
         self.repository.session.add(task)
         await self.repository.session.flush()
@@ -1216,12 +1219,23 @@ class TaskService:
                 raise ValidationException("Specified sprint does not exist.")
 
         if payload.approver_id is not None:
+            if payload.approver_id != task.approver_id:
+                actor_id = getattr(current_user, "id", None)
+                can_set_approver = (
+                    self._is_task_admin_manager(current_user)
+                    or (actor_id is not None and task.created_by == actor_id)
+                )
+                if not can_set_approver:
+                    raise ForbiddenException(
+                        "Only the task creator or an authorized admin/manager can assign or change the task approver."
+                    )
             await self._validate_eligible_active_users([payload.approver_id], field_label="approver")
 
-        # Validate approval workflow integrity — prevent direct PATCH bypass (BUG-12)
+        # Validate retired status integrity — prevent creating/transitioning into retired PENDING_APPROVAL
+        # while allowing existing historical PENDING_APPROVAL tasks to be edited or transitioned out safely
         if payload.status == TaskStatus.PENDING_APPROVAL and task.status != TaskStatus.PENDING_APPROVAL:
             raise ValidationException(
-                "Cannot set status to PENDING_APPROVAL directly. Use the Submit for Approval workflow with a designated approver."
+                "PENDING_APPROVAL status has been retired from active task workflows. Use REVIEW (In Review) instead."
             )
         if payload.approval_status is not None:
             requested_appr = (
@@ -1234,12 +1248,7 @@ class TaskService:
                 if hasattr(task.approval_status, "value")
                 else str(task.approval_status or "NONE")
             )
-            if requested_appr != current_appr and requested_appr in (
-                "PENDING",
-                "PENDING_APPROVAL",
-                "APPROVED",
-                "REJECTED",
-            ):
+            if requested_appr != current_appr:
                 raise ValidationException(
                     "Approval status cannot be changed directly via PATCH. Use Submit for Approval or Action Approval."
                 )
@@ -1279,7 +1288,10 @@ class TaskService:
                     )
 
             if payload.status == TaskStatus.ON_HOLD:
-                hold_reason_check = payload.hold_reason if payload.hold_reason is not None else task.hold_reason
+                if task.status != TaskStatus.ON_HOLD:
+                    hold_reason_check = payload.hold_reason
+                else:
+                    hold_reason_check = payload.hold_reason if payload.hold_reason is not None else task.hold_reason
                 if not hold_reason_check or not hold_reason_check.strip():
                     raise ValidationException("A valid, non-empty hold reason is required when placing a task ON_HOLD.")
 
@@ -1305,8 +1317,8 @@ class TaskService:
         if payload.due_date is not None:
             task.due_date = payload.due_date
         if payload.hold_reason is not None:
-            task.hold_reason = payload.hold_reason
-        if payload.hold_until is not None:
+            task.hold_reason = payload.hold_reason.strip()
+        if "hold_until" in payload.model_fields_set:
             task.hold_until = payload.hold_until
         if payload.issue_type is not None:
             task.issue_type = payload.issue_type.value if hasattr(payload.issue_type, "value") else str(payload.issue_type)
@@ -1467,9 +1479,12 @@ class TaskService:
         tomorrow = today + timedelta(days=1)
         notified_count = 0
 
-        # 1. Fetch active tasks with deadlines
+        # 1. Fetch active tasks with deadlines (eager-load assignees & escalations to avoid N+1 refreshes — AUD-031a)
+        from sqlalchemy.orm import selectinload
+
         stmt = (
             select(Task)
+            .options(selectinload(Task.assignees), selectinload(Task.escalations))
             .where(
                 Task.deleted_at.is_(None),
                 Task.status != TaskStatus.DONE,
@@ -1480,7 +1495,6 @@ class TaskService:
         tasks = list(res.scalars().all())
 
         for task in tasks:
-            await self.repository.session.refresh(task, ["assignees", "escalations"])
 
             # Determine relevant users: assignees and creator
             task_users = {a.user_id for a in task.assignees if a.assignment_role != "WATCHER"}
@@ -2305,6 +2319,10 @@ class TaskService:
         if assignee_id:
             sub_uids.append(assignee_id)
         if sub_uids:
+            # Assigning a subtask to anyone other than oneself requires assignee-change authorization (AUD-023)
+            other_uids = [uid for uid in sub_uids if uid != getattr(current_user, "id", None)]
+            if other_uids:
+                await self._assert_can_change_task_assignee(task, current_user)
             await self._validate_eligible_active_users(sub_uids, field_label="subtask assignee")
         subtask = await self.repository.create_subtask(
             task.id,
@@ -2933,43 +2951,9 @@ class TaskService:
     ) -> Task:
         task = await self.get_task(task_id, current_user=current_user)
         await self._assert_can_mutate_task(task, current_user, action="submit for approval")
-        if payload.approver_id == current_user.id:
-            raise ValidationException("You cannot submit a task for approval to yourself.")
-        approver = await self.repository.session.get(User, payload.approver_id)
-        if not approver or getattr(approver, "deleted_at", None) is not None:
-            raise NotFoundException(f"Approver with ID {payload.approver_id} not found.")
-        if not self._is_eligible_active_user(approver):
-            raise ValidationException("Selected approver is inactive or ineligible.")
-
-        task.status = TaskStatus.PENDING_APPROVAL
-        task.approval_status = "PENDING_APPROVAL"
-        task.approver_id = payload.approver_id
-        task.approval_notes = payload.notes
-        task.version += 1
-        await self.repository.session.commit()
-        refreshed = await self.get_task(task.id, current_user=current_user)
-
-        await self.notification_service.notify_user(
-            user_id=payload.approver_id,
-            type="task_approval_requested",
-            title="Task Approval Requested",
-            message=f"{getattr(current_user, 'display_name', None) or getattr(current_user, 'full_name', None) or current_user.username} requested your approval for task: {task.title}",
-            link=f"/tasks?id={task.id}",
+        raise ValidationException(
+            "PENDING_APPROVAL status has been retired from active task workflows. Move the task to In Review instead."
         )
-
-        await self.audit_service.record(
-            action=AuditAction.UPDATE,
-            module="tasks",
-            user_id=current_user.id,
-            username_snapshot=getattr(current_user, "display_name", None) or getattr(current_user, "full_name", None) or current_user.username,
-            entity_type="Task",
-            entity_id=str(task.id),
-            new_values={"status": "PENDING_APPROVAL", "approver_id": str(payload.approver_id)},
-            description=f"Submitted task '{task.title}' for approval to {approver.display_name or approver.full_name or approver.username}",
-        )
-
-        await self._broadcast_task_event("TASK_APPROVAL_REQUESTED", refreshed, actor_id=current_user.id)
-        return refreshed
 
     async def action_approval(
         self,
@@ -3231,7 +3215,11 @@ class TaskService:
 
         if payload.action == "STATUS" and str(payload.value) == TaskStatus.PENDING_APPROVAL.value:
             raise ValidationException(
-                "Cannot set PENDING_APPROVAL via bulk status update. Use Submit for Approval."
+                "PENDING_APPROVAL status has been retired from active task workflows. Use REVIEW (In Review) instead."
+            )
+        if payload.action == "STATUS" and str(payload.value) == TaskStatus.ON_HOLD.value:
+            raise ValidationException(
+                "A valid, non-empty hold reason is required when placing a task ON_HOLD."
             )
 
         if payload.action in ("ASSIGN", "ADD_WATCHER") and payload.value is not None:
@@ -3817,6 +3805,14 @@ class TaskService:
             return
         if not for_mutation and (schedule.assignee_id == actor_id or schedule.manager_id == actor_id):
             return
+        if not for_mutation:
+            history_rows = getattr(schedule, "assignment_history", None) or []
+            if any(getattr(h, "user_id", None) == actor_id for h in history_rows):
+                return
+            if hasattr(self.repository, "list_recurring_schedule_assignment_history"):
+                db_hist = await self.repository.list_recurring_schedule_assignment_history(schedule.id)
+                if any(getattr(h, "user_id", None) == actor_id for h in db_hist):
+                    return
         if for_mutation and schedule.manager_id == actor_id and schedule.assignee_id != actor_id:
             return
 

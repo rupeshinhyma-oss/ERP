@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import String, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -451,15 +452,22 @@ async def update_proforma_status(
                                 tax_amount=float(it.gst_amount or 0.0),
                                 gst_amount=float(it.gst_amount or 0.0),
                                 item_total=float(it.total or it.amount or 0.0),
+                                is_additional_charge=bool(getattr(it, "is_additional_charge", False)),
+                                charge_type=getattr(it, "charge_type", None),
                             )
                         )
 
-                    # Deduct physical warehouse stock if warehouse is physical
+                    # Deduct physical warehouse stock if warehouse is physical (skip additional charges like transport)
                     from app.purchase.common import move_stock
                     from app.inventory import stock_service
                     wh = await stock_service.get_warehouse(db, record.warehouse)
-                    if stock_service.is_physical(wh):
-                        await move_stock(db, record.warehouse, [(i.product_name, i.quantity) for i in record.items], -1)
+                    stock_lines = [
+                        (i.product_name, i.quantity)
+                        for i in record.items
+                        if not getattr(i, "is_additional_charge", False)
+                    ]
+                    if stock_lines and stock_service.is_physical(wh):
+                        await move_stock(db, record.warehouse, stock_lines, -1)
 
                     created_so = SaleOrder(
                         order_no=so_no,
@@ -496,13 +504,20 @@ async def update_proforma_status(
                     db.add(created_so)
                     await db.flush()
 
-                    from app.companies.repository import CompanyRepository
-                    company_repo = CompanyRepository(db)
-                    await company_repo.transition_to_existing_by_name(record.company_name)
+                    try:
+                        from app.companies.repository import CompanyRepository
+                        async with db.begin_nested():
+                            company_repo = CompanyRepository(db)
+                            await company_repo.transition_to_existing_by_name(record.company_name)
+                    except Exception as comp_exc:
+                        import logging
+                        logging.getLogger("app.sales.routes").warning(
+                            "Non-fatal company status transition failure for %r: %s",
+                            record.company_name,
+                            comp_exc,
+                        )
         except (BadRequestException, ConflictException):
             raise
-        except Exception:
-            pass
     elif target == "cancelled":
         record.cancelled_by, record.cancelled_at = (current_user.display_name or current_user.full_name or current_user.username), now
         record.cancel_reason = (payload.reason or "").strip()
@@ -975,114 +990,94 @@ async def list_discount_payments(
             "Viewing completed discount payments requires the 'discount_payment.completed.view' permission."
         )
 
-    try:
-        # Backfill any discounted SaleOrders not yet present in discount_payments
-        try:
-            from app.sales.models import SaleOrder
-            from app.sales.service import SaleService
-
-            async with db.begin_nested():
-                missing_orders = (
-                    await db.execute(
-                        select(SaleOrder).where(
-                            SaleOrder.deleted_at.is_(None),
-                            SaleOrder.discount > 0,
-                            func.lower(SaleOrder.status) != "cancelled",
-                            ~SaleOrder.order_no.in_(
-                                select(DiscountPayment.order_ref).where(
-                                    DiscountPayment.deleted_at.is_(None)
-                                )
-                            ),
-                        )
-                    )
-                ).scalars().all()
-                if missing_orders:
-                    svc = SaleService(db)
-                    for mo in missing_orders:
-                        await svc._sync_discount_payment(mo)
-        except Exception:
-            pass
-
-        stmt = select(DiscountPayment).where(DiscountPayment.deleted_at.is_(None))
-        if not can_view_all:
-            if can_view_pending and not can_view_completed:
-                stmt = stmt.where(
-                    DiscountPayment.settled.is_(False),
-                    DiscountPayment.due_discount > 0.009,
-                )
-            elif can_view_completed and not can_view_pending:
-                stmt = stmt.where(
-                    or_(
-                        DiscountPayment.settled.is_(True),
-                        DiscountPayment.due_discount <= 0.009,
-                    )
-                )
-        if status_filter and req_status != "all":
-            sf = req_status
-            if sf == "pending":
-                stmt = stmt.where(
-                    DiscountPayment.settled.is_(False),
-                    DiscountPayment.due_discount > 0.009,
-                )
-            elif sf == "completed":
-                stmt = stmt.where(
-                    or_(
-                        DiscountPayment.settled.is_(True),
-                        DiscountPayment.due_discount <= 0.009,
-                    )
-                )
-            else:
-                stmt = stmt.where(func.lower(DiscountPayment.status) == sf)
-        if warehouse and warehouse.lower() not in ("all", "all."):
-            stmt = stmt.where(func.lower(DiscountPayment.warehouse) == warehouse.strip().lower())
-        if sales_person and sales_person.lower() not in ("all", "all."):
-            stmt = stmt.where(func.lower(DiscountPayment.sales_person).like(f"%{sales_person.strip().lower()}%"))
-        if search:
-            q = f"%{search.strip().lower()}%"
+    stmt = select(DiscountPayment).where(DiscountPayment.deleted_at.is_(None))
+    if not can_view_all:
+        if can_view_pending and not can_view_completed:
+            stmt = stmt.where(
+                DiscountPayment.settled.is_(False),
+                DiscountPayment.due_discount > 0.009,
+            )
+        elif can_view_completed and not can_view_pending:
             stmt = stmt.where(
                 or_(
-                    func.lower(DiscountPayment.payment_no).like(q),
-                    func.lower(DiscountPayment.order_ref).like(q),
-                    func.lower(DiscountPayment.customer_name).like(q),
-                    func.lower(DiscountPayment.sales_person).like(q),
-                    func.lower(DiscountPayment.contact_person_name).like(q),
-                    func.lower(DiscountPayment.gatepass_id).like(q),
+                    DiscountPayment.settled.is_(True),
+                    DiscountPayment.due_discount <= 0.009,
                 )
             )
-        total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
-        stmt = stmt.order_by(DiscountPayment.created_at.desc()).offset(skip).limit(limit)
-        results = list((await db.execute(stmt)).scalars().all())
-        so_map, comp_map, gp_map = await _load_discount_enrichment_maps(db, results)
-        items = []
-        for dp in results:
-            serialized = _serialize_discount_payment(
-                dp,
-                so=so_map.get(dp.order_ref),
-                comp=comp_map.get(
-                    (
-                        getattr(so_map.get(dp.order_ref), "company_name", None)
-                        or dp.customer_name
-                        or ""
-                    ).strip().lower()
-                ),
-                gp=gp_map.get(dp.order_ref),
+    if status_filter and req_status != "all":
+        sf = req_status
+        if sf == "pending":
+            stmt = stmt.where(
+                DiscountPayment.settled.is_(False),
+                DiscountPayment.due_discount > 0.009,
             )
-            if not can_view_payments:
-                serialized["payments"] = []
-            items.append(serialized)
-        return build_success_response(
-            data={"items": items},
-            meta={"total": total, "skip": skip, "limit": limit},
-            request_id=req_id,
+        elif sf == "completed":
+            stmt = stmt.where(
+                or_(
+                    DiscountPayment.settled.is_(True),
+                    DiscountPayment.due_discount <= 0.009,
+                )
+            )
+        else:
+            stmt = stmt.where(func.lower(DiscountPayment.status) == sf)
+    if warehouse and warehouse.lower() not in ("all", "all."):
+        stmt = stmt.where(func.lower(DiscountPayment.warehouse) == warehouse.strip().lower())
+    if sales_person and sales_person.lower() not in ("all", "all."):
+        stmt = stmt.where(func.lower(DiscountPayment.sales_person).like(f"%{sales_person.strip().lower()}%"))
+    if search:
+        q = f"%{search.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(DiscountPayment.payment_no).like(q),
+                func.lower(DiscountPayment.order_ref).like(q),
+                func.lower(DiscountPayment.customer_name).like(q),
+                func.lower(DiscountPayment.sales_person).like(q),
+                func.lower(DiscountPayment.contact_person_name).like(q),
+                func.lower(DiscountPayment.gatepass_id).like(q),
+            )
         )
-    except (HTTPException, AppException):
-        raise
-    except Exception:
-        return build_success_response(
-            data={"items": []},
-            meta={"total": 0, "skip": skip, "limit": limit},
-            request_id=req_id,
+    total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
+    stmt = stmt.order_by(DiscountPayment.created_at.desc()).offset(skip).limit(limit)
+    results = list((await db.execute(stmt)).scalars().all())
+    so_map, comp_map, gp_map = await _load_discount_enrichment_maps(db, results)
+    items = []
+    for dp in results:
+        serialized = _serialize_discount_payment(
+            dp,
+            so=so_map.get(dp.order_ref),
+            comp=comp_map.get(
+                (
+                    getattr(so_map.get(dp.order_ref), "company_name", None)
+                    or dp.customer_name
+                    or ""
+                ).strip().lower()
+            ),
+            gp=gp_map.get(dp.order_ref),
         )
+        if not can_view_payments:
+            serialized["payments"] = []
+        items.append(serialized)
+    return build_success_response(
+        data={"items": items},
+        meta={"total": total, "skip": skip, "limit": limit},
+        request_id=req_id,
+    )
+
+
+def _current_fy_code(now_dt: datetime) -> str:
+    """Return Indian financial year short code e.g. '26-27' for Apr 2026 - Mar 2027."""
+    start_year = now_dt.year if now_dt.month >= 4 else now_dt.year - 1
+    return f"{start_year % 100:02d}-{(start_year + 1) % 100:02d}"
+
+
+class DiscountPaymentSettlementUpdate(BaseModel):
+    """Typed payload for recording a discount settlement installment (AUD-034)."""
+
+    amount: float | None = Field(default=None, gt=0)
+    paid_discount: float | None = Field(default=None, ge=0)
+    settle_date: str | None = None
+    settle_remarks: str | None = Field(default=None, max_length=1000)
+    adjusted_by: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/sales/discount-payments", status_code=status.HTTP_201_CREATED, summary="Create a discount payment")
@@ -1098,7 +1093,8 @@ async def create_discount_payment(
     req_id = getattr(request.state, "request_id", "-")
     disc_amt = round(payload.total_order_amount * (payload.discount_percent / 100.0), 2)
     net = round(payload.total_order_amount - disc_amt, 2)
-    today_str = datetime.now(IST).strftime("%d-%m-%Y")
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%d-%m-%Y")
     now_ist_str = _format_ist_timeline_dt()
     actor_name = (
         getattr(current_user, "display_name", None)
@@ -1107,8 +1103,20 @@ async def create_discount_payment(
         or "Admin"
     )
 
-    total_existing = (await db.execute(select(func.count()).select_from(DiscountPayment))).scalar() or 0
-    p_no = f"DP-26-27/{total_existing + 1:04d}"
+    fy_code = _current_fy_code(now_ist)
+    prefix = f"DP-{fy_code}/"
+    existing_nos = (
+        await db.execute(select(DiscountPayment.payment_no).where(DiscountPayment.payment_no.like(f"{prefix}%")))
+    ).scalars().all()
+    max_seq = 0
+    for no in existing_nos:
+        try:
+            seq = int(str(no).rsplit("/", 1)[-1])
+            if seq > max_seq:
+                max_seq = seq
+        except (ValueError, TypeError):
+            pass
+    p_no = f"{prefix}{max_seq + 1:04d}"
     rec = DiscountPayment(
         payment_no=p_no,
         payment_date=today_str,
@@ -1141,7 +1149,7 @@ async def create_discount_payment(
 @router.patch("/sales/discount-payments/{payment_id}", summary="Record settlement or adjustment for a discount payment")
 async def update_discount_payment_settlement(
     payment_id: str,
-    payload: dict,
+    payload: DiscountPaymentSettlementUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
     current_user: CurrentUser = Depends(require_any_permission(*_DISCOUNT_PAYMENT_WRITE_PERMS)),
@@ -1158,6 +1166,8 @@ async def update_discount_payment_settlement(
             DiscountPayment.order_ref == payment_id,
         ),
     )
+    if db.bind and db.bind.dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
     rec = (await db.execute(stmt)).scalars().first()
     if not rec:
         raise HTTPException(
@@ -1174,16 +1184,10 @@ async def update_discount_payment_settlement(
         2,
     )
 
-    if "amount" in payload and payload["amount"] is not None:
-        try:
-            delta = round(float(payload["amount"]), 2)
-        except (TypeError, ValueError):
-            raise BadRequestException("Adjustment amount must be a valid number.")
-    elif "paid_discount" in payload and payload["paid_discount"] is not None:
-        try:
-            target_paid = round(float(payload["paid_discount"]), 2)
-        except (TypeError, ValueError):
-            raise BadRequestException("Paid discount must be a valid number.")
+    if payload.amount is not None:
+        delta = round(float(payload.amount), 2)
+    elif payload.paid_discount is not None:
+        target_paid = round(float(payload.paid_discount), 2)
         delta = round(target_paid - old_paid, 2)
     else:
         delta = old_due
@@ -1197,7 +1201,7 @@ async def update_discount_payment_settlement(
 
     # Resolve logged-in user display name ("Adjustment By" in List Payments modal)
     fallback_actor = (
-        str(payload.get("adjusted_by") or "").strip()
+        str(payload.adjusted_by or "").strip()
         or rec.sales_person
         or rec.created_by
         or "Admin"
@@ -1205,10 +1209,10 @@ async def update_discount_payment_settlement(
     actor_name = await SaleService(db)._resolve_actor_name(current_user, fallback=fallback_actor)
 
     settle_date_str = (
-        _format_ddmmyyyy(payload.get("settle_date"))
+        _format_ddmmyyyy(payload.settle_date)
         or datetime.now(IST).strftime("%d-%m-%Y")
     )
-    raw_remark = str(payload.get("settle_remarks") or "").strip()
+    raw_remark = str(payload.settle_remarks or "").strip()
     title_str = raw_remark or "Discount Adjustment"
 
     existing_payments = list(rec.payments) if isinstance(rec.payments, list) else []

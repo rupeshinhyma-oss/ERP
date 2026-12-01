@@ -62,7 +62,11 @@ TABLES = [
     SaleOrderItem.__table__,
 ]
 
-REPORT_USER = CurrentUser(id=uuid.uuid4(), username="finance_mgr", permissions={"report.view"})
+REPORT_USER = CurrentUser(
+    id=uuid.uuid4(),
+    username="finance_mgr",
+    permissions={"report.view", "purchase.update", "saleorder.accounts"},
+)
 UNPRIVILEGED = CurrentUser(id=uuid.uuid4(), username="guest", permissions=set())
 
 

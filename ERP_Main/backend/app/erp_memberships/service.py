@@ -215,6 +215,13 @@ class ErpMembershipService:
             target_type="erp_membership",
             target_id=updated.id,
         )
+        try:
+            from app.global_auth.ecosystem_session import invalidate_ecosystem_session_cache_for_user
+            global_user = await self.global_user_repository.get_by_id(updated.global_user_id)
+            if global_user and global_user.primary_email:
+                invalidate_ecosystem_session_cache_for_user(global_user.primary_email)
+        except Exception as exc:
+            logger.warning("Failed to invalidate ecosystem session cache after membership verify: %s", exc)
         return updated
 
     async def suspend(self, membership_id: uuid.UUID, *, actor: PlatformAdmin, reason: str | None = None) -> ErpMembership:
@@ -295,8 +302,8 @@ class ErpMembershipService:
                 if new_status == ErpMembershipStatus.REVOKED:
                     try:
                         await adapter.deprovision_local_user(erp, updated.local_user_id, reason=reason)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Spoke user deprovisioning failed during membership revoke: %s", exc)
                 # Durable recovery: a failed sync is NEVER just dropped.  Record a retry task so
                 # the background sweep keeps trying until the ERP confirms (or admins are alerted).
                 from app.identity_linking.access_sync_service import AccessSyncService

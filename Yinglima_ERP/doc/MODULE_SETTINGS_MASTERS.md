@@ -110,3 +110,13 @@ All Master pages featuring top toolbar filters (Provinces, Sub-Categories, Citie
   - Removed misleading `"Storage Suspended (402)"` copy and replaced broken-image states with neutral unavailable-media placeholders.
 - **Schema Reconciliation Migration (`BUG-013`, `alembic/versions/h0c1d2e3f4a5_reconcile_product_supplier_and_spl_updated_at.py`):**
   - Added idempotent forward migration revising `g9b0c1d2e3f4` to ensure `products.supplier_id` (UUID FK -> `suppliers.id`, indexed) and `supplier_product_links.updated_at` (`TIMESTAMPTZ NOT NULL DEFAULT now()`) exist consistently on both fresh and upgraded PostgreSQL databases.
+
+
+---
+
+## Production Readiness Targeted Remediation (2026-11-30)
+
+- **Currency Rate Sync RBAC (`AUD-047a` — `masters/currencies/routes.py`):**
+  - Gated `POST /api/v1/masters/currencies/rates/sync` with `require_permission("currency.update")` so unprivileged users cannot trigger external Frankfurter/ECB syncs and DB writes.
+- **Masters Import/Export Formula Neutralization & Limits (`AUD-048` — `masters/import_export.py`):**
+  - Neutralized formula-leading characters on all CSV/XLSX master exports and bounded import files to 20 MB and 10,000 rows.

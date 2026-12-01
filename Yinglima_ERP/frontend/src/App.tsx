@@ -235,27 +235,27 @@ export function App() {
             {/* Employee was merged into User -- /employees is now an alias for the same page. */}
             <Route path="/employees" element={<RouteGuard permission="user.view"><UsersPage /></RouteGuard>} />
             <Route path="/positions" element={<RouteGuard permission="position.view"><PositionsPage /></RouteGuard>} />
-            <Route path="/suppliers" element={<SuppliersPage />} />
-            <Route path="/buyers" element={<BuyersPage />} />
-            <Route path="/inquiries" element={<InquiriesPage />} />
-            <Route path="/planning" element={<PlanningPage />} />
+            <Route path="/suppliers" element={<RouteGuard permission="supplier.view"><SuppliersPage /></RouteGuard>} />
+            <Route path="/buyers" element={<RouteGuard permission="buyer.view"><BuyersPage /></RouteGuard>} />
+            <Route path="/inquiries" element={<RouteGuard permission="inquiry.view"><InquiriesPage /></RouteGuard>} />
+            <Route path="/planning" element={<RouteGuard permission="planning.view"><PlanningPage /></RouteGuard>} />
 
             {/* Inventory & Stock Movement */}
-            <Route path="/inventory/stock-movements" element={<StockMovementsPage />} />
+            <Route path="/inventory/stock-movements" element={<RouteGuard anyPermissions={["stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view"]}><StockMovementsPage /></RouteGuard>} />
             <Route path="/stock" element={<Navigate to="/inventory/stock-movements" replace />} />
             <Route path="/stock-movements" element={<Navigate to="/inventory/stock-movements" replace />} />
 
             {/* Purchases */}
-            <Route path="/purchase/local" element={<LocalPurchasesPage />} />
-            <Route path="/purchase/local/new" element={<LocalPurchaseFormPage />} />
-            <Route path="/purchase/local/:id/edit" element={<LocalPurchaseFormPage />} />
+            <Route path="/purchase/local" element={<RouteGuard permission="local_purchase.view"><LocalPurchasesPage /></RouteGuard>} />
+            <Route path="/purchase/local/new" element={<RouteGuard permission="local_purchase.create"><LocalPurchaseFormPage /></RouteGuard>} />
+            <Route path="/purchase/local/:id/edit" element={<RouteGuard permission="local_purchase.update"><LocalPurchaseFormPage /></RouteGuard>} />
             <Route path="/local-purchase" element={<Navigate to="/purchase/local" replace />} />
             <Route path="/local-purchases" element={<Navigate to="/purchase/local" replace />} />
 
             {/* Sales */}
-            <Route path="/sale/process" element={<SaleProcessListPage />} />
-            <Route path="/sale/process/new" element={<SaleProcessFormPage />} />
-            <Route path="/sale/process/:id/edit" element={<SaleProcessFormPage />} />
+            <Route path="/sale/process" element={<RouteGuard permission="sale_process.view"><SaleProcessListPage /></RouteGuard>} />
+            <Route path="/sale/process/new" element={<RouteGuard permission="sale_process.create"><SaleProcessFormPage /></RouteGuard>} />
+            <Route path="/sale/process/:id/edit" element={<RouteGuard permission="sale_process.update"><SaleProcessFormPage /></RouteGuard>} />
             <Route path="/sales/orders/:id" element={<Navigate to="/sale/process" replace />} />
             <Route path="/sales/orders" element={<Navigate to="/sale/process" replace />} />
             <Route path="/sales" element={<Navigate to="/sale/process" replace />} />
@@ -270,25 +270,25 @@ export function App() {
             <Route path="/finance-planning-report" element={<Navigate to="/finance/report" replace />} />
             <Route path="/finance-planning-report/list" element={<Navigate to="/finance/report" replace />} />
 
-            <Route path="/masters/company-list" element={<CompanyListPage />} />
-            <Route path="/masters/countries" element={<CountriesPage />} />
-            <Route path="/masters/states" element={<StatesPage />} />
-            <Route path="/masters/cities" element={<CitiesPage />} />
-            <Route path="/masters/currencies" element={<CurrenciesPage />} />
-            <Route path="/masters/uom" element={<UomPage />} />
-            <Route path="/masters/hsn" element={<HsnPage />} />
-            <Route path="/masters/brands" element={<BrandsPage />} />
-            <Route path="/masters/supplier-types" element={<SupplierTypesPage />} />
-            <Route path="/masters/buyer-types" element={<BuyerTypesPage />} />
-            <Route path="/masters/payment-modes" element={<PaymentModesPage />} />
-            <Route path="/masters/warehouses" element={<WarehousesPage />} />
-            <Route path="/masters/categories" element={<CategoriesPage />} />
-            <Route path="/masters/subcategories" element={<SubCategoriesPage />} />
-            <Route path="/masters/products" element={<ProductsPage />} />
-            <Route path="/inventory/product-prices" element={<ProductPricesPage />} />
+            <Route path="/masters/company-list" element={<RouteGuard permission="organizationlist.view"><CompanyListPage /></RouteGuard>} />
+            <Route path="/masters/countries" element={<RouteGuard permission="country.view"><CountriesPage /></RouteGuard>} />
+            <Route path="/masters/states" element={<RouteGuard permission="state.view"><StatesPage /></RouteGuard>} />
+            <Route path="/masters/cities" element={<RouteGuard permission="city.view"><CitiesPage /></RouteGuard>} />
+            <Route path="/masters/currencies" element={<RouteGuard permission="currency.view"><CurrenciesPage /></RouteGuard>} />
+            <Route path="/masters/uom" element={<RouteGuard permission="uom.view"><UomPage /></RouteGuard>} />
+            <Route path="/masters/hsn" element={<RouteGuard permission="hsn.view"><HsnPage /></RouteGuard>} />
+            <Route path="/masters/brands" element={<RouteGuard permission="brand.view"><BrandsPage /></RouteGuard>} />
+            <Route path="/masters/supplier-types" element={<RouteGuard permission="suppliertype.view"><SupplierTypesPage /></RouteGuard>} />
+            <Route path="/masters/buyer-types" element={<RouteGuard permission="buyertype.view"><BuyerTypesPage /></RouteGuard>} />
+            <Route path="/masters/payment-modes" element={<RouteGuard permission="payment_mode.view"><PaymentModesPage /></RouteGuard>} />
+            <Route path="/masters/warehouses" element={<RouteGuard permission="warehouse.view"><WarehousesPage /></RouteGuard>} />
+            <Route path="/masters/categories" element={<RouteGuard permission="category.view"><CategoriesPage /></RouteGuard>} />
+            <Route path="/masters/subcategories" element={<RouteGuard permission="subcategory.view"><SubCategoriesPage /></RouteGuard>} />
+            <Route path="/masters/products" element={<RouteGuard permission="product.view"><ProductsPage /></RouteGuard>} />
+            <Route path="/inventory/product-prices" element={<RouteGuard permission="product_price.view"><ProductPricesPage /></RouteGuard>} />
             <Route path="/product-prices" element={<Navigate to="/inventory/product-prices" replace />} />
             <Route path="/masters/product-prices" element={<Navigate to="/inventory/product-prices" replace />} />
-            <Route path="/product-gallery" element={<ProductGalleryPage />} />
+            <Route path="/product-gallery" element={<RouteGuard anyPermissions={["productgallery.products.view", "productgallery.suppliers.view", "productgallery.quotations.view"]}><ProductGalleryPage /></RouteGuard>} />
             <Route path="/product_gallery" element={<Navigate to="/product-gallery" replace />} />
 
             {Object.entries(LEGACY_REDIRECTS).map(([from, to]) => (

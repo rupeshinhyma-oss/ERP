@@ -12,7 +12,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { apiGet } from "@/lib/api";
 import { Auth, initials, roleLabel } from "@/lib/auth";
 import { useAuth, usePageTitle } from "@/lib/hooks";
@@ -22,7 +22,7 @@ import {
   NAV_SECTIONS,
   PAGE_TITLES,
 } from "@/lib/nav";
-import { createSsoHandoverUrl, fetchLanding, processIncomingSsoHandover, resolveErpTargetUrl, resolveSingleErpDirectUrl } from "@/lib/ssoBridge";
+import { createSsoHandoverUrl, fetchLanding, hasSsoHandoverInLocation, processIncomingSsoHandover, resolveErpTargetUrl, resolveSingleErpDirectUrl } from "@/lib/ssoBridge";
 import { getEcosystemCookie, isExplicitlyLoggedOut, setEcosystemCookie } from "@/lib/ecosystemSession";
 
 
@@ -55,7 +55,6 @@ export function AppShell({
       ? "Super Admin"
       : rawDisplayName;
   const location = useLocation();
-  const navigate = useNavigate();
 
   const { userType, memberships, loading: sessionLoading, logout } = useGlobalSession();
   const activeMemberships = (memberships || []).filter((m) => m.status === "ACTIVE");
@@ -181,28 +180,6 @@ export function AppShell({
     }
   }, [isLoggedIn, profile]);
 
-  // Global '/' shortcut for Search
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        navigate("/search");
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [navigate]);
-
   // Document title
   const currentTitle = pageTitle || PAGE_TITLES[location.pathname] || (NAV_ITEMS_BY_KEY[activeKey]?.label) || "Global Control Panel";
   usePageTitle(currentTitle);
@@ -236,7 +213,7 @@ export function AppShell({
     }
   }, [isLoggedIn]);
 
-  const hasSsoHandover = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover");
+  const hasSsoHandover = hasSsoHandoverInLocation();
   // Redirect to login if unauthenticated
   if (!isLoggedIn) {
     if (hasSsoHandover) {

@@ -74,11 +74,22 @@ async def push_password_to_memberships(
     return result
 
 
+_SENSITIVE_METADATA_KEYS = frozenset({"default_password", "password", "password_hash", "plain_password", "raw_password"})
+
+
+def strip_sensitive_metadata(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return a copy of metadata with all plaintext password fields removed."""
+    if not metadata:
+        return None
+    cleaned = {k: v for k, v in metadata.items() if str(k).lower() not in _SENSITIVE_METADATA_KEYS}
+    return cleaned or None
+
+
 def store_central_password(db_user: GlobalUser, credential: GlobalUserCredential | None, new_password: str, db: AsyncSession):
-    """Record the person's password centrally with Argon2id hashing in credentials table -- no I/O, caller flushes."""
+    """Record the person's password centrally with Argon2id hashing in credentials table -- never store plaintext in metadata_json."""
     from app.global_auth.security import hash_password as hash_global_password
 
-    db_user.metadata_json = {**(db_user.metadata_json or {}), "default_password": new_password}
+    db_user.metadata_json = strip_sensitive_metadata(db_user.metadata_json)
     hashed = hash_global_password(new_password)
     if credential is None:
         db.add(GlobalUserCredential(global_user_id=db_user.id, password_hash=hashed, must_change_password=False))

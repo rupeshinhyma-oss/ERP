@@ -274,3 +274,15 @@ When auto-loading a consignment column (`extract_consignment_items`) or adding a
 7. **300ms Debounced List Search (`SaleProcessList.tsx`):** Typing in the Sale Process search box debounces API calls (`GET /api/v1/sales/orders`) by 300ms, while clearing (`×`), `Reset Filters`, and URL `?search=` deep-links update immediately.
 
 8. **Auto-Sync to Inhyma Import Purchase (`sales/service.py`):** When a Sale Order whose buyer or branch contains `Inhyma` is `Confirmed`, `Yinglima_ERP` publishes and dispatches an `import_purchase.created` integration event to `Inhyma_ERP` (`target="inhyma"`), creating a `pending` Import Purchase in the branch-mapped warehouse (`Mumbai Ordered`, `Ahmedabad Ordered`, or `Indore Ordered`) using the daily-cached USD→INR exchange rate. Reverting a confirmed order to `Pending` or `Cancelled` dispatches `import_purchase.deleted` (which soft-deletes the Inhyma Import Purchase only if it is still `pending` and `stock_applied=False`).
+
+
+---
+
+## Production Readiness Targeted Remediation (2026-11-30)
+
+- **Status Spoofing, Delete Guard & Row Locking (`AUD-045` — `sales/service.py`, `sales/routes.py`):**
+  - Restricted `create_order()` initial statuses to pre-dispatch states (`pending`, `confirmed`, `admin_approved`), blocking direct creation in `dispatched` or `lr` status.
+  - Added `delete_order()` in `sales/service.py` (invoked by `DELETE /api/v1/sales/orders/{id}`) that rejects deleting orders already in `dispatched` or `lr` status so warehouse stock cannot drift out of sync.
+  - Added dialect-safe row locking (`FOR UPDATE` on PostgreSQL) on `update_order()`, `update_status()`, and `dispatch_order()`.
+- **Notification Currency Accuracy (`AUD-049` — `sales/service.py`):**
+  - Replaced hardcoded `₹` in sale-order notification messages with the order's actual currency symbol (`¥` / `$` / `₹`).

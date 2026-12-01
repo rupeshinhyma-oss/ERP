@@ -2492,10 +2492,22 @@ async def create_stock_transfer(
 
     calc_total = payload.total_amount or sum(item.amount for item in payload.items)
 
-    count_stmt = select(func.count()).select_from(StockTransfer)
-    total_existing = (await db.execute(count_stmt)).scalar() or 0
-    next_sr = total_existing + 1
-    transfer_no = f"TRF-2026-{next_sr:03d}"
+    current_year = datetime.datetime.now(datetime.timezone.utc).year
+    trf_prefix = f"TRF-{current_year}-"
+    existing_nos = (
+        await db.execute(select(StockTransfer.transfer_no).where(StockTransfer.transfer_no.like(f"{trf_prefix}%")))
+    ).scalars().all()
+    max_seq = 0
+    for no in existing_nos:
+        try:
+            seq = int(str(no).rsplit("-", 1)[-1])
+            if seq > max_seq:
+                max_seq = seq
+        except (ValueError, TypeError):
+            pass
+    max_sr = (await db.execute(select(func.max(StockTransfer.sr_no)))).scalar() or 0
+    next_sr = max(int(max_sr), max_seq) + 1
+    transfer_no = f"{trf_prefix}{max_seq + 1:03d}"
 
     actor_name = (
         (payload.added_by or "").strip()
@@ -2505,6 +2517,8 @@ async def create_stock_transfer(
         or "Admin"
     )
 
+    # Always create transfers in 'Pending' state so stage permissions & transit workflow cannot be bypassed (AUD-033)
+    initial_status = "Pending"
     new_transfer = StockTransfer(
         sr_no=next_sr,
         transfer_no=transfer_no,
@@ -2513,7 +2527,7 @@ async def create_stock_transfer(
         to_warehouse=payload.to_warehouse,
         total_amount=calc_total,
         added_by=actor_name,
-        status=payload.status,
+        status=initial_status,
         remarks=payload.remarks,
     )
     db.add(new_transfer)
@@ -2532,14 +2546,14 @@ async def create_stock_transfer(
         )
         db.add(line)
 
-    # Inventory balances: Deduct origin stock and credit destination (transit or physical)
+    # Inventory balances: Deduct origin stock and credit destination transit
     from_wh_lower = (payload.from_warehouse or "").strip().lower()
     is_from_physical = "transit" not in from_wh_lower and "ordered" not in from_wh_lower
 
     from_col, from_city, _ = _parse_wh_column(payload.from_warehouse, prefer_transit=False)
-    # If to_warehouse is explicitly transit OR transfer status is not "Received", allocate to transit
-    to_col, to_city, _ = _parse_wh_column(payload.to_warehouse, prefer_transit=(payload.status != "Received"))
+    to_col, to_city, _ = _parse_wh_column(payload.to_warehouse, prefer_transit=True)
 
+    use_row_lock = bool(db.bind and db.bind.dialect.name != "sqlite")
     for item in payload.items:
         prod_stmt = select(ProductStock).where(
             or_(
@@ -2548,6 +2562,8 @@ async def create_stock_transfer(
             ),
             ProductStock.deleted_at.is_(None),
         )
+        if use_row_lock:
+            prod_stmt = prod_stmt.with_for_update()
         prod_match = (await db.execute(prod_stmt)).scalars().first()
         avail = getattr(prod_match, from_col, 0.0) or 0.0 if prod_match else 0.0
 
@@ -2644,14 +2660,32 @@ async def update_stock_transfer_status(
         else:
             stmt = stmt.where(StockTransfer.transfer_no == transfer_id)
 
+    use_row_lock = bool(db.bind and db.bind.dialect.name != "sqlite")
+    if use_row_lock:
+        stmt = stmt.with_for_update()
+
     record = (await db.execute(stmt)).scalars().first()
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transfer not found")
 
-    old_status = record.status
-    new_status = payload.status
+    old_status = (record.status or "Pending").strip()
+    new_status = payload.status.strip()
 
+    # Enforce strict Stock Transfer state machine to prevent phantom stock creation / double reversal (AUD-033)
+    _ALLOWED_TRANSFER_TRANSITIONS: dict[str, set[str]] = {
+        "Pending": {"Confirmed", "Received", "Cancel"},
+        "Confirmed": {"Received", "Cancel"},
+        "Received": {"Cancel"},
+        "Cancel": set(),  # Terminal state: never reopen a cancelled transfer
+    }
     if old_status != new_status:
+        allowed_targets = _ALLOWED_TRANSFER_TRANSITIONS.get(old_status, set())
+        if new_status not in allowed_targets:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Invalid stock transfer status transition from '{old_status}' to '{new_status}'.",
+            )
+
         to_transit_col, to_city, _ = _parse_wh_column(record.to_warehouse, prefer_transit=True)
         to_phys_col = to_city
         from_phys_col, from_city, _ = _parse_wh_column(record.from_warehouse, prefer_transit=False)
@@ -2666,6 +2700,8 @@ async def update_stock_transfer_status(
                     ),
                     ProductStock.deleted_at.is_(None),
                 )
+                if use_row_lock:
+                    prod_stmt = prod_stmt.with_for_update()
                 prod_match = (await db.execute(prod_stmt)).scalars().first()
                 if prod_match:
                     # Deduct from transit
@@ -2690,6 +2726,8 @@ async def update_stock_transfer_status(
                     ),
                     ProductStock.deleted_at.is_(None),
                 )
+                if use_row_lock:
+                    prod_stmt = prod_stmt.with_for_update()
                 prod_match = (await db.execute(prod_stmt)).scalars().first()
                 if prod_match:
                     if old_status == "Received":

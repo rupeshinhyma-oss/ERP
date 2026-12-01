@@ -100,7 +100,11 @@ class Settings(BaseSettings):
     # to JSON-decode `list[str]` fields sourced from the environment,
     # which rejects plain comma-separated values -- so we keep the raw
     # field a `str` and do the splitting ourselves.
-    CORS_ALLOWED_ORIGINS: str = "*"
+    CORS_ALLOWED_ORIGINS: str = (
+        "http://localhost:5174,http://127.0.0.1:5174,"
+        "http://localhost:5170,http://127.0.0.1:5170,"
+        "http://localhost:5173,http://127.0.0.1:5173"
+    )
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOWED_METHODS: str = "*"
     CORS_ALLOWED_HEADERS: str = "*"
@@ -379,8 +383,8 @@ class Settings(BaseSettings):
     )
 
     PEER_SERVICE_CREDENTIALS: str = Field(
-        default="axm17A55zQKJ.SJ8WsEwGiqk29pQoAZo1KIDpADcI5_B6Sh_VId2UTUk,hpL74aOCR2Sg.cwvX7VO_csHQi2fsNYfP2rezeUWVuYZbT8wYPqiNE2k,JfttWqhjzTjyiB6Ut6lLMPp1pV1TYAO/YPibZeM7a++a09aa/QcwOenvv397Q6Ph",
-        description="Comma-separated accepted service credentials from peer ERPs and ERP_Main.",
+        default="",
+        description="Comma-separated accepted service credentials from peer ERPs and ERP_Main. Must be supplied via environment.",
     )
 
     def get_expected_erp_main_credentials(self) -> list[str]:
