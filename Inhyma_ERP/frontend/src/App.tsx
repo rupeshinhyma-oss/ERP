@@ -238,10 +238,10 @@ export function App() {
           <Route path="/industrial-zone/list" element={<Navigate to="/industrial/zones/list" replace />} />
 
           {/* SUPPLIERS routes under /purchase/suppliers */}
-          <Route path="/purchase/suppliers" element={<HrmsRouteGuard><SuppliersPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/suppliers/add" element={<HrmsRouteGuard><SuppliersPage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/suppliers/addedit" element={<HrmsRouteGuard><SuppliersPage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/suppliers/addedit/:id" element={<HrmsRouteGuard><SuppliersPage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/suppliers" element={<HrmsRouteGuard anyPermissions={["supplier.view", "supplier.manage"]}><SuppliersPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/suppliers/add" element={<HrmsRouteGuard anyPermissions={["supplier.create", "supplier.manage"]}><SuppliersPage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/suppliers/addedit" element={<HrmsRouteGuard anyPermissions={["supplier.create", "supplier.manage"]}><SuppliersPage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/suppliers/addedit/:id" element={<HrmsRouteGuard anyPermissions={["supplier.update", "supplier.manage"]}><SuppliersPage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/Purchase/suppliers" element={<Navigate to="/purchase/suppliers" replace />} />
           <Route path="/suppliers" element={<Navigate to="/purchase/suppliers" replace />} />
           <Route path="/supplier/list" element={<Navigate to="/purchase/suppliers" replace />} />
@@ -314,59 +314,59 @@ export function App() {
           <Route path="/purchase/local/addedit" element={<Navigate to="/purchase/localpurchase/addedit" replace />} />
 
           {/* IMPORT PURCHASE routes under /purchase/importpurchase */}
-          <Route path="/purchase/importpurchase" element={<HrmsRouteGuard><ImportPurchasePage /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/add" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/addedit" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/addedit/:id" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase" element={<HrmsRouteGuard anyPermissions={["importpurchase.view", "importpurchase.pending.view", "importpurchase.confirmed.view", "importpurchase.received.view", "importpurchase.closed.view", "importpurchase.manage"]}><ImportPurchasePage /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/add" element={<HrmsRouteGuard anyPermissions={["importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/addedit" element={<HrmsRouteGuard anyPermissions={["importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/addedit/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/Purchase/importpurchase" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase/import-purchase" element={<Navigate to="/purchase/importpurchase" replace />} />
-          <Route path="/purchase/import-purchase/add" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/import-purchase/addedit" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase/import-purchase/addedit/:id" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/import-purchase/add" element={<HrmsRouteGuard anyPermissions={["importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/import-purchase/addedit" element={<HrmsRouteGuard anyPermissions={["importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase/import-purchase/addedit/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/purchase-order/import-purchase-list" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase/import" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase/import/list" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase-order/import" element={<Navigate to="/purchase/importpurchase" replace />} />
           <Route path="/purchase-order/import/list" element={<Navigate to="/purchase/importpurchase" replace />} />
-          <Route path="/purchase-order/import-purchase/addedit" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase-order/import-purchase/addedit/:id" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
-          <Route path="/purchase-order/import-purchase/add" element={<HrmsRouteGuard><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-purchase/addedit" element={<HrmsRouteGuard anyPermissions={["importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-purchase/addedit/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.update", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-purchase/add" element={<HrmsRouteGuard anyPermissions={["importpurchase.create", "importpurchase.manage"]}><ImportPurchasePage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/purchase/import/add" element={<Navigate to="/purchase/importpurchase/addedit" replace />} />
-          <Route path="/purchase-order/import-bill-file/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase-order/import-bill-file" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/bill-file/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/importpurchase/pdf/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
-          <Route path="/purchase/import/bill-file/:id" element={<HrmsRouteGuard><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-bill-file/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.download", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase-order/import-bill-file" element={<HrmsRouteGuard anyPermissions={["importpurchase.download", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/bill-file/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.download", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/importpurchase/pdf/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.download", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
+          <Route path="/purchase/import/bill-file/:id" element={<HrmsRouteGuard anyPermissions={["importpurchase.download", "importpurchase.manage"]}><ImportPurchasePdfPage /></HrmsRouteGuard>} />
 
           {/* REPORTS routes */}
-          <Route path="/reports/re-order" element={<HrmsRouteGuard><ProductReorderPage /></HrmsRouteGuard>} />
-          <Route path="/product-reorder/list" element={<HrmsRouteGuard><ProductReorderPage /></HrmsRouteGuard>} />
+          <Route path="/reports/re-order" element={<HrmsRouteGuard anyPermissions={["reorder.view", "reorder.manage"]}><ProductReorderPage /></HrmsRouteGuard>} />
+          <Route path="/product-reorder/list" element={<HrmsRouteGuard anyPermissions={["reorder.view", "reorder.manage"]}><ProductReorderPage /></HrmsRouteGuard>} />
           <Route path="/product-reorder" element={<Navigate to="/reports/re-order" replace />} />
           <Route path="/re-order" element={<Navigate to="/reports/re-order" replace />} />
 
-          <Route path="/reports/stock-transactions" element={<HrmsRouteGuard><ProductStockPage /></HrmsRouteGuard>} />
-          <Route path="/transaction_report/list" element={<HrmsRouteGuard><ProductStockPage /></HrmsRouteGuard>} />
-          <Route path="/transaction-report/list" element={<HrmsRouteGuard><ProductStockPage /></HrmsRouteGuard>} />
+          <Route path="/reports/stock-transactions" element={<HrmsRouteGuard anyPermissions={["stock_transactions.view", "stock_transactions.manage"]}><ProductStockPage /></HrmsRouteGuard>} />
+          <Route path="/transaction_report/list" element={<HrmsRouteGuard anyPermissions={["stock_transactions.view", "stock_transactions.manage"]}><ProductStockPage /></HrmsRouteGuard>} />
+          <Route path="/transaction-report/list" element={<HrmsRouteGuard anyPermissions={["stock_transactions.view", "stock_transactions.manage"]}><ProductStockPage /></HrmsRouteGuard>} />
           <Route path="/stock-transactions" element={<Navigate to="/reports/stock-transactions" replace />} />
-          <Route path="/stock-transaction/list/:id" element={<HrmsRouteGuard><StockTransactionDetailPage /></HrmsRouteGuard>} />
-          <Route path="/stock_transaction/list/:id" element={<HrmsRouteGuard><StockTransactionDetailPage /></HrmsRouteGuard>} />
-          <Route path="/reports/stock-transactions/:id" element={<HrmsRouteGuard><StockTransactionDetailPage /></HrmsRouteGuard>} />
+          <Route path="/stock-transaction/list/:id" element={<HrmsRouteGuard anyPermissions={["stock_transactions.view", "stock_transactions.manage"]}><StockTransactionDetailPage /></HrmsRouteGuard>} />
+          <Route path="/stock_transaction/list/:id" element={<HrmsRouteGuard anyPermissions={["stock_transactions.view", "stock_transactions.manage"]}><StockTransactionDetailPage /></HrmsRouteGuard>} />
+          <Route path="/reports/stock-transactions/:id" element={<HrmsRouteGuard anyPermissions={["stock_transactions.view", "stock_transactions.manage"]}><StockTransactionDetailPage /></HrmsRouteGuard>} />
 
           <Route path="/reports/goods-expected" element={<Navigate to="/reports/stock-transactions" replace />} />
           <Route path="/inventory/goods-expected" element={<Navigate to="/reports/stock-transactions" replace />} />
           <Route path="/goods-expected" element={<Navigate to="/reports/stock-transactions" replace />} />
 
-          <Route path="/reports/deleted-orders" element={<HrmsRouteGuard anyPermissions={["report.view", "trash.view", "saleorder.view", "saleorder.approve", "saleorder.delete"]}><DeletedOrdersPage /></HrmsRouteGuard>} />
-          <Route path="/delete_order_report/list" element={<HrmsRouteGuard anyPermissions={["report.view", "trash.view", "saleorder.view", "saleorder.approve", "saleorder.delete"]}><DeletedOrdersPage /></HrmsRouteGuard>} />
+          <Route path="/reports/deleted-orders" element={<HrmsRouteGuard anyPermissions={["deleted_orders.view", "deleted_orders.download", "deleted_orders.restore", "deleted_orders.manage", "trash.view", "saleorder.view", "saleorder.approve", "saleorder.delete", "saleorder.manage"]}><DeletedOrdersPage /></HrmsRouteGuard>} />
+          <Route path="/delete_order_report/list" element={<HrmsRouteGuard anyPermissions={["deleted_orders.view", "deleted_orders.download", "deleted_orders.restore", "deleted_orders.manage", "trash.view", "saleorder.view", "saleorder.approve", "saleorder.delete", "saleorder.manage"]}><DeletedOrdersPage /></HrmsRouteGuard>} />
           <Route path="/delete-order-report/list" element={<Navigate to="/reports/deleted-orders" replace />} />
           <Route path="/deleted-orders" element={<Navigate to="/reports/deleted-orders" replace />} />
 
-          <Route path="/reports/general" element={<HrmsRouteGuard><GeneralReportsPage /></HrmsRouteGuard>} />
-          <Route path="/reports/financial-planning" element={<HrmsRouteGuard><FinancialPlanningReportPage /></HrmsRouteGuard>} />
+          <Route path="/reports/general" element={<HrmsRouteGuard anyPermissions={["general_reports.view", "general_reports.call_logs.view", "general_reports.monthly_summary.view", "general_reports.manage", "technicaltask.view", "technicaltask.call_logs.view", "technicaltask.manage"]}><GeneralReportsPage /></HrmsRouteGuard>} />
+          <Route path="/reports/financial-planning" element={<HrmsRouteGuard anyPermissions={["financial_planning.view", "financial_planning.export", "financial_planning.update_terms", "financial_planning.record_payment", "financial_planning.attach_invoice", "financial_planning.manage", "importpurchase.view", "importpurchase.manage", "localpurchase.view", "localpurchase.manage", "purchase.view", "saleorder.view", "saleorder.accounts", "saleorder.approve", "saleorder.manage"]}><FinancialPlanningReportPage /></HrmsRouteGuard>} />
           <Route path="/financial-planning-report" element={<Navigate to="/reports/financial-planning" replace />} />
           <Route path="/financial-planning-report/list" element={<Navigate to="/reports/financial-planning" replace />} />
           <Route path="/finance-planning-report/list" element={<Navigate to="/reports/financial-planning" replace />} />
-          <Route path="/reports/cargo-overview" element={<HrmsRouteGuard><CargoOverviewPage /></HrmsRouteGuard>} />
+          <Route path="/reports/cargo-overview" element={<HrmsRouteGuard anyPermissions={["cargo_overview.view", "cargo_overview.finance.view", "cargo_overview.gallery.view", "cargo_overview.cargo_status.view", "cargo_overview.product_summary.view"]}><CargoOverviewPage /></HrmsRouteGuard>} />
           <Route path="/reports/cargo-overview/detail/:key" element={<HrmsRouteGuard><CargoOverviewPage /></HrmsRouteGuard>} />
           <Route path="/cargo-overview" element={<Navigate to="/reports/cargo-overview" replace />} />
           <Route path="/cargo-overview/detail/:key" element={<HrmsRouteGuard><CargoOverviewPage /></HrmsRouteGuard>} />
@@ -447,7 +447,7 @@ export function App() {
           <Route path="/product-stock" element={<Navigate to="/product-stock/list" replace />} />
           <Route path="/product_stock/list" element={<Navigate to="/product-stock/list" replace />} />
           <Route path="/product_stock" element={<Navigate to="/product-stock/list" replace />} />
-          <Route path="/product-reorder/list" element={<HrmsRouteGuard><ProductReorderPage /></HrmsRouteGuard>} />
+          <Route path="/product-reorder/list" element={<HrmsRouteGuard anyPermissions={["reorder.view", "reorder.manage"]}><ProductReorderPage /></HrmsRouteGuard>} />
           <Route path="/product-reorder" element={<Navigate to="/product-reorder/list" replace />} />
           <Route path="/product_reorder/list" element={<Navigate to="/product-reorder/list" replace />} />
           <Route path="/product_reorder" element={<Navigate to="/product-reorder/list" replace />} />

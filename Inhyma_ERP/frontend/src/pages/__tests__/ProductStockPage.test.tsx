@@ -54,6 +54,9 @@ describe("ProductStockPage", () => {
     vi.spyOn(InventoryApi, "listProductStock").mockResolvedValue({
       data: { items: INITIAL_STOCK_ITEMS },
     } as any);
+    vi.spyOn(InventoryApi, "listStockTransactions").mockResolvedValue({
+      data: { items: INITIAL_STOCK_ITEMS },
+    } as any);
     vi.spyOn(InventoryApi, "getGoodsExpectedReport").mockImplementation((params?: any) => {
       let filtered = [...INITIAL_GOODS_EXPECTED_ITEMS];
       if (params?.machine) {

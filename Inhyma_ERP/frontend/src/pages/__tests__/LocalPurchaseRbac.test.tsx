@@ -145,15 +145,16 @@ describe("Local Purchase 10-permission RBAC & Import Purchase isolation", () => 
     cleanup();
   });
 
-  it("wires localpurchase nav, /rbac labels, and separation from Import Purchase (purchase.*)", () => {
+  it("wires localpurchase nav, /rbac labels, and separation from Import Purchase (importpurchase.*)", () => {
     const purchaseSection = NAV_SECTIONS.find((s) => s.label === "PURCHASE");
     const localNav = purchaseSection?.items.find((i) => i.key === "local-purchases");
     expect(localNav?.anyPermissions).toEqual(["localpurchase.view", "localpurchase.manage"]);
     expect(localNav?.permission).toBeUndefined();
 
     const rbacPurchaseSec = NAV_PERMISSION_SECTIONS.find((s) => s.id === "purchase");
-    expect(rbacPurchaseSec?.modules).toEqual(["localpurchase", "purchase", "supplier"]);
+    expect(rbacPurchaseSec?.modules).toEqual(["localpurchase", "importpurchase", "purchase", "supplier"]);
     expect(MODULE_NAMES.localpurchase).toBe("Local Purchase");
+    expect(MODULE_NAMES.importpurchase).toBe("Import Purchase");
 
     expect(friendlyPermissionLabel("localpurchase.view")).toBe("View");
     expect(friendlyPermissionLabel("localpurchase.create")).toBe("+ Add New (Create)");
@@ -167,8 +168,8 @@ describe("Local Purchase 10-permission RBAC & Import Purchase isolation", () => 
     expect(friendlyPermissionLabel("localpurchase.manage")).toBe("Manage All");
   });
 
-  it("redirects purchase.view-only user to /403 when navigating to /purchase/localpurchase", async () => {
-    authState.perms = ["purchase.view"];
+  it("redirects importpurchase.view-only user to /403 when navigating to /purchase/localpurchase", async () => {
+    authState.perms = ["importpurchase.view"];
     render(
       <MemoryRouter initialEntries={["/purchase/localpurchase"]}>
         <App />

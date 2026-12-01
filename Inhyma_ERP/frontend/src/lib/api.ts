@@ -995,6 +995,25 @@ export const InventoryApi = {
   },
 
   /**
+   * Fetch Stock Transactions report list (isolated RBAC under /transaction-report/list).
+   */
+  async listStockTransactions(params?: ProductStockFilterParams) {
+    const qs = new URLSearchParams();
+    if (params?.warehouse && params.warehouse !== "All") qs.set("warehouse", params.warehouse);
+    if (params?.category && params.category !== "All") qs.set("category", params.category);
+    if (params?.sub_category && params.sub_category !== "All") qs.set("sub_category", params.sub_category);
+    if (params?.brand && params.brand !== "All") qs.set("brand", params.brand);
+    if (params?.negative_stock && params.negative_stock !== "Select") qs.set("negative_stock", params.negative_stock);
+    if (params?.status && params.status !== "All") qs.set("status", params.status);
+    if (params?.search) qs.set("search", params.search);
+    if (params?.skip !== undefined) qs.set("skip", String(params.skip));
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+
+    const endpoint = `/transaction-report/list${qs.toString() ? `?${qs.toString()}` : ""}`;
+    return apiGet<any>(endpoint);
+  },
+
+  /**
    * Fetch details for a specific product stock item.
    */
   async getProductStock(stockId: string) {

@@ -1016,11 +1016,11 @@ export function UsersPage() {
     setOverridesBreakdown(null);
     setOverridesChecked(new Set());
     try {
-      if (!allPermissions || allPermissions.length === 0) {
-        const permsRes = await apiGet<Permission[]>("/rbac/permissions");
-        setAllPermissions(filterActivePermissions(permsRes.data || []));
-      }
-      await reloadOverridesState(userId);
+      const [permsRes] = await Promise.all([
+        apiGet<Permission[]>("/rbac/permissions"),
+        reloadOverridesState(userId),
+      ]);
+      setAllPermissions(filterActivePermissions(permsRes.data || []));
     } catch (err) {
       setError(err);
     } finally {

@@ -14,11 +14,11 @@ from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_auth_service, get_current_user
+from app.auth.dependencies import get_auth_service
 from app.auth.service import AuthService, CurrentUser
 from app.common import workflow as wf
 from app.common.storage import guess_content_type, save_uploaded_file
-from app.core.exceptions import AppException, BadRequestException, ConflictException, NotFoundException
+from app.core.exceptions import AppException, BadRequestException, ConflictException, ForbiddenException, NotFoundException
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
 from app.inventory import stock_service
@@ -28,9 +28,27 @@ from app.purchase import costing
 from app.purchase.common import load_parties, party_fields, by_product, check_future, move_stock, product_defaults, resolve_supplier
 from app.purchase.models import ImportPurchase, ImportPurchaseItem
 from app.purchase.schemas import ImportPreviewIn, ImportPurchaseIn, StatusUpdate, fmt_date, parse_date
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/purchase/import-orders", tags=["Purchase - Import"])
 GROUP = "purchase.import.status"
+
+_IP_VIEW_PERMS = (
+    "importpurchase.view",
+    "importpurchase.pending.view",
+    "importpurchase.confirmed.view",
+    "importpurchase.received.view",
+    "importpurchase.closed.view",
+    "importpurchase.manage",
+)
+_IP_DETAIL_PERMS = (*_IP_VIEW_PERMS, "importpurchase.update", "importpurchase.download")
+_IP_PREVIEW_PERMS = ("importpurchase.create", "importpurchase.update", "importpurchase.manage")
+_IP_STATUS_PERMS = ("importpurchase.confirm", "importpurchase.receive", "importpurchase.close", "importpurchase.manage")
+
+
+def _is_ip_privileged(user: CurrentUser) -> bool:
+    perms = set(user.permissions or ())
+    return bool(user.is_super_admin or user.username == "admin" or "*" in perms or "importpurchase.manage" in perms)
 
 ITEM_FIELDS = (
     "product_name product_code uom quantity pkg_unit_cbm pkg_qty item_total_cbm unit_rate_usd unit_rate_inr item_total_usd "
@@ -177,18 +195,39 @@ async def list_import_purchases(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=500),
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IP_VIEW_PERMS)),
 ) -> dict:
     rules = await wf.load_status_rules(db, GROUP)
+    perms = set(user.permissions or ())
+    is_priv = _is_ip_privileged(user)
+    can_view_all = is_priv or "importpurchase.view" in perms
+    allowed_stages = [st for st in rules if can_view_all or f"importpurchase.{st}.view" in perms]
+
+    req_status = (status_filter or "").strip().lower()
+    if req_status and req_status != "all":
+        if not is_priv and f"importpurchase.{req_status}.view" not in perms:
+            raise ForbiddenException(
+                f"Viewing the '{req_status}' stage requires the 'importpurchase.{req_status}.view' permission."
+            )
+
     base = select(ImportPurchase).where(ImportPurchase.deleted_at.is_(None))
-    tab_counts = {"all": {"count": int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0)}}
+    all_count = int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0) if can_view_all else 0
+    tab_counts = {"all": {"count": all_count}}
     for st in rules:
-        n = (await db.execute(select(func.count()).select_from(base.where(ImportPurchase.status == st).subquery()))).scalar() or 0
-        tab_counts[st] = {"count": int(n)}
+        if is_priv or f"importpurchase.{st}.view" in perms:
+            n = (await db.execute(select(func.count()).select_from(base.where(ImportPurchase.status == st).subquery()))).scalar() or 0
+            tab_counts[st] = {"count": int(n)}
+        else:
+            tab_counts[st] = {"count": 0}
 
     q = base
-    if status_filter and status_filter.lower() != "all":
-        q = q.where(ImportPurchase.status == status_filter.strip().lower())
+    if req_status and req_status != "all":
+        q = q.where(ImportPurchase.status == req_status)
+    elif not can_view_all:
+        if allowed_stages:
+            q = q.where(ImportPurchase.status.in_(allowed_stages))
+        else:
+            q = q.where(ImportPurchase.id.is_(None))
     if warehouse and warehouse != "All":
         q = q.where(func.lower(ImportPurchase.warehouse) == warehouse.strip().lower())
     if supplier:
@@ -220,7 +259,7 @@ async def preview_import_purchase(
     payload: ImportPreviewIn,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    _user: CurrentUser = Depends(require_any_permission(*_IP_PREVIEW_PERMS)),
 ) -> dict:
     """Runs the exact formulas used on save, so the form never shows a number the server would not store."""
     lines = []
@@ -342,7 +381,7 @@ async def import_import_purchases(
     request: Request,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission("importpurchase.import", "importpurchase.manage")),
 ) -> dict:
     raw_bytes = await file.read()
     rows = parse_rows_from_file(file.filename or "import.csv", raw_bytes)
@@ -588,9 +627,24 @@ async def import_import_purchases(
 
 @router.get("/{purchase_id}", summary="Get an import purchase")
 async def get_import_purchase(
-    purchase_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session), _user: CurrentUser = Depends(get_current_user)
+    purchase_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+    user: CurrentUser = Depends(require_any_permission(*_IP_DETAIL_PERMS)),
 ) -> dict:
-    return build_success_response(data=(await _present(db, [await _get(db, purchase_id)]))[0], request_id=_rid(request))
+    record = await _get(db, purchase_id)
+    perms = set(user.permissions or ())
+    if not (
+        _is_ip_privileged(user)
+        or "importpurchase.view" in perms
+        or "importpurchase.update" in perms
+        or "importpurchase.download" in perms
+        or f"importpurchase.{record.status}.view" in perms
+    ):
+        raise ForbiddenException(
+            f"Viewing an import consignment at stage '{record.status}' requires 'importpurchase.{record.status}.view'."
+        )
+    return build_success_response(data=(await _present(db, [record]))[0], request_id=_rid(request))
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create an import purchase (adds stock immediately)")
@@ -598,7 +652,7 @@ async def create_import_purchase(
     payload: ImportPurchaseIn,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission("importpurchase.create", "importpurchase.manage")),
 ) -> dict:
     rules = await wf.load_status_rules(db, GROUP)
     supplier, warehouse, result = await _prepare(db, payload, None)
@@ -620,13 +674,13 @@ async def update_import_purchase(
     payload: ImportPurchaseIn,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission("importpurchase.update", "importpurchase.manage")),
 ) -> dict:
     record = await _get(db, purchase_id)
     rules = await wf.load_status_rules(db, GROUP)
     # Late Expense Inward Editing allows editing expenses on received consignments, but closed consignments are locked
     if record.status != "received":
-        wf.check_editable(rules, record.status, user)
+        wf.check_editable(rules, record.status, user, admin_permission="importpurchase.manage")
     supplier, warehouse, result = await _prepare(db, payload, record)
 
     old_warehouse = await stock_service.get_warehouse(db, record.warehouse)
@@ -662,12 +716,12 @@ async def update_import_status(
     payload: StatusUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission(*_IP_STATUS_PERMS)),
 ) -> dict:
     record = await _get(db, purchase_id)
     rules = await wf.load_status_rules(db, GROUP)
     target = payload.status.strip().lower()
-    wf.check_transition(rules, record.status, target, user, payload.reason)
+    wf.check_transition(rules, record.status, target, user, payload.reason, admin_permission="importpurchase.manage")
     now = datetime.now(timezone.utc)
     record.status = target
     if target == "confirmed":
@@ -683,10 +737,13 @@ async def update_import_status(
 
 @router.delete("/{purchase_id}", summary="Delete an import purchase (reverses its stock)")
 async def delete_import_purchase(
-    purchase_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session), user: CurrentUser = Depends(get_current_user)
+    purchase_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+    user: CurrentUser = Depends(require_any_permission("importpurchase.delete", "importpurchase.manage")),
 ) -> dict:
     record = await _get(db, purchase_id)
-    wf.check_deletable(await wf.load_status_rules(db, GROUP), record.status, user)
+    wf.check_deletable(await wf.load_status_rules(db, GROUP), record.status, user, admin_permission="importpurchase.manage")
     if record.stock_applied:
         await move_stock(db, record.warehouse, [(i.product_name, i.quantity) for i in record.items], -1)
         record.stock_applied = False
@@ -701,10 +758,12 @@ async def upload_import_bill(
     request: Request,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_any_permission("importpurchase.update", "importpurchase.create", "importpurchase.manage")),
 ) -> dict:
     record = await _get(db, purchase_id)
-    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user)
+    rules = await wf.load_status_rules(db, GROUP)
+    if not (record.status == wf.initial_status(rules) and "importpurchase.create" in (user.permissions or ())):
+        wf.check_editable(rules, record.status, user, admin_permission="importpurchase.manage")
     url, _stored = await save_uploaded_file(
         content=await file.read(), original_filename=file.filename or "invoice", bucket="purchase-bills",
         local_subfolder="purchases", content_type=file.content_type,
@@ -717,10 +776,13 @@ async def upload_import_bill(
 
 @router.delete("/{purchase_id}/bill", summary="Remove the attached invoice")
 async def delete_import_bill(
-    purchase_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session), user: CurrentUser = Depends(get_current_user)
+    purchase_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+    user: CurrentUser = Depends(require_any_permission("importpurchase.update", "importpurchase.manage")),
 ) -> dict:
     record = await _get(db, purchase_id)
-    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user)
+    wf.check_editable(await wf.load_status_rules(db, GROUP), record.status, user, admin_permission="importpurchase.manage")
     record.bill_file_url = record.bill_file_name = None
     await db.flush()
     await db.refresh(record, attribute_names=["items"])
@@ -743,9 +805,13 @@ async def get_import_bill_file(
     if not raw_token:
         raise HTTPException(status_code=401, detail="Authentication credentials were not provided.")
     try:
-        await auth_service.verify_access_token(raw_token)
+        user = await auth_service.verify_access_token(raw_token)
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
+
+    perms = set(user.permissions or ())
+    if not (user.is_admin or "*" in perms or "importpurchase.download" in perms or "importpurchase.manage" in perms):
+        raise ForbiddenException("Viewing or downloading import purchase bill files requires 'importpurchase.download'.")
 
     record = await _get(db, purchase_id)
     if not record.bill_file_url:

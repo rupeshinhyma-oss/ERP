@@ -12,6 +12,26 @@ vi.mock("@/components/AppShell", () => ({
   ),
 }));
 
+const authState = vi.hoisted(() => ({
+  perms: ["stock_transactions.view", "stock_transactions.export", "stock_transactions.manage"] as string[],
+}));
+
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hooks")>();
+  return {
+    ...actual,
+    useAuth: () => ({
+      profile: { id: "u-st", username: "st_tester", display_name: "ST Tester" },
+      isSuperAdmin: false,
+      hasPermission: (code?: string | null) =>
+        !code ||
+        authState.perms.includes("*") ||
+        authState.perms.includes(code) ||
+        (code.endsWith(".view") && authState.perms.includes(code.replace(/\.view$/, ".manage"))),
+    }),
+  };
+});
+
 vi.mock("xlsx", () => ({
   utils: {
     json_to_sheet: vi.fn(() => ({})),

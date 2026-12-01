@@ -1,7 +1,7 @@
 """Add immutable task_assignment_history table for tasks and recurring schedules
 
-Revision ID: z9u9e0f1a2b3
-Revises: z9t8d9e0f1a2
+Revision ID: z9z4d5e6f7a8
+Revises: z9y3c4d5e6f7
 Create Date: 2026-11-28 15:20:00.000000
 
 Adds the ``task_assignment_history`` table so task and recurring-schedule
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "z9u9e0f1a2b3"
-down_revision: Union[str, None] = "z9t8d9e0f1a2"
+revision: str = "z9z4d5e6f7a8"
+down_revision: Union[str, None] = "z9y3c4d5e6f7"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

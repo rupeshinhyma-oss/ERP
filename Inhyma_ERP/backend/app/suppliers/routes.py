@@ -32,7 +32,7 @@ from app.core.responses import build_success_response
 from app.database.session import get_db_session
 from app.events.dependencies import get_event_dispatcher
 from app.events.dispatcher import EventDispatcher
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 from app.suppliers.dependencies import get_supplier_service
 from app.suppliers.schemas import (
     ImportSummaryRead,
@@ -212,7 +212,7 @@ async def create_supplier(
     payload: SupplierCreate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.create")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.create", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -262,7 +262,7 @@ async def list_suppliers(
     sub_category_id: uuid.UUID | None = None,
     product_id: uuid.UUID | None = None,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "supplier.manage")),
 ) -> dict:
     """
     List suppliers, with search/sort/filter/pagination.
@@ -288,7 +288,7 @@ async def export_suppliers(
     request: Request,
     format: str = "csv",
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.export")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.export", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every supplier as a CSV or XLSX file."""
@@ -320,7 +320,7 @@ async def import_suppliers(
     file: UploadFile = File(...),
     update_existing: bool = False,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.create")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.import", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """
@@ -353,7 +353,7 @@ async def import_suppliers(
 @router.post("/upload-media", summary="Upload visit photo or video to Supabase Storage")
 async def upload_supplier_media(
     file: UploadFile = File(...),
-    _current_user: CurrentUser = Depends(require_permission("supplier.create")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.create", "supplier.update", "supplier.manage")),
 ) -> dict:
     """
     Upload a supplier visit photo/video to Supabase Storage (bucket 'supplier-media'),
@@ -375,7 +375,7 @@ async def get_supplier(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "supplier.update", "supplier.manage")),
 ) -> dict:
     """Fetch a single supplier profile by ID, including contacts, emails, and category links."""
     supplier = await service.get_by_id_or_raise(supplier_id)
@@ -389,7 +389,7 @@ async def update_supplier(
     payload: SupplierUpdate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -438,7 +438,7 @@ async def update_supplier_grade(
     payload: SupplierGradeUpdate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.grade_edit")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.grade_edit", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -473,7 +473,7 @@ async def update_supplier_potential(
     payload: SupplierPotentialUpdate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.potential_edit")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.potential_edit", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -507,7 +507,7 @@ async def activate_supplier(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "supplier.bulk_action", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -540,7 +540,7 @@ async def deactivate_supplier(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "supplier.bulk_action", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -579,7 +579,7 @@ async def delete_supplier(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.delete", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -627,7 +627,7 @@ async def create_supplier_contact(
     payload: SupplierContactCreate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "supplier.create", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Add a contact person to a supplier ("Add Contacts Form")."""
@@ -650,7 +650,7 @@ async def list_supplier_contacts(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "supplier.update", "supplier.manage")),
 ) -> dict:
     """List every contact person for a supplier ("Add Contacts List")."""
     await service.get_by_id_or_raise(supplier_id)
@@ -666,7 +666,7 @@ async def update_supplier_contact(
     payload: SupplierContactUpdate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Update an existing contact person (document: contacts list "Action - Edit / Delete")."""
@@ -690,7 +690,7 @@ async def delete_supplier_contact(
     contact_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "supplier.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Remove a contact person from a supplier (document: contacts list "Action - Edit / Delete")."""

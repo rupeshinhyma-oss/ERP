@@ -33,6 +33,7 @@ from app.rbac.models import (
 # effective-permission resolution, UI override panels, and new grants.
 DEPRECATED_PERMISSION_CODES: frozenset[str] = frozenset(
     {
+        "report.view",
         "task.organization_view",
         "discount_payment.action.view",
         "inquiry.view",

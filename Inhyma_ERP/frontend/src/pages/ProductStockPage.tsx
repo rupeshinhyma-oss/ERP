@@ -787,7 +787,7 @@ export function ProductStockPage({
 
   const isTestMode = import.meta.env.MODE === "test";
   const canExportStock = isTransactionReport
-    ? hasPermission("report.view") || hasPermission("product_stock.export") || hasPermission("product_stock.manage")
+    ? hasPermission("stock_transactions.export") || hasPermission("stock_transactions.manage")
     : hasPermission("product_stock.export") || hasPermission("product_stock.manage");
   // Goods Expected Date Report tab is kept in the codebase but hidden from the general UI as requested.
   // It remains accessible in test mode or if explicitly requested via query parameter (?tab=goods-expected).
@@ -813,7 +813,10 @@ export function ProductStockPage({
     if (initialLoading) {
       setLoading(true);
     }
-    InventoryApi.listProductStock({ limit: 2500 })
+    const fetchList = isTransactionReport
+      ? InventoryApi.listStockTransactions({ limit: 2500 })
+      : InventoryApi.listProductStock({ limit: 2500 });
+    fetchList
       .then((res) => {
         if (!cancelled && res?.data) {
           if (Array.isArray(res.data.items)) {
