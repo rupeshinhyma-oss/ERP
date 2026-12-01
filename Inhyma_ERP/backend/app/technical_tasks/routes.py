@@ -233,7 +233,17 @@ async def call_log_report(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=500),
     service: TechnicalTaskService = Depends(get_service),
-    current_user: CurrentUser = Depends(require_any_permission("technicaltask.view", "technicaltask.manage", "report.view")),
+    current_user: CurrentUser = Depends(
+        require_any_permission(
+            "general_reports.call_logs.view",
+            "general_reports.view",
+            "general_reports.manage",
+            "technicaltask.view",
+            "technicaltask.call_logs.view",
+            "technicaltask.manage",
+            "report.view",
+        )
+    ),
 ) -> dict:
     offset = (page - 1) * page_size
     items, total = await service.call_log_report(
@@ -255,7 +265,16 @@ async def call_log_report(
 async def monthly_summary(
     months: int = Query(default=12, ge=1, le=36),
     service: TechnicalTaskService = Depends(get_service),
-    current_user: CurrentUser = Depends(require_any_permission("technicaltask.view", "technicaltask.manage", "report.view")),
+    current_user: CurrentUser = Depends(
+        require_any_permission(
+            "general_reports.monthly_summary.view",
+            "general_reports.view",
+            "general_reports.manage",
+            "technicaltask.view",
+            "technicaltask.manage",
+            "report.view",
+        )
+    ),
 ) -> dict:
     return {"success": True, "data": await service.monthly_summary(months, **_scope_for(current_user))}
 

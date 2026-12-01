@@ -53,7 +53,7 @@ describe("Financial Planning Report & Cargo Overview Modules", () => {
     cleanup();
   });
 
-  it("registers Financial Planning Report and Cargo Overview under REPORTS in nav.ts with report.view permission", () => {
+  it("registers Financial Planning Report and Cargo Overview under REPORTS in nav.ts with granular permissions", () => {
     const reportsSection = NAV_SECTIONS.find((s) => s.label === "REPORTS");
     expect(reportsSection).toBeDefined();
 
@@ -61,7 +61,7 @@ describe("Financial Planning Report & Cargo Overview Modules", () => {
     expect(finItem).toBeDefined();
     expect(finItem?.label).toBe("Financial Planning Report");
     expect(finItem?.path).toBe("/reports/financial-planning");
-    expect(finItem?.permission).toBe("report.view");
+    expect(finItem?.anyPermissions).toContain("importpurchase.view");
     expect(NAV_ITEMS_BY_KEY["reports-financial-planning"]).toBeDefined();
     expect(PAGE_TITLES["reports-financial-planning"]).toBe("Financial Planning Report");
 
@@ -69,7 +69,7 @@ describe("Financial Planning Report & Cargo Overview Modules", () => {
     expect(cargoItem).toBeDefined();
     expect(cargoItem?.label).toBe("Cargo Overview");
     expect(cargoItem?.path).toBe("/reports/cargo-overview");
-    expect(cargoItem?.permission).toBe("report.view");
+    expect(cargoItem?.anyPermissions).toContain("cargo_overview.view");
     expect(NAV_ITEMS_BY_KEY["reports-cargo-overview"]).toBeDefined();
     expect(PAGE_TITLES["reports-cargo-overview"]).toBe("Cargo Overview");
   });

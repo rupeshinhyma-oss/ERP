@@ -52,6 +52,35 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],  # require authentication globally; routes below enforce module permissions
 )
 _REQUIRE_PRODUCT_VIEW = Depends(require_any_permission("product.view", "product.manage"))
+_REQUIRE_REORDER_VIEW = Depends(require_any_permission("reorder.view", "reorder.manage"))
+_REQUIRE_REORDER_MANAGE = Depends(require_permission("reorder.manage"))
+_REQUIRE_STOCK_TRANSACTIONS_VIEW = Depends(
+    require_any_permission("stock_transactions.view", "stock_transactions.manage")
+)
+_REQUIRE_BREAKUP_VIEW = Depends(
+    require_any_permission(
+        "product_stock.view",
+        "product_stock.manage",
+        "reorder.view",
+        "reorder.manage",
+        "stock_transactions.view",
+        "stock_transactions.manage",
+        "stock_adjustment.create",
+        "stock_adjustment.manage",
+        "stock_transfer.create",
+        "stock_transfer.manage",
+        "product.view",
+        "product.manage",
+        "report.view",
+        "proforma.view",
+        "proforma.create",
+        "proforma.update",
+        "proforma.manage",
+        "saleorder.view",
+        "saleorder.create",
+        "saleorder.update",
+    )
+)
 _REQUIRE_PRODUCT_STOCK_VIEW = Depends(
     require_any_permission(
         "product_stock.view",
@@ -242,8 +271,8 @@ async def _next_adjustment_no(db: AsyncSession) -> str:
 
 @router.get("/inventory/product-stock", summary="List product stock across warehouses", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
 @router.get("/product-stock/list", summary="Alias for product stock list", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
-@router.get("/transaction_report/list", summary="Alias for Stock Transactions report", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
-@router.get("/transaction-report/list", summary="Alias for Stock Transactions report", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
+@router.get("/transaction_report/list", summary="Alias for Stock Transactions report", dependencies=[_REQUIRE_STOCK_TRANSACTIONS_VIEW])
+@router.get("/transaction-report/list", summary="Alias for Stock Transactions report", dependencies=[_REQUIRE_STOCK_TRANSACTIONS_VIEW])
 async def list_product_stock(
     request: Request,
     category: Optional[str] = Query(None, description="Category filter"),
@@ -586,8 +615,8 @@ async def _compute_breakup_flags(db: AsyncSession, product_names: list[str]) -> 
     return {k: sorted(v) for k, v in flags.items()}
 
 
-@router.get("/inventory/product-reorder", summary="List product re-order table records", dependencies=[_REQUIRE_PRODUCT_VIEW])
-@router.get("/product-reorder/list", summary="Alias for product re-order table records", dependencies=[_REQUIRE_PRODUCT_VIEW])
+@router.get("/inventory/product-reorder", summary="List product re-order table records", dependencies=[_REQUIRE_REORDER_VIEW])
+@router.get("/product-reorder/list", summary="Alias for product re-order table records", dependencies=[_REQUIRE_REORDER_VIEW])
 async def list_product_reorder(
     request: Request,
     category: Optional[str] = Query(None, description="Category filter"),
@@ -855,7 +884,7 @@ async def list_product_reorder(
     )
 
 
-@router.patch("/inventory/product-reorder/{product_id}", summary="Update reorder level and MOQ for product", dependencies=[_REQUIRE_PRODUCT_VIEW])
+@router.patch("/inventory/product-reorder/{product_id}", summary="Update reorder level and MOQ for product", dependencies=[_REQUIRE_REORDER_MANAGE])
 async def update_product_reorder(
     product_id: str,
     payload: ProductReorderUpdateSchema,
@@ -936,7 +965,7 @@ async def update_product_reorder(
     )
 
 
-@router.get("/inventory/product-stock/breakup", summary="Get order / transit / physical stock breakup for product", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
+@router.get("/inventory/product-stock/breakup", summary="Get order / transit / physical stock breakup for product", dependencies=[_REQUIRE_BREAKUP_VIEW])
 async def get_product_stock_breakup(
     product_name: str = Query(..., description="Product name"),
     warehouse: str = Query(..., description="City name e.g. Mumbai, Ahmedabad, Indore"),
@@ -1316,10 +1345,10 @@ def _find_timeline_event(timeline: Any, target_keys: set[str]) -> Optional[dict]
     return None
 
 
-@router.get("/inventory/stock-transactions/{product_ref}", summary="Per-product stock transaction ledger", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
-@router.get("/stock-transaction/list/{product_ref}", summary="Alias for per-product stock transaction ledger", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
-@router.get("/stock_transaction/list/{product_ref}", summary="Alias for per-product stock transaction ledger", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
-@router.get("/inventory/product-stock/{product_ref}/transactions", summary="Alias for per-product stock transaction ledger", dependencies=[_REQUIRE_PRODUCT_STOCK_VIEW])
+@router.get("/inventory/stock-transactions/{product_ref}", summary="Per-product stock transaction ledger", dependencies=[_REQUIRE_STOCK_TRANSACTIONS_VIEW])
+@router.get("/stock-transaction/list/{product_ref}", summary="Alias for per-product stock transaction ledger", dependencies=[_REQUIRE_STOCK_TRANSACTIONS_VIEW])
+@router.get("/stock_transaction/list/{product_ref}", summary="Alias for per-product stock transaction ledger", dependencies=[_REQUIRE_STOCK_TRANSACTIONS_VIEW])
+@router.get("/inventory/product-stock/{product_ref}/transactions", summary="Alias for per-product stock transaction ledger", dependencies=[_REQUIRE_STOCK_TRANSACTIONS_VIEW])
 async def get_product_stock_transactions(
     product_ref: str,
     request: Request,

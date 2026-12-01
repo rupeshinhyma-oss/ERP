@@ -244,18 +244,30 @@ export function RbacPage() {
     }
   }, []);
 
+  const refreshPermissionsCatalog = useCallback(async () => {
+    try {
+      const permsRes = await apiGet<Permission[]>("/rbac/permissions");
+      setAllPermissions(filterActivePermissions(permsRes.data || []));
+    } catch (err) {
+      setError(err);
+    }
+  }, []);
+
   /* --- Init: permissions, roles, users --- */
   useEffect(() => {
     (async () => {
       try {
-        const permsRes = await apiGet<Permission[]>("/rbac/permissions");
-        setAllPermissions(filterActivePermissions(permsRes.data || []));
-        await Promise.all([loadRoles(), loadUsers()]);
+        await Promise.all([refreshPermissionsCatalog(), loadRoles(), loadUsers()]);
       } catch (err) {
         setError(err);
       }
     })();
-  }, [loadRoles, loadUsers]);
+    const onFocus = () => {
+      void refreshPermissionsCatalog();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshPermissionsCatalog, loadRoles, loadUsers]);
 
   const codeToId = useMemo(() => {
     const map: Record<string, string> = {};
@@ -270,6 +282,7 @@ export function RbacPage() {
 
   /* --- Open Role in View / Edit Permission screen --- */
   function openRoleView(role: Role | null) {
+    void refreshPermissionsCatalog();
     if (roleMetaTimerRef.current) {
       clearTimeout(roleMetaTimerRef.current);
       roleMetaTimerRef.current = null;
@@ -724,11 +737,7 @@ export function RbacPage() {
     setOverridesBreakdown(null);
     setOverridesChecked(new Set());
     try {
-      if (!allPermissions || allPermissions.length === 0) {
-        const permsRes = await apiGet<Permission[]>("/rbac/permissions");
-        setAllPermissions(filterActivePermissions(permsRes.data || []));
-      }
-      await reloadOverridesState(userId);
+      await Promise.all([refreshPermissionsCatalog(), reloadOverridesState(userId)]);
     } catch (err) {
       setError(err);
     } finally {

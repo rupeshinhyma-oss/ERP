@@ -5,6 +5,7 @@ import { SideDrawer } from "@/components/SideDrawer";
 import { Pagination } from "@/components/Pagination";
 import type { PaginationMeta } from "@/types";
 import { DeletedOrdersApi, apiGet, type DeletedOrderItem } from "@/lib/api";
+import { Auth } from "@/lib/auth";
 import { generateSalesOrderPdf } from "@/lib/salesOrderPdf";
 import "@/styles/deletedOrders.css";
 
@@ -201,6 +202,30 @@ const DeletedOrdersSkeletonRows: React.FC<{ count?: number }> = ({ count = 8 }) 
 );
 
 export function DeletedOrdersPage({ defaultFilterOpen = false }: { defaultFilterOpen?: boolean } = {}) {
+  const deletedOrderAccess = useMemo(() => {
+    const profile = Auth.getProfile();
+    if (!profile || Auth.isSuperAdmin()) {
+      return { canViewPdf: true, canRestore: true };
+    }
+    const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
+    const has = (code: string) => perms.includes(code);
+    const canManage = has("deleted_orders.manage");
+    return {
+      canViewPdf:
+        canManage ||
+        has("deleted_orders.download") ||
+        has("saleorder.view") ||
+        has("saleorder.approve") ||
+        has("saleorder.manage"),
+      canRestore:
+        canManage ||
+        has("deleted_orders.restore") ||
+        has("saleorder.approve") ||
+        has("saleorder.delete") ||
+        has("saleorder.manage"),
+    };
+  }, []);
+
   const [items, setItems] = useState<DeletedOrderItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [showFilterPanel, setShowFilterPanel] = useState<boolean>(defaultFilterOpen);
@@ -717,17 +742,21 @@ export function DeletedOrdersPage({ defaultFilterOpen = false }: { defaultFilter
                     <tr key={order.id}>
                       {/* Order No with date underneath */}
                       <td>
-                        <a
-                          href={`#order-${order.order_no}`}
-                          className="deleted-order-link"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            handleOpenPdf(order);
-                          }}
-                          title="Click to view & download Sales Order PDF"
-                        >
-                          {order.order_no}
-                        </a>
+                        {deletedOrderAccess.canViewPdf ? (
+                          <a
+                            href={`#order-${order.order_no}`}
+                            className="deleted-order-link"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              handleOpenPdf(order);
+                            }}
+                            title="Click to view & download Sales Order PDF"
+                          >
+                            {order.order_no}
+                          </a>
+                        ) : (
+                          <span style={{ fontWeight: 600, color: "#1e293b" }}>{order.order_no}</span>
+                        )}
                         <div className="deleted-order-date">{order.order_date}</div>
                       </td>
 
@@ -959,45 +988,51 @@ export function DeletedOrdersPage({ defaultFilterOpen = false }: { defaultFilter
               </div>
 
               {/* Action */}
-              <div style={{ marginTop: "32px", borderTop: "1px solid #e2e8f0", paddingTop: "16px", display: "flex", gap: "10px" }}>
-                <button
-                  type="button"
-                  style={{
-                    flex: 1,
-                    backgroundColor: "#0284c7",
-                    color: "#ffffff",
-                    border: "none",
-                    borderRadius: "4px",
-                    padding: "9px 16px",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                  onClick={() => handleOpenPdf(timelineOrder)}
-                >
-                  📄 View Sales Order PDF
-                </button>
-                <button
-                  type="button"
-                  style={{
-                    backgroundColor: "#16a34a",
-                    color: "#ffffff",
-                    border: "none",
-                    borderRadius: "4px",
-                    padding: "9px 16px",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                  }}
-                  onClick={() => handleRestoreOrder(timelineOrder)}
-                  title="Restore this order back to active sales orders"
-                >
-                  ♻️ Restore Order
-                </button>
-              </div>
+              {(deletedOrderAccess.canViewPdf || deletedOrderAccess.canRestore) && (
+                <div style={{ marginTop: "32px", borderTop: "1px solid #e2e8f0", paddingTop: "16px", display: "flex", gap: "10px" }}>
+                  {deletedOrderAccess.canViewPdf && (
+                    <button
+                      type="button"
+                      style={{
+                        flex: 1,
+                        backgroundColor: "#0284c7",
+                        color: "#ffffff",
+                        border: "none",
+                        borderRadius: "4px",
+                        padding: "9px 16px",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                      onClick={() => handleOpenPdf(timelineOrder)}
+                    >
+                      📄 View Sales Order PDF
+                    </button>
+                  )}
+                  {deletedOrderAccess.canRestore && (
+                    <button
+                      type="button"
+                      style={{
+                        backgroundColor: "#16a34a",
+                        color: "#ffffff",
+                        border: "none",
+                        borderRadius: "4px",
+                        padding: "9px 16px",
+                        fontSize: "13px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                      onClick={() => handleRestoreOrder(timelineOrder)}
+                      title="Restore this order back to active sales orders"
+                    >
+                      ♻️ Restore Order
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </SideDrawer>

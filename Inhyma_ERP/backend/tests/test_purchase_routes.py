@@ -68,10 +68,17 @@ NORMAL = CurrentUser(
         "localpurchase.view",
         "localpurchase.create",
         "localpurchase.import",
-        "purchase.view",
-        "purchase.create",
-        "purchase.update",
-        "purchase.delete",
+        "importpurchase.view",
+        "importpurchase.pending.view",
+        "importpurchase.confirmed.view",
+        "importpurchase.received.view",
+        "importpurchase.closed.view",
+        "importpurchase.create",
+        "importpurchase.import",
+        "importpurchase.update",
+        "importpurchase.confirm",
+        "importpurchase.receive",
+        "importpurchase.delete",
     },
 )
 ACCOUNTS = CurrentUser(id=uuid.uuid4(), username="accounts", permissions={"localpurchase.view", "localpurchase.create", "localpurchase.update", "localpurchase.confirm"})
@@ -97,6 +104,7 @@ async def factory():
         await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=TABLES))
         await conn.run_sync(_migrate, "m1a2b3c4d5ea_seed_purchase_rules.py")
         await conn.run_sync(_migrate, "z9t8d9e0f1a2_add_granular_local_purchase_permissions.py")
+        await conn.run_sync(_migrate, "z9u9e0f1a2b3_add_granular_import_purchase_permissions.py")
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         uom = UnitOfMeasurement(code="NOS", name="Numbers", short_name="Nos")
@@ -724,3 +732,104 @@ async def test_local_purchase_10_permission_rbac_enforcement(factory):
         po2 = await _new_local(mgr_c, invoice_no="INV-RBAC-MGR")
         assert (await mgr_c.put(f"/purchase/local-orders/{po2['id']}", json=_local(invoice_no="INV-RBAC-MGR", remarks="mgr edit"))).status_code == 200
         assert (await mgr_c.patch(f"/purchase/local-orders/{po2['id']}/status", json={"status": "confirmed"})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_import_purchase_16_permission_rbac_enforcement(factory):
+    """Every importpurchase.* stage view and action permission is strictly enforced and isolated from localpurchase.*."""
+    lp_only = CurrentUser(id=uuid.uuid4(), username="lp_only", permissions={"localpurchase.view", "localpurchase.create", "localpurchase.manage"})
+    viewer = CurrentUser(id=uuid.uuid4(), username="ip_viewer", permissions={"importpurchase.view"})
+    pending_viewer = CurrentUser(id=uuid.uuid4(), username="ip_pending_v", permissions={"importpurchase.pending.view"})
+    confirmed_viewer = CurrentUser(id=uuid.uuid4(), username="ip_confirmed_v", permissions={"importpurchase.confirmed.view"})
+    creator = CurrentUser(id=uuid.uuid4(), username="ip_creator", permissions={"importpurchase.create"})
+    importer = CurrentUser(id=uuid.uuid4(), username="ip_importer", permissions={"importpurchase.import"})
+    updater = CurrentUser(id=uuid.uuid4(), username="ip_updater", permissions={"importpurchase.update"})
+    confirmer = CurrentUser(id=uuid.uuid4(), username="ip_confirmer", permissions={"importpurchase.confirm"})
+    receiver = CurrentUser(id=uuid.uuid4(), username="ip_receiver", permissions={"importpurchase.receive"})
+    closer = CurrentUser(id=uuid.uuid4(), username="ip_closer", permissions={"importpurchase.close"})
+    deleter = CurrentUser(id=uuid.uuid4(), username="ip_deleter", permissions={"importpurchase.delete"})
+    manager = CurrentUser(id=uuid.uuid4(), username="ip_manager", permissions={"importpurchase.manage"})
+
+    async with _client(factory, lp_only) as lp_c, _client(factory, viewer) as v_c, \
+            _client(factory, pending_viewer) as pv_c, _client(factory, confirmed_viewer) as cv_c, \
+            _client(factory, creator) as cr_c, _client(factory, importer) as im_c, \
+            _client(factory, updater) as up_c, _client(factory, confirmer) as cf_c, \
+            _client(factory, receiver) as rc_c, _client(factory, closer) as cl_c, \
+            _client(factory, deleter) as del_c, _client(factory, manager) as mgr_c:
+        # 1. Local Purchase permissions alone cannot touch Import Purchase
+        assert (await lp_c.get("/purchase/import-orders")).status_code == 403
+        assert (await lp_c.post("/purchase/import-orders", json=_import(consignment_no="EXP-RBAC-0"))).status_code == 403
+        assert (
+            await lp_c.post(
+                "/purchase/import-orders/import",
+                files={"file": ("ip.csv", b"consignment_no\nX\n", "text/csv")},
+            )
+        ).status_code == 403
+
+        # 2. Creator can POST + preview, cannot list/import/update/transition/delete
+        po = await _new_import(cr_c, consignment_no="EXP-RBAC-1")
+        assert (await cr_c.post("/purchase/import-orders/preview", json={"conversion_rate": 80, "items": []})).status_code == 200
+        assert (await cr_c.get("/purchase/import-orders")).status_code == 403
+        assert (await cr_c.put(f"/purchase/import-orders/{po['id']}", json=_import(consignment_no="EXP-RBAC-1"))).status_code == 403
+        assert (await cr_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "confirmed"})).status_code == 403
+        assert (await cr_c.delete(f"/purchase/import-orders/{po['id']}")).status_code == 403
+
+        # 3. Viewer (All only) can list/get all, cannot filter a stage without stage view, and cannot mutate
+        v_list = await v_c.get("/purchase/import-orders")
+        assert v_list.status_code == 200
+        assert v_list.json()["data"]["tab_counts"]["all"]["count"] == 1
+        assert v_list.json()["data"]["tab_counts"]["pending"]["count"] == 0
+        assert (await v_c.get("/purchase/import-orders", params={"status": "pending"})).status_code == 403
+        assert (await v_c.get(f"/purchase/import-orders/{po['id']}")).status_code == 200
+        assert (await v_c.post("/purchase/import-orders/preview", json={"conversion_rate": 80, "items": []})).status_code == 403
+        assert (await v_c.post("/purchase/import-orders", json=_import(consignment_no="EXP-RBAC-2"))).status_code == 403
+        assert (await v_c.put(f"/purchase/import-orders/{po['id']}", json=_import(consignment_no="EXP-RBAC-1"))).status_code == 403
+        assert (await v_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "confirmed"})).status_code == 403
+        assert (await v_c.delete(f"/purchase/import-orders/{po['id']}")).status_code == 403
+
+        # 3b. Stage view isolation: pending.view sees pending & masks others; confirmed.view rejects pending single get
+        pv_list = await pv_c.get("/purchase/import-orders")
+        assert pv_list.status_code == 200
+        assert pv_list.json()["data"]["tab_counts"]["all"]["count"] == 0
+        assert pv_list.json()["data"]["tab_counts"]["pending"]["count"] == 1
+        assert (await pv_c.get("/purchase/import-orders", params={"status": "pending"})).status_code == 200
+        assert (await pv_c.get("/purchase/import-orders", params={"status": "confirmed"})).status_code == 403
+        assert (await pv_c.get(f"/purchase/import-orders/{po['id']}")).status_code == 200
+        assert (await cv_c.get(f"/purchase/import-orders/{po['id']}")).status_code == 403
+
+        # 4. Importer can CSV import, cannot manual POST
+        csv_text = (
+            "consignment_no,supplier_name,warehouse,ordered_date,etd_origin_date,conversion_rate,customs_conversion_rate,product_name,quantity,unit_rate_usd\n"
+            f"EXP-RBAC-IMP,Yinglima,Mumbai Ordered,{PAST},{FUTURE},80,82,Band Sealer,2,60\n"
+        )
+        imp_res = await im_c.post(
+            "/purchase/import-orders/import",
+            files={"file": ("ip.csv", csv_text.encode("utf-8"), "text/csv")},
+        )
+        assert imp_res.status_code == 200
+        assert imp_res.json()["data"]["created"] == 1
+        assert (await im_c.post("/purchase/import-orders", json=_import(consignment_no="EXP-RBAC-3"))).status_code == 403
+
+        # 5. Updater can edit pending & received, cannot edit confirmed or transition
+        assert (await up_c.put(f"/purchase/import-orders/{po['id']}", json=_import(consignment_no="EXP-RBAC-1", remarks="up"))).status_code == 200
+        assert (await up_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "confirmed"})).status_code == 403
+
+        # 6. Stage permissions: confirm -> receive -> close strictly enforce their own permission
+        assert (await rc_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "confirmed"})).status_code == 403
+        assert (await cf_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "confirmed"})).status_code == 200
+        assert (await up_c.put(f"/purchase/import-orders/{po['id']}", json=_import(consignment_no="EXP-RBAC-1"))).status_code == 403
+        assert (await cf_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "received"})).status_code == 403
+        assert (await rc_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "received"})).status_code == 200
+        assert (await up_c.put(f"/purchase/import-orders/{po['id']}", json=_import(consignment_no="EXP-RBAC-1", freight=9999))).status_code == 200
+        assert (await rc_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "closed"})).status_code == 403
+        assert (await cl_c.patch(f"/purchase/import-orders/{po['id']}/status", json={"status": "closed"})).status_code == 200
+
+        # 7. Deleter can delete pending consignment
+        po_del = await _new_import(cr_c, consignment_no="EXP-RBAC-DEL")
+        assert (await del_c.delete(f"/purchase/import-orders/{po_del['id']}")).status_code == 200
+
+        # 8. Manager has full end-to-end access (create, edit, confirm, receive, close, delete confirmed)
+        po2 = await _new_import(mgr_c, consignment_no="EXP-RBAC-MGR")
+        assert (await mgr_c.patch(f"/purchase/import-orders/{po2['id']}/status", json={"status": "confirmed"})).status_code == 200
+        assert (await mgr_c.put(f"/purchase/import-orders/{po2['id']}", json=_import(consignment_no="EXP-RBAC-MGR", remarks="mgr edit"))).status_code == 200
+        assert (await mgr_c.delete(f"/purchase/import-orders/{po2['id']}")).status_code == 200

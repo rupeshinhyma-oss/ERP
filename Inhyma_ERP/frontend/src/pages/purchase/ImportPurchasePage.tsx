@@ -345,16 +345,26 @@ function SupplierCombobox({
 }
 
 // Shimmer Skeleton Rows for Import Purchase Table
-export function ImportPurchaseSkeletonRows({ count = 8 }: { count?: number }) {
+export function ImportPurchaseSkeletonRows({
+  count = 8,
+  showCheckbox = true,
+  showActionColumn = true,
+}: {
+  count?: number;
+  showCheckbox?: boolean;
+  showActionColumn?: boolean;
+}) {
   const widths = ["110px", "140px", "90px", "130px", "100px", "120px"];
   return (
     <>
       {Array.from({ length: count }).map((_, idx) => (
         <tr key={`import-purchase-sk-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
           {/* Checkbox */}
-          <td style={{ textAlign: "center", padding: "10px 14px", width: "40px" }}>
-            <div className="skeleton-line" style={{ width: "16px", height: "16px", borderRadius: "4px", margin: "0 auto" }} />
-          </td>
+          {showCheckbox && (
+            <td style={{ textAlign: "center", padding: "10px 14px", width: "40px" }}>
+              <div className="skeleton-line" style={{ width: "16px", height: "16px", borderRadius: "4px", margin: "0 auto" }} />
+            </td>
+          )}
           {/* Inv / Con No & Date */}
           <td style={{ padding: "10px 14px" }}>
             <div className="skeleton-line" style={{ width: "95px", height: "14px", borderRadius: "4px", marginBottom: "4px" }} />
@@ -429,9 +439,11 @@ export function ImportPurchaseSkeletonRows({ count = 8 }: { count?: number }) {
             <div className="skeleton-line" style={{ width: "24px", height: "24px", borderRadius: "4px", margin: "0 auto" }} />
           </td>
           {/* Action */}
-          <td style={{ padding: "10px 14px", textAlign: "center", width: "70px" }}>
-            <div className="skeleton-line" style={{ width: "28px", height: "28px", borderRadius: "4px", margin: "0 auto" }} />
-          </td>
+          {showActionColumn && (
+            <td style={{ padding: "10px 14px", textAlign: "center", width: "70px" }}>
+              <div className="skeleton-line" style={{ width: "28px", height: "28px", borderRadius: "4px", margin: "0 auto" }} />
+            </td>
+          )}
         </tr>
       ))}
     </>
@@ -487,9 +499,47 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
 
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const canManage = isSuperAdmin || profile?.username === "admin" || hasPermission("importpurchase.manage");
+  const canViewAll = canManage || hasPermission("importpurchase.view");
+  const canViewPendingTab = canManage || hasPermission("importpurchase.pending.view");
+  const canViewConfirmedTab = canManage || hasPermission("importpurchase.confirmed.view");
+  const canViewReceivedTab = canManage || hasPermission("importpurchase.received.view");
+  const canViewClosedTab = canManage || hasPermission("importpurchase.closed.view");
+  const canCreate = canManage || hasPermission("importpurchase.create");
+  const canImport = canManage || hasPermission("importpurchase.import");
+  const canExport = canManage || hasPermission("importpurchase.export");
+  const canBulkAction = canManage || hasPermission("importpurchase.bulk_action");
+  const canDownload = canManage || hasPermission("importpurchase.download");
+  const canUpdatePerm = canManage || hasPermission("importpurchase.update");
+  const canConfirmPerm = canManage || hasPermission("importpurchase.confirm");
+  const canReceivePerm = canManage || hasPermission("importpurchase.receive");
+  const canClosePerm = canManage || hasPermission("importpurchase.close");
+  const canDeletePerm = canManage || hasPermission("importpurchase.delete");
+  const canAnyTransition = canConfirmPerm || canReceivePerm || canClosePerm;
+  const canViewActionColumn = canUpdatePerm || canAnyTransition || canDeletePerm || canDownload;
   const actor = useMemo(
-    () => ({ isAdmin: isSuperAdmin || profile?.username === "admin", has: hasPermission }),
-    [isSuperAdmin, profile?.username, hasPermission]
+    () => ({ isAdmin: canManage, has: hasPermission }),
+    [canManage, hasPermission]
+  );
+
+  const isStageTabPermitted = React.useCallback(
+    (tabKey: string) => {
+      switch (tabKey.toLowerCase()) {
+        case "all":
+          return canViewAll;
+        case "pending":
+          return canViewPendingTab;
+        case "confirmed":
+          return canViewConfirmedTab;
+        case "received":
+          return canViewReceivedTab;
+        case "closed":
+          return canViewClosedTab;
+        default:
+          return canViewAll;
+      }
+    },
+    [canViewAll, canViewPendingTab, canViewConfirmedTab, canViewReceivedTab, canViewClosedTab]
   );
   const { id: routeOrderId } = useParams<{ id: string }>();
 
@@ -547,7 +597,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
     // When status is closed, editing is completely disabled - only Download Purchase is shown in Action
     if (o.status_key === "closed" || o.status?.toLowerCase() === "closed") return false;
     // Section 2.8 Late Expense Inward Editing allows editing expenses on received consignments
-    if (o.status_key === "received") return true;
+    if (o.status_key === "received") return canUpdatePerm;
     return ruleCanEdit(statusRules, o.status_key, actor);
   };
   const canDeleteOrder = (o: ImportPurchaseRecord) => ruleCanDelete(statusRules, o.status_key, actor);
@@ -560,6 +610,19 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
 
   // Tab Filter & Search
   const [selectedTab, setSelectedTab] = useState<string>("ALL");
+  const visibleCardKeys = useMemo(
+    () => ["all", ...statusKeys].filter((k) => isStageTabPermitted(k)),
+    [statusKeys, isStageTabPermitted]
+  );
+  const visibleTabKeys = useMemo(
+    () => ["ALL", ...statusKeys].filter((k) => isStageTabPermitted(k)),
+    [statusKeys, isStageTabPermitted]
+  );
+  useEffect(() => {
+    if (visibleTabKeys.length > 0 && !isStageTabPermitted(selectedTab)) {
+      setSelectedTab(visibleTabKeys[0]);
+    }
+  }, [selectedTab, visibleTabKeys, isStageTabPermitted]);
   const [searchTerm, setSearchTerm] = useState("");
   const [perPage, setPerPage] = useState(50);
   const [currentPage, setCurrentPage] = useState(1);
@@ -591,7 +654,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   const [importError, setImportError] = useState<string | null>(null);
 
   const handleBulkConfirm = async () => {
-    if (selectedIds.length === 0) return;
+    if (!canBulkAction || !canAnyTransition || selectedIds.length === 0) return;
     let done = 0;
     let failed = 0;
     for (const o of orders.filter((x) => selectedIds.includes(x.id))) {
@@ -614,7 +677,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   };
 
   const handleBulkDelete = async () => {
-    if (selectedIds.length === 0) return;
+    if (!canBulkAction || !canDeletePerm || selectedIds.length === 0) return;
     if (!window.confirm(`Are you sure you want to delete ${selectedIds.length} selected consignments?`)) return;
     let done = 0;
     let failed = 0;
@@ -666,6 +729,9 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   // Filtering
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
+      if (!canViewAll && !isStageTabPermitted(o.status_key)) {
+        return false;
+      }
       // Tab filter
       if (selectedTab !== "ALL" && o.status_key !== selectedTab) {
         return false;
@@ -691,7 +757,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
       }
       return true;
     });
-  }, [orders, selectedTab, filterWarehouse, filterArrival, filterEtd, filterEta, searchTerm]);
+  }, [orders, canViewAll, isStageTabPermitted, selectedTab, filterWarehouse, filterArrival, filterEtd, filterEta, searchTerm]);
 
   // Sorting
   const sortedOrders = useMemo(() => {
@@ -1024,6 +1090,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   };
 
   const handleOpenBillPdf = (order: ImportPurchaseRecord) => {
+    if (!canDownload) return;
     window.open(`/purchase-order/import-bill-file/${order.id}`, "_blank");
   };
 
@@ -1174,6 +1241,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   };
 
   const handleExport = () => {
+    if (!canExport) return;
     const headers = [
       "Inv. / Con. No & Date",
       "Supplier",
@@ -1884,25 +1952,27 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
             </button>
 
             {/* ADD NEW button */}
-            <button
-              type="button"
-              className="btn btn-add-new"
-              data-testid="btn-add-new"
-              onClick={handleOpenCreate}
-              style={{
-                background: "#0061f2",
-                color: "#ffffff",
-                padding: "8px 16px",
-                borderRadius: "6px",
-                fontWeight: 600,
-                fontSize: "13px",
-                border: "none",
-                cursor: "pointer",
-                boxShadow: "0 2px 4px rgba(0,97,242,0.2)",
-              }}
-            >
-              ADD NEW
-            </button>
+            {canCreate && (
+              <button
+                type="button"
+                className="btn btn-add-new"
+                data-testid="btn-add-new"
+                onClick={handleOpenCreate}
+                style={{
+                  background: "#0061f2",
+                  color: "#ffffff",
+                  padding: "8px 16px",
+                  borderRadius: "6px",
+                  fontWeight: 600,
+                  fontSize: "13px",
+                  border: "none",
+                  cursor: "pointer",
+                  boxShadow: "0 2px 4px rgba(0,97,242,0.2)",
+                }}
+              >
+                ADD NEW
+              </button>
+            )}
 
             {/* Imp / Exp Dropdown (Sample File, Import, Export) */}
             <ImpExpDropdown
@@ -1915,87 +1985,99 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                 void loadOrders();
               }}
               onExportCsv={handleExport}
-              showImport={true}
-              showExport={true}
+              showImport={canImport}
+              showExport={canExport}
             />
 
             {/* Bulk Actions Button */}
-            <div style={{ position: "relative" }}>
-              <button
-                type="button"
-                className="btn btn-bulk-action"
-                disabled={selectedIds.length === 0}
-                onClick={() => setBulkMenuOpen((v) => !v)}
-                style={{
-                  background: selectedIds.length > 0 ? "#198754" : "#94a3b8",
-                  color: "#ffffff",
-                  padding: "8px 16px",
-                  borderRadius: "6px",
-                  fontWeight: 600,
-                  fontSize: "13px",
-                  border: "none",
-                  cursor: selectedIds.length > 0 ? "pointer" : "not-allowed",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                Bulk Actions {selectedIds.length > 0 ? `(${selectedIds.length})` : ""} ▼
-              </button>
-              {bulkMenuOpen && selectedIds.length > 0 && (
-                <div
+            {canBulkAction && (
+              <div data-bulk-menu-container style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className="btn btn-bulk-action"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setBulkMenuOpen((v) => !v)}
                   style={{
-                    position: "absolute",
-                    right: 0,
-                    top: "calc(100% + 4px)",
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
+                    background: selectedIds.length > 0 ? "#198754" : "#94a3b8",
+                    color: "#ffffff",
+                    padding: "8px 16px",
                     borderRadius: "6px",
-                    boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
-                    zIndex: 100,
-                    minWidth: "160px",
-                    padding: "4px 0",
+                    fontWeight: 600,
+                    fontSize: "13px",
+                    border: "none",
+                    cursor: selectedIds.length > 0 ? "pointer" : "not-allowed",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
                   }}
                 >
-                  <button
-                    type="button"
-                    onClick={handleBulkConfirm}
+                  Bulk Actions {selectedIds.length > 0 ? `(${selectedIds.length})` : ""} ▼
+                </button>
+                {bulkMenuOpen && selectedIds.length > 0 && (
+                  <div
+                    data-testid="bulk-actions-menu"
                     style={{
-                      width: "100%",
-                      textAlign: "left",
-                      padding: "8px 14px",
-                      background: "none",
-                      border: "none",
-                      fontSize: "13px",
-                      color: "#1e293b",
-                      cursor: "pointer",
+                      position: "absolute",
+                      right: 0,
+                      top: "calc(100% + 4px)",
+                      background: "#ffffff",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "6px",
+                      boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
+                      zIndex: 100,
+                      minWidth: "160px",
+                      padding: "4px 0",
                     }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
                   >
-                    Confirm Selected
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleBulkDelete}
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      padding: "8px 14px",
-                      background: "none",
-                      border: "none",
-                      fontSize: "13px",
-                      color: "#dc2626",
-                      cursor: "pointer",
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
-                  >
-                    Delete Selected
-                  </button>
-                </div>
-              )}
-            </div>
+                    {canAnyTransition && (
+                      <button
+                        type="button"
+                        onClick={handleBulkConfirm}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "8px 14px",
+                          background: "none",
+                          border: "none",
+                          fontSize: "13px",
+                          color: "#1e293b",
+                          cursor: "pointer",
+                        }}
+                        onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
+                        onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
+                      >
+                        Confirm Selected
+                      </button>
+                    )}
+                    {canDeletePerm && (
+                      <button
+                        type="button"
+                        onClick={handleBulkDelete}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "8px 14px",
+                          background: "none",
+                          border: "none",
+                          fontSize: "13px",
+                          color: "#dc2626",
+                          cursor: "pointer",
+                        }}
+                        onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
+                        onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
+                      >
+                        Delete Selected
+                      </button>
+                    )}
+                    {!canAnyTransition && !canDeletePerm && (
+                      <div style={{ padding: "8px 14px", fontSize: "12px", color: "#94a3b8", whiteSpace: "nowrap" }}>
+                        No bulk actions permitted
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2083,58 +2165,62 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
           </div>
         )}
 
-        {/* KPI cards and status tabs: one per status in the DB-configured workflow */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: `repeat(${statusKeys.length + 1}, 1fr)`,
-            gap: "14px",
-            marginBottom: "16px",
-          }}
-        >
-          {["all", ...statusKeys].map((key) => (
-            <div
-              key={key}
-              data-testid={`kpi-card-${key}`}
-              style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "14px 18px", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", minWidth: 0 }}
-            >
-              <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                {key === "all" ? "ALL" : statusRules[key]?.card_label || statusRules[key]?.label || key}
+        {/* KPI cards and status tabs: one per permitted status in the DB-configured workflow */}
+        {visibleCardKeys.length > 0 && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: `repeat(${visibleCardKeys.length}, 1fr)`,
+              gap: "14px",
+              marginBottom: "16px",
+            }}
+          >
+            {visibleCardKeys.map((key) => (
+              <div
+                key={key}
+                data-testid={`kpi-card-${key}`}
+                style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "14px 18px", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", minWidth: 0 }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  {key === "all" ? "ALL" : statusRules[key]?.card_label || statusRules[key]?.label || key}
+                </div>
+                <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#1e293b", marginTop: "4px", overflowWrap: "anywhere" }}>
+                  {formatIndianCurrency(kpi(key).amount)} ({kpi(key).count})
+                </div>
               </div>
-              <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#1e293b", marginTop: "4px", overflowWrap: "anywhere" }}>
-                {formatIndianCurrency(kpi(key).amount)} ({kpi(key).count})
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
         {/* Status Tabs underneath KPI cards */}
-        <div style={{ display: "flex", alignItems: "center", gap: "24px", borderBottom: "1px solid #e2e8f0", marginBottom: "16px" }}>
-          {["ALL", ...statusKeys].map((key) => {
-            const tabKey = key === "ALL" ? "all" : key;
-            const active = selectedTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                data-testid={`tab-${tabKey}`}
-                onClick={() => setSelectedTab(key)}
-                style={{
-                  background: "none",
-                  border: "none",
-                  borderBottom: active ? "2px solid #0061f2" : "2px solid transparent",
-                  padding: "8px 4px",
-                  fontSize: "13.5px",
-                  fontWeight: active ? 700 : 500,
-                  color: active ? "#0061f2" : "#64748b",
-                  cursor: "pointer",
-                }}
-              >
-                {key === "ALL" ? "All" : statusRules[key]?.label || key} ({kpi(tabKey).count})
-              </button>
-            );
-          })}
-        </div>
+        {visibleTabKeys.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: "24px", borderBottom: "1px solid #e2e8f0", marginBottom: "16px" }}>
+            {visibleTabKeys.map((key) => {
+              const tabKey = key === "ALL" ? "all" : key;
+              const active = selectedTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`tab-${tabKey}`}
+                  onClick={() => setSelectedTab(key)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    borderBottom: active ? "2px solid #0061f2" : "2px solid transparent",
+                    padding: "8px 4px",
+                    fontSize: "13.5px",
+                    fontWeight: active ? 700 : 500,
+                    color: active ? "#0061f2" : "#64748b",
+                    cursor: "pointer",
+                  }}
+                >
+                  {key === "ALL" ? "All" : statusRules[key]?.label || key} ({kpi(tabKey).count})
+                </button>
+              );
+            })}
+          </div>
+        )}
 
 
 
@@ -2241,21 +2327,23 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
             <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "12.5px" }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid #cbd5e1", background: "#f8fafc", whiteSpace: "nowrap" }}>
-                  <th style={{ width: "40px", minWidth: "40px", maxWidth: "45px", textAlign: "center", padding: "10px 14px" }}>
-                    <input
-                      type="checkbox"
-                      aria-label="Select all import orders"
-                      checked={paginatedOrders.length > 0 && paginatedOrders.every((o) => selectedIds.includes(o.id))}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setSelectedIds(paginatedOrders.map((o) => o.id));
-                        } else {
-                          setSelectedIds([]);
-                        }
-                      }}
-                      style={{ cursor: "pointer", width: "16px", height: "16px" }}
-                    />
-                  </th>
+                  {canBulkAction && (
+                    <th style={{ width: "40px", minWidth: "40px", maxWidth: "45px", textAlign: "center", padding: "10px 14px" }}>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all import orders"
+                        checked={paginatedOrders.length > 0 && paginatedOrders.every((o) => selectedIds.includes(o.id))}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedIds(paginatedOrders.map((o) => o.id));
+                          } else {
+                            setSelectedIds([]);
+                          }
+                        }}
+                        style={{ cursor: "pointer", width: "16px", height: "16px" }}
+                      />
+                    </th>
+                  )}
                   <th style={{ padding: "10px 14px", fontWeight: 700, color: "#475569" }}>
                     <SortHeader
                       label="Inv. / Con. No & Date"
@@ -2391,17 +2479,26 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                       align="center"
                     />
                   </th>
-                  <th style={{ padding: "10px 14px", fontWeight: 700, color: "#475569", textAlign: "center", width: "70px" }}>
-                    Action
-                  </th>
+                  {canViewActionColumn && (
+                    <th style={{ padding: "10px 14px", fontWeight: 700, color: "#475569", textAlign: "center", width: "70px" }}>
+                      Action
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <ImportPurchaseSkeletonRows count={perPage > 10 ? 8 : perPage} />
+                  <ImportPurchaseSkeletonRows
+                    count={perPage > 10 ? 8 : perPage}
+                    showCheckbox={canBulkAction}
+                    showActionColumn={canViewActionColumn}
+                  />
                 ) : paginatedOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={20} style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "14px", background: "#f8fafc" }}>
+                    <td
+                      colSpan={(canBulkAction ? 1 : 0) + 17 + (canViewActionColumn ? 1 : 0)}
+                      style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "14px", background: "#f8fafc" }}
+                    >
                       No Data
                     </td>
                   </tr>
@@ -2426,22 +2523,24 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                         }
                       }}
                     >
-                      <td style={{ textAlign: "center", padding: "10px 14px" }}>
-                        <input
-                          type="checkbox"
-                          aria-label={`Select consignment ${order.consignment_no}`}
-                          checked={selectedIds.includes(order.id)}
-                          onChange={(e) => {
-                            e.stopPropagation();
-                            if (e.target.checked) {
-                              setSelectedIds((prev) => [...prev, order.id]);
-                            } else {
-                              setSelectedIds((prev) => prev.filter((id) => id !== order.id));
-                            }
-                          }}
-                          style={{ cursor: "pointer", width: "16px", height: "16px" }}
-                        />
-                      </td>
+                      {canBulkAction && (
+                        <td style={{ textAlign: "center", padding: "10px 14px" }}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select consignment ${order.consignment_no}`}
+                            checked={selectedIds.includes(order.id)}
+                            onChange={(e) => {
+                              e.stopPropagation();
+                              if (e.target.checked) {
+                                setSelectedIds((prev) => [...prev, order.id]);
+                              } else {
+                                setSelectedIds((prev) => prev.filter((id) => id !== order.id));
+                              }
+                            }}
+                            style={{ cursor: "pointer", width: "16px", height: "16px" }}
+                          />
+                        </td>
+                      )}
                       {/* Inv. / Con. No & Date */}
                       <td style={{ padding: "10px 14px" }}>
                         <button
@@ -2537,22 +2636,26 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                       {/* Invoice */}
                       <td style={{ padding: "10px 14px", color: "#334155" }}>
                         {order.bill_file ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenBillPdf(order)}
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "#0061f2",
-                              cursor: "pointer",
-                              fontSize: "12px",
-                              padding: 0,
-                              textDecoration: "underline",
-                            }}
-                            title={order.bill_file}
-                          >
-                            {order.bill_file}
-                          </button>
+                          canDownload ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenBillPdf(order)}
+                              style={{
+                                background: "none",
+                                border: "none",
+                                color: "#0061f2",
+                                cursor: "pointer",
+                                fontSize: "12px",
+                                padding: 0,
+                                textDecoration: "underline",
+                              }}
+                              title={order.bill_file}
+                            >
+                              {order.bill_file}
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: "12px", color: "#475569" }}>{order.bill_file}</span>
+                          )
                         ) : (
                           ""
                         )}
@@ -2573,12 +2676,13 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                       </td>
 
                       {/* Action Column with conditional options */}
-                      <td style={{
-                        padding: "10px 14px",
-                        textAlign: "center",
-                        position: "relative",
-                        zIndex: activeMenuId === order.id ? 50 : 1,
-                      }}>
+                      {canViewActionColumn && (
+                        <td style={{
+                          padding: "10px 14px",
+                          textAlign: "center",
+                          position: "relative",
+                          zIndex: activeMenuId === order.id ? 50 : 1,
+                        }}>
                         <button
                           type="button"
                           aria-label="Order actions"
@@ -2688,49 +2792,51 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                                   </button>
                                 )}
 
-                                <button
-                                  type="button"
-                                  data-testid={`action-download-${order.id}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setActiveMenuId(null);
-                                    handleOpenBillPdf(order);
-                                  }}
-                                  style={{
-                                    width: "100%",
-                                    padding: "8px 14px",
-                                    background: "none",
-                                    border: "none",
-                                    textAlign: "left",
-                                    fontSize: "12.5px",
-                                    fontWeight: 500,
-                                    color: "#334155",
-                                    cursor: "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: "8px",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                                  onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
-                                >
-                                  <svg
-                                    width="14"
-                                    height="14"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2.2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    style={{ color: "#334155" }}
+                                {canDownload && (
+                                  <button
+                                    type="button"
+                                    data-testid={`action-download-${order.id}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveMenuId(null);
+                                      handleOpenBillPdf(order);
+                                    }}
+                                    style={{
+                                      width: "100%",
+                                      padding: "8px 14px",
+                                      background: "none",
+                                      border: "none",
+                                      textAlign: "left",
+                                      fontSize: "12.5px",
+                                      fontWeight: 500,
+                                      color: "#334155",
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "8px",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                    onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
+                                    onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
                                   >
-                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                                    <polyline points="7 10 12 15 17 10" />
-                                    <line x1="12" y1="15" x2="12" y2="3" />
-                                  </svg>
-                                  <span>Download Purchase</span>
-                                </button>
+                                    <svg
+                                      width="14"
+                                      height="14"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="2.2"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      style={{ color: "#334155" }}
+                                    >
+                                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                      <polyline points="7 10 12 15 17 10" />
+                                      <line x1="12" y1="15" x2="12" y2="3" />
+                                    </svg>
+                                    <span>Download Purchase</span>
+                                  </button>
+                                )}
                                 {!!nextStatus(order) && (
                                   <button
                                     type="button"
@@ -2815,6 +2921,11 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                                     </svg>
                                     <span>Delete</span>
                                   </button>
+                                )}
+                                {!canEditOrder(order) && !canDownload && !nextStatus(order) && !canDeleteOrder(order) && (
+                                  <div style={{ padding: "8px 14px", fontSize: "12px", color: "#94a3b8", whiteSpace: "nowrap" }}>
+                                    No actions permitted
+                                  </div>
                                 )}
                               </>
                             ) : (
@@ -2950,12 +3061,18 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                                     <span>Delete</span>
                                   </button>
                                 )}
+                                {!canEditOrder(order) && !nextStatus(order) && !canDeleteOrder(order) && (
+                                  <div style={{ padding: "8px 14px", fontSize: "12px", color: "#94a3b8", whiteSpace: "nowrap" }}>
+                                    No actions permitted
+                                  </div>
+                                )}
                               </>
                             )}
                           </div>
                           );
                         })()}
                       </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -3052,7 +3169,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    {selectedOrder.bill_file && (
+                    {selectedOrder.bill_file && canDownload && (
                       <button
                         type="button"
                         data-testid="btn-import-bill-file-pdf"

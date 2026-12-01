@@ -336,14 +336,15 @@ function SupplierSkeletonRows({
 export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } = {}) {
   const location = useLocation();
   const { hasPermission } = useAuth();
-  const canCreate = hasPermission("supplier.create");
-  const canUpdate = hasPermission("supplier.update");
-  const canDelete = hasPermission("supplier.delete");
-  const canExport = hasPermission("supplier.export");
-  const canImport = hasPermission("supplier.import");
-  const canBulkAction = hasPermission("supplier.bulk_action");
-  const canEditGrade = hasPermission("supplier.grade_edit");
-  const canEditPotential = hasPermission("supplier.potential_edit");
+  const canManageAll = hasPermission("supplier.manage");
+  const canCreate = canManageAll || hasPermission("supplier.create");
+  const canUpdate = canManageAll || hasPermission("supplier.update");
+  const canDelete = canManageAll || hasPermission("supplier.delete");
+  const canExport = canManageAll || hasPermission("supplier.export");
+  const canImport = canManageAll || hasPermission("supplier.import");
+  const canBulkAction = canManageAll || hasPermission("supplier.bulk_action");
+  const canEditGrade = canManageAll || hasPermission("supplier.grade_edit");
+  const canEditPotential = canManageAll || hasPermission("supplier.potential_edit");
 
   const [rows, setRows] = useState<Supplier[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | undefined>();
@@ -443,8 +444,13 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   const { isPending: isRowActionPending, guard: guardRowAction } = usePendingGuard<string>();
   const [alertPopup, setAlertPopup] = useState<{ title: string; message: string } | null>(null);
   const [drawerSupplier, setDrawerSupplier] = useState<Supplier | null>(null);
-  // Column freezing removed per user request
-  const displayOrder = useMemo(() => Array.from({ length: 10 }, (_, i) => i), []);
+  const displayOrder = useMemo(() => {
+    return Array.from({ length: 10 }, (_, i) => i).filter((idx) => {
+      if (idx === 0 && !canBulkAction) return false;
+      if (idx === 9 && !canUpdate) return false;
+      return true;
+    });
+  }, [canBulkAction, canUpdate]);
 
   useEffect(() => {
     try {
@@ -1288,10 +1294,10 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   }
 
   useEffect(() => {
-    if (defaultAdd || location.pathname.includes("/suppliers/add")) {
+    if ((defaultAdd || location.pathname.includes("/suppliers/add")) && canCreate) {
       openModal(null, "full");
     }
-  }, [defaultAdd, location.pathname]);
+  }, [defaultAdd, location.pathname, canCreate]);
 
   function buildPayload() {
     const emails = form.emails || [];
@@ -1762,7 +1768,7 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   /* ------------------------------------------------------------------------- */
   /* RENDER: DEDICATED FULL-PAGE IMPORT SUPPLIERS VIEW                         */
   /* ------------------------------------------------------------------------- */
-  if (isImportPageOpen) {
+  if (isImportPageOpen && canImport) {
     return (
       <AppShell activeKey="purchase-suppliers" pageClassName="page-suppliers">
         <main className="page">
@@ -3404,8 +3410,8 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
               {canBulkAction && (
                 <BulkActionsDropdown
                   selectedCount={selectedIds.length}
-                  onBulkActivate={canUpdate && statusTab === "inactive" ? handleBulkActivate : undefined}
-                  onBulkDeactivate={canUpdate && statusTab === "active" ? handleBulkDeactivate : undefined}
+                  onBulkActivate={statusTab === "inactive" ? handleBulkActivate : undefined}
+                  onBulkDeactivate={statusTab === "active" ? handleBulkDeactivate : undefined}
                   onBulkDelete={canDelete ? handleBulkDelete : undefined}
                 />
               )}
@@ -3812,7 +3818,7 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
                   {loading ? (
                     <SupplierSkeletonRows count={8} displayOrder={displayOrder} getFreezeStyle={getFreezeStyle} />
                   ) : sortedRows.length === 0 ? (
-                    <TableMessageRow colSpan={10}>No Data</TableMessageRow>
+                    <TableMessageRow colSpan={displayOrder.length}>No Data</TableMessageRow>
                   ) : (
                     sortedRows.map((s) => (
                       <tr key={s.id}>

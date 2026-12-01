@@ -3,6 +3,10 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 44. Suppliers Table — Clean Emoji-Free Cells, 2-Line Wrap & Hover Popover (`ItemPopoverCell.tsx`, `Suppliers.tsx`) (2026-12-01)
+- **Multi-Line, Single-Item Popover & Optional Badge Icon (`ItemPopoverCell.tsx`):** Added optional `maxLines` and `showSinglePopover` props to `ItemPopoverCell` (sharing `renderPopoverPortal`), guarded `badgeIcon` so empty strings render clean `+N` pills without emojis, and added `maxLines` to `TextPopoverCell`.
+- **Clean Suppliers Table Columns (`Suppliers.tsx`):** Removed `🏷️`, `📂`, `📦`, and `📍` emojis from Brand pills, `Category & Sub-Category` (`width: 215px`), `Products Supplied & Secondary` (`width: 240px`), and `+N` badges, while enabling 2-line wrapping (`maxLines: 2`) and `showSinglePopover` across both columns.
+
 ### 43. Production Readiness Targeted Remediation (2026-11-30)
 - **Wave 1 — Critical Security & AuthZ (`AUD-035`, `AUD-036`, `AUD-037`, `AUD-038`, `AUD-039`, `AUD-040`, `AUD-042`, `AUD-047a`, `AUD-048`, `AUD-051`):**
   - Removed hardcoded `PEER_SERVICE_CREDENTIALS` from `core/config.py` and hardcoded WeCom credentials + `@all` broadcast fallback from `inquiries/wechat_service.py` (enforced constant-time HMAC, replay guard, strict PKCS7/corp_id, DTD-safe XML).

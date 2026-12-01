@@ -931,6 +931,8 @@ _DISCOUNT_PAYMENT_WRITE_PERMS = (
     "discount_payment.manage",
 )
 _DELETED_ORDERS_VIEW_PERMS = (
+    "deleted_orders.view",
+    "deleted_orders.manage",
     "report.view",
     "trash.view",
     "saleorder.view",
@@ -939,6 +941,8 @@ _DELETED_ORDERS_VIEW_PERMS = (
     "saleorder.manage",
 )
 _DELETED_ORDERS_RESTORE_PERMS = (
+    "deleted_orders.restore",
+    "deleted_orders.manage",
     "saleorder.approve",
     "saleorder.delete",
     "saleorder.manage",

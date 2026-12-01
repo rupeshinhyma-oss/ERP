@@ -7,6 +7,7 @@ import { SortHeader } from "@/components/SortHeader";
 import type { PaginationMeta } from "@/types";
 import { apiGet, InventoryApi, type ProductReorderItem } from "@/lib/api";
 import { Auth } from "@/lib/auth";
+import { useAuth } from "@/lib/hooks";
 import { generateSalesOrderPdf } from "@/lib/salesOrderPdf";
 import "@/styles/productReorder.css";
 
@@ -371,6 +372,9 @@ const ProductReorderSkeletonRows: React.FC<{ count?: number }> = ({ count = 8 })
 
 export function ProductReorderPage() {
   const navigate = useNavigate();
+  const { hasPermission } = useAuth();
+  const canManageAll = hasPermission("reorder.manage");
+  const canExport = canManageAll || hasPermission("reorder.export");
 
   const isTestMode = import.meta.env.MODE === "test";
 
@@ -806,6 +810,7 @@ export function ProductReorderPage() {
   // Open Edit Modal initialized to current warehouse scope
   const handleOpenEditModal = useCallback(
     (scopedRow: ProductReorderItem) => {
+      if (!canManageAll) return;
       const rawItem = items.find((r) => r.id === scopedRow.id) || scopedRow;
       setEditItem({
         item: rawItem,
@@ -814,7 +819,7 @@ export function ProductReorderPage() {
         moq: scopedRow.moq,
       });
     },
-    [items, warehouseFilter]
+    [canManageAll, items, warehouseFilter]
   );
 
   // Save updated Re-Order and MOQ values (persists branch-scoped or global thresholds)
@@ -974,29 +979,31 @@ export function ProductReorderPage() {
               {activeFilterCount > 0 && <span className="reorder-filter-badge">{activeFilterCount}</span>}
             </button>
 
-            <button
-              type="button"
-              className="btn btn-imp-exp reorder-btn-export"
-              onClick={handleExportCSV}
-              title="Export Re-Order Table to CSV"
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {canExport && (
+              <button
+                type="button"
+                className="btn btn-imp-exp reorder-btn-export"
+                onClick={handleExportCSV}
+                title="Export Re-Order Table to CSV"
               >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span>Export</span>
-            </button>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Export</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1427,16 +1434,20 @@ export function ProductReorderPage() {
                       {/* Total Qty */}
                       <td className="td-total">{item.total_qty}</td>
 
-                      {/* Re-Order (Clickable to edit) */}
+                      {/* Re-Order (Clickable to edit when Manage All granted) */}
                       <td className="td-reorder-link">
-                        <button
-                          type="button"
-                          className={`reorder-interactive-link ${item.reorder_level > 0 ? "has-value" : ""}`}
-                          onClick={() => handleOpenEditModal(item)}
-                          title="Click to edit Re-Order Level threshold"
-                        >
-                          {item.reorder_level}
-                        </button>
+                        {canManageAll ? (
+                          <button
+                            type="button"
+                            className={`reorder-interactive-link ${item.reorder_level > 0 ? "has-value" : ""}`}
+                            onClick={() => handleOpenEditModal(item)}
+                            title="Click to edit Re-Order Level threshold"
+                          >
+                            {item.reorder_level}
+                          </button>
+                        ) : (
+                          <span>{item.reorder_level}</span>
+                        )}
                       </td>
 
                       {/* Short Fall */}
@@ -1448,16 +1459,20 @@ export function ProductReorderPage() {
                         )}
                       </td>
 
-                      {/* MOQ (Clickable to edit) */}
+                      {/* MOQ (Clickable to edit when Manage All granted) */}
                       <td className="td-moq-link">
-                        <button
-                          type="button"
-                          className={`reorder-interactive-link ${item.moq > 0 ? "has-value" : ""}`}
-                          onClick={() => handleOpenEditModal(item)}
-                          title="Click to edit Minimum Order Quantity (MOQ)"
-                        >
-                          {item.moq}
-                        </button>
+                        {canManageAll ? (
+                          <button
+                            type="button"
+                            className={`reorder-interactive-link ${item.moq > 0 ? "has-value" : ""}`}
+                            onClick={() => handleOpenEditModal(item)}
+                            title="Click to edit Minimum Order Quantity (MOQ)"
+                          >
+                            {item.moq}
+                          </button>
+                        ) : (
+                          <span>{item.moq}</span>
+                        )}
                       </td>
 
                       {/* Order To Be Place */}
@@ -1841,7 +1856,7 @@ export function ProductReorderPage() {
         )}
 
         {/* Modal: Edit Re-Order Level & Minimum Order Quantity (MOQ) */}
-        {editItem && (
+        {editItem && canManageAll && (
           <div className="reorder-modal-backdrop" onClick={() => setEditItem(null)}>
             <div className="reorder-modal-dialog" onClick={(e) => e.stopPropagation()}>
               <div className="reorder-modal-header">
