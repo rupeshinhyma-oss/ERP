@@ -638,9 +638,9 @@ Manage complete vendor team directory:
 
 4. **BUYER TYPE:** Dynamic type badge from Buyer Types master (e.g. End User, Trader, Distributor).
 
-5. **PRODUCT CATEGORIES:** Category badge with `+N` expander popover.
+5. **PRODUCT CATEGORIES:** Category name (`🏷️` icon) with 2-line wrap (`215px` width) and `+N` / single-item hover popover.
 
-6. **PRODUCT SUB CATEGORIES:** Sub-category badges with popover.
+6. **PRODUCT SUB CATEGORIES:** Sub-category name (bold `↳` prefix + `📁` icon) with 2-line wrap (`200px` width) and `+N` / single-item hover popover.
 
 7. **COUNTRY:** Country name.
 

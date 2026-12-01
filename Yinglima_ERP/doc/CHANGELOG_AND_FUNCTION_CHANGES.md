@@ -3,6 +3,10 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 45. Buyers Table — `Category & Sub-Category` 2-Line Wrap, Bold `↳` Arrow & Hover Popover (`Buyers.tsx`) (2026-12-01)
+- **2-Line Wrapping & Single-Item Popover (`renderChips`):** Extended `renderChips` in `Buyers.tsx` to support `maxLines` and `showSinglePopover`, widened `Category & Sub-Category` (`colIdx === 4`) to `width: 260px` (`minWidth: 230px`, `maxWidth: 300px`), and enabled 2-line wrapping (`215px` for categories, `200px` for sub-categories) while preserving `🏷️`, `📁`, and `📍` icons as requested.
+- **Bold `↳` Connector:** Updated the sub-category `↳` arrow to `color: "#475569"`, `fontSize: "13px"`, `fontWeight: 800`, aligned to top (`alignItems: "flex-start"`).
+
 ### 44. Suppliers Table — Clean Emoji-Free Cells, 2-Line Wrap & Hover Popover (`ItemPopoverCell.tsx`, `Suppliers.tsx`) (2026-12-01)
 - **Multi-Line, Single-Item Popover & Optional Badge Icon (`ItemPopoverCell.tsx`):** Added optional `maxLines` and `showSinglePopover` props to `ItemPopoverCell` (sharing `renderPopoverPortal`), guarded `badgeIcon` so empty strings render clean `+N` pills without emojis, and added `maxLines` to `TextPopoverCell`.
 - **Clean Suppliers Table Columns (`Suppliers.tsx`):** Removed `🏷️`, `📂`, `📦`, and `📍` emojis from Brand pills, `Category & Sub-Category` (`width: 215px`), `Products Supplied & Secondary` (`width: 240px`), and `+N` badges, while enabling 2-line wrapping (`maxLines: 2`) and `showSinglePopover` across both columns.
