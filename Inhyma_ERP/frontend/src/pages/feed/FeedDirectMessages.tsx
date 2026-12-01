@@ -1,13 +1,19 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
-import { feedApi } from "@/lib/feedApi";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { feedApi, inferVoiceFileName } from "@/lib/feedApi";
 import { errorMessage } from "@/lib/api";
 import { useToast } from "@/lib/toast";
 import { Modal } from "@/components/ui";
+import { VoiceNoteRecorder } from "@/components/VoiceNoteRecorder";
+import { FEED_ATTACHMENT_ACCEPT, FeedMediaGallery } from "./FeedMediaGallery";
 import {
   MAX_DIRECT_MESSAGE_LENGTH,
+  MAX_FEED_ATTACHMENT_BYTES,
+  MAX_FEED_MEDIA_PER_ITEM,
+  MAX_FEED_VOICE_BYTES,
   type Conversation,
   type DirectMessage,
   type EligibleRecipient,
+  type FeedMediaItem,
 } from "@/types/feed";
 
 interface FeedDirectMessagesProps {
@@ -50,6 +56,33 @@ export function FeedDirectMessages({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [newMessageText, setNewMessageText] = useState("");
   const [sendingMessage, setSendingMessage] = useState(false);
+
+  // Direct chat media (attachments & voice notes) state
+  const [pendingMedia, setPendingMedia] = useState<FeedMediaItem[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
+
+  const revokePreviewUrls = useCallback(() => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokePreviewUrls();
+    };
+  }, [revokePreviewUrls]);
+
+  const pendingAttachments = useMemo(
+    () => pendingMedia.filter((m) => m.media_kind !== "VOICE_NOTE"),
+    [pendingMedia]
+  );
+  const pendingVoiceNotes = useMemo(
+    () => pendingMedia.filter((m) => m.media_kind === "VOICE_NOTE"),
+    [pendingMedia]
+  );
 
   // Editing message state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -228,10 +261,13 @@ export function FeedDirectMessages({
   );
 
   useEffect(() => {
+    setPendingMedia([]);
+    setShowVoiceRecorder(false);
+    revokePreviewUrls();
     if (selectedConvId) {
       void loadMessages(selectedConvId);
     }
-  }, [selectedConvId, loadMessages]);
+  }, [selectedConvId, loadMessages, revokePreviewUrls]);
 
   // Soft polling every 12 seconds for active conversation and conversation list
   useEffect(() => {
@@ -249,12 +285,143 @@ export function FeedDirectMessages({
     return () => clearInterval(interval);
   }, [loadConversations, selectedConvId]);
 
+  const handleAttachFiles = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files || []);
+    if (!canReply || fileArray.length === 0) return;
+
+    if (pendingMedia.length + fileArray.length > MAX_FEED_MEDIA_PER_ITEM) {
+      showToast(
+        `You can attach at most ${MAX_FEED_MEDIA_PER_ITEM} files or voice notes per message.`,
+        "warning"
+      );
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setUploadingMedia(true);
+    try {
+      for (const file of fileArray) {
+        if (file.size > MAX_FEED_ATTACHMENT_BYTES) {
+          showToast(
+            `"${file.name}" exceeds the ${MAX_FEED_ATTACHMENT_BYTES / (1024 * 1024)} MB limit.`,
+            "warning"
+          );
+          continue;
+        }
+        const res = await feedApi.uploadMedia(file, {
+          scope: "DIRECT_MESSAGE",
+          media_kind: "ATTACHMENT",
+          fileName: file.name,
+        });
+        let localUrl: string | undefined;
+        if (
+          file.type.startsWith("image/") &&
+          !file.type.includes("svg") &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          localUrl = URL.createObjectURL(file);
+          previewUrlsRef.current.add(localUrl);
+        }
+        setPendingMedia((prev) => [...prev, { ...res.data, local_preview_url: localUrl }]);
+      }
+    } catch (err) {
+      showToast(errorMessage(err) || "Failed to upload attachment.", "error");
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleVoiceRecordingComplete = async (blob: Blob, durationSeconds: number) => {
+    if (!canReply) return;
+    if (!blob || blob.size === 0) {
+      showToast("Voice recording is empty. Please record again.", "warning");
+      return;
+    }
+    if (blob.size > MAX_FEED_VOICE_BYTES) {
+      showToast(
+        `Voice note exceeds the ${MAX_FEED_VOICE_BYTES / (1024 * 1024)} MB limit.`,
+        "warning"
+      );
+      return;
+    }
+    if (pendingMedia.length >= MAX_FEED_MEDIA_PER_ITEM) {
+      showToast(
+        `You can attach at most ${MAX_FEED_MEDIA_PER_ITEM} files or voice notes per message.`,
+        "warning"
+      );
+      return;
+    }
+
+    setUploadingMedia(true);
+    try {
+      const res = await feedApi.uploadMedia(blob, {
+        scope: "DIRECT_MESSAGE",
+        media_kind: "VOICE_NOTE",
+        fileName: inferVoiceFileName(blob.type),
+        durationSeconds,
+      });
+      if (!res?.data?.id) {
+        throw new Error("Voice message upload returned an invalid response.");
+      }
+      let localUrl: string | undefined;
+      if (typeof URL.createObjectURL === "function") {
+        localUrl = URL.createObjectURL(blob);
+        previewUrlsRef.current.add(localUrl);
+      }
+      setPendingMedia((prev) => [...prev, { ...res.data, local_preview_url: localUrl }]);
+      setShowVoiceRecorder(false);
+    } catch (err) {
+      showToast(errorMessage(err) || "Failed to upload voice message.", "error");
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleRemovePendingMedia = async (item: FeedMediaItem) => {
+    setPendingMedia((prev) => prev.filter((m) => m.id !== item.id));
+    if (item.local_preview_url) {
+      URL.revokeObjectURL(item.local_preview_url);
+      previewUrlsRef.current.delete(item.local_preview_url);
+    }
+    if (typeof feedApi.deleteMedia === "function") {
+      try {
+        await feedApi.deleteMedia(item.id);
+      } catch {
+        // Non-fatal staged cleanup error
+      }
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canReply || uploadingMedia || sendingMessage) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const pastedImages: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type && item.type.startsWith("image/") && !item.type.includes("svg")) {
+        const file = item.getAsFile();
+        if (file) {
+          pastedImages.push(new File([file], `screenshot_${Date.now()}.png`, { type: file.type }));
+        }
+      }
+    }
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      void handleAttachFiles(pastedImages);
+    }
+  };
+
   // Send message
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!canReply) return;
     const content = newMessageText.trim();
-    if (!content || !selectedConvId || sendingMessage) return;
+    const mediaIds = pendingMedia.map((m) => m.id);
+    if ((!content && mediaIds.length === 0) || !selectedConvId || sendingMessage || uploadingMedia) {
+      return;
+    }
     if (newMessageText.length > MAX_DIRECT_MESSAGE_LENGTH) {
       showToast(
         `Message content must not exceed ${MAX_DIRECT_MESSAGE_LENGTH.toLocaleString()} characters.`,
@@ -265,9 +432,15 @@ export function FeedDirectMessages({
 
     setSendingMessage(true);
     try {
-      const res = await feedApi.sendMessage(selectedConvId, content);
+      const res =
+        mediaIds.length > 0
+          ? await feedApi.sendMessage(selectedConvId, content, mediaIds)
+          : await feedApi.sendMessage(selectedConvId, content);
       setMessages((prev) => [...prev, res.data]);
       setNewMessageText("");
+      setPendingMedia([]);
+      setShowVoiceRecorder(false);
+      revokePreviewUrls();
       setTimeout(() => scrollToBottom(true), 50);
       void loadConversations(false);
     } catch (err) {
@@ -296,9 +469,11 @@ export function FeedDirectMessages({
     setEditingContent("");
   };
 
-  const handleSaveEdit = async (msgId: string) => {
+  const handleSaveEdit = async (msg: DirectMessage) => {
     const content = editingContent.trim();
-    if (!content || savingEdit) return;
+    const hasMedia =
+      (msg.attachments?.length || 0) > 0 || (msg.voice_notes?.length || 0) > 0;
+    if ((!content && !hasMedia) || savingEdit) return;
     if (editingContent.length > MAX_DIRECT_MESSAGE_LENGTH) {
       showToast(
         `Message content must not exceed ${MAX_DIRECT_MESSAGE_LENGTH.toLocaleString()} characters.`,
@@ -309,8 +484,8 @@ export function FeedDirectMessages({
 
     setSavingEdit(true);
     try {
-      const res = await feedApi.updateMessage(msgId, content);
-      setMessages((prev) => prev.map((m) => (m.id === msgId ? res.data : m)));
+      const res = await feedApi.updateMessage(msg.id, content);
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? res.data : m)));
       setEditingMessageId(null);
       setEditingContent("");
       showToast("Message updated.", "success");
@@ -398,8 +573,18 @@ export function FeedDirectMessages({
     conv?.other_participant?.full_name ||
     "Colleague";
 
-  const getPreviewText = (conv: Conversation) =>
-    conv.last_message?.content ?? conv.last_message_preview ?? null;
+  const getPreviewText = (conv: Conversation) => {
+    const text = conv.last_message?.content?.trim();
+    if (text) return text;
+    if (conv.last_message_preview) return conv.last_message_preview;
+    if (conv.last_message?.voice_notes && conv.last_message.voice_notes.length > 0) {
+      return "🎤 Voice message";
+    }
+    if (conv.last_message?.attachments && conv.last_message.attachments.length > 0) {
+      return `📎 ${conv.last_message.attachments[0].file_name}`;
+    }
+    return null;
+  };
 
   const getPreviewSenderId = (conv: Conversation) =>
     conv.last_message?.sender_id ?? conv.last_message_sender_id ?? null;
@@ -634,8 +819,13 @@ export function FeedDirectMessages({
                                 <button
                                   type="button"
                                   className="btn btn-sm btn-primary"
-                                  onClick={() => void handleSaveEdit(msg.id)}
-                                  disabled={savingEdit || !editingContent.trim()}
+                                  onClick={() => void handleSaveEdit(msg)}
+                                  disabled={
+                                    savingEdit ||
+                                    (!editingContent.trim() &&
+                                      (msg.attachments?.length || 0) === 0 &&
+                                      (msg.voice_notes?.length || 0) === 0)
+                                  }
                                 >
                                   {savingEdit ? "Saving..." : "Save"}
                                 </button>
@@ -643,7 +833,19 @@ export function FeedDirectMessages({
                             </div>
                           ) : (
                             <>
-                              <div className="feed-dm-bubble-text">{msg.content}</div>
+                              {msg.content && (
+                                <div className="feed-dm-bubble-text">{msg.content}</div>
+                              )}
+                              {((msg.voice_notes && msg.voice_notes.length > 0) ||
+                                (msg.attachments && msg.attachments.length > 0)) && (
+                                <div data-testid={`dm-msg-media-${msg.id}`}>
+                                  <FeedMediaGallery
+                                    attachments={msg.attachments}
+                                    voiceNotes={msg.voice_notes}
+                                    variant={isOwn ? "own-bubble" : "incoming-bubble"}
+                                  />
+                                </div>
+                              )}
                               <div className="feed-dm-bubble-meta">
                                 <span>{formatTime(msg.created_at)}</span>
                                 {msg.is_edited && <span className="feed-dm-edited-tag">(edited)</span>}
@@ -685,33 +887,118 @@ export function FeedDirectMessages({
 
             {/* Chat Composer Footer */}
             {canReply && (
-              <form onSubmit={handleSendMessage} className="feed-dm-chat-footer">
-                <textarea
-                  ref={messageInputRef}
-                  className="feed-dm-input"
-                  placeholder={`Write a private message to ${getOtherName(activeConv)}... (Enter to send, Shift+Enter for newline)`}
-                  value={newMessageText}
-                  onChange={(e) => setNewMessageText(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  rows={2}
-                  data-testid="dm-message-input"
+              <div className="feed-dm-chat-footer-wrap">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={FEED_ATTACHMENT_ACCEPT}
+                  onChange={(e) => {
+                    if (e.target.files) {
+                      void handleAttachFiles(e.target.files);
+                    }
+                  }}
+                  style={{ display: "none" }}
+                  data-testid="dm-file-input"
                 />
-                <button
-                  type="submit"
-                  className="feed-dm-send-btn"
-                  disabled={!newMessageText.trim() || sendingMessage}
-                  data-testid="dm-send-btn"
-                >
-                  {sendingMessage ? (
-                    <span>...</span>
-                  ) : (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <line x1="22" y1="2" x2="11" y2="13"></line>
-                      <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+
+                {showVoiceRecorder && (
+                  <div className="feed-dm-recorder-panel" data-testid="dm-voice-recorder">
+                    <VoiceNoteRecorder
+                      onRecordingComplete={(blob, dur) => void handleVoiceRecordingComplete(blob, dur)}
+                      onCancel={() => setShowVoiceRecorder(false)}
+                      isUploading={uploadingMedia}
+                    />
+                  </div>
+                )}
+
+                {pendingMedia.length > 0 && (
+                  <div className="feed-dm-pending-media" data-testid="dm-pending-media">
+                    <FeedMediaGallery
+                      attachments={pendingAttachments}
+                      voiceNotes={pendingVoiceNotes}
+                      variant="composer"
+                      onRemove={(item) => void handleRemovePendingMedia(item)}
+                      disabled={sendingMessage || uploadingMedia}
+                    />
+                  </div>
+                )}
+
+                {uploadingMedia && (
+                  <div style={{ padding: "6px 16px 0" }}>
+                    <span className="feed-media-uploading-note" data-testid="dm-uploading-media">
+                      Uploading media...
+                    </span>
+                  </div>
+                )}
+
+                <form onSubmit={handleSendMessage} className="feed-dm-chat-footer">
+                  <button
+                    type="button"
+                    className="feed-dm-media-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={
+                      sendingMessage || uploadingMedia || pendingMedia.length >= MAX_FEED_MEDIA_PER_ITEM
+                    }
+                    title="Attach file"
+                    aria-label="Attach file"
+                    data-testid="dm-attach-btn"
+                  >
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                     </svg>
-                  )}
-                </button>
-              </form>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`feed-dm-media-btn ${showVoiceRecorder ? "active" : ""}`}
+                    onClick={() => setShowVoiceRecorder((prev) => !prev)}
+                    disabled={
+                      sendingMessage || uploadingMedia || pendingMedia.length >= MAX_FEED_MEDIA_PER_ITEM
+                    }
+                    title={showVoiceRecorder ? "Close voice recorder" : "Record voice message"}
+                    aria-label={showVoiceRecorder ? "Close voice recorder" : "Record voice message"}
+                    data-testid="dm-voice-btn"
+                  >
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                      <line x1="12" y1="19" x2="12" y2="22" />
+                    </svg>
+                  </button>
+
+                  <textarea
+                    ref={messageInputRef}
+                    className="feed-dm-input"
+                    placeholder={`Write a private message to ${getOtherName(activeConv)}... (Enter to send, Shift+Enter for newline)`}
+                    value={newMessageText}
+                    onChange={(e) => setNewMessageText(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    onPaste={handlePaste}
+                    rows={2}
+                    data-testid="dm-message-input"
+                  />
+                  <button
+                    type="submit"
+                    className="feed-dm-send-btn"
+                    disabled={
+                      (!newMessageText.trim() && pendingMedia.length === 0) ||
+                      sendingMessage ||
+                      uploadingMedia
+                    }
+                    data-testid="dm-send-btn"
+                  >
+                    {sendingMessage ? (
+                      <span>...</span>
+                    ) : (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="22" y1="2" x2="11" y2="13"></line>
+                        <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                      </svg>
+                    )}
+                  </button>
+                </form>
+              </div>
             )}
           </>
         ) : (

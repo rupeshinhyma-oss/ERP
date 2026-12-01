@@ -10,12 +10,20 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.service import CurrentUser
+from app.common.storage import sanitize_filename
+from app.core.exceptions import BadRequestException
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
+from app.feed.media_validation import (
+    FEED_MAX_ATTACHMENT_BYTES,
+    FEED_MAX_VOICE_BYTES,
+    parse_byte_range_header,
+)
+from app.feed.models import FeedMediaKind
 from app.feed.rbac import require_feed_any_permission, require_feed_permission
 from app.feed.schemas import (
     ConversationCreate,
@@ -35,6 +43,126 @@ router = APIRouter(prefix="/feed", tags=["feed"])
 def get_feed_service(session: AsyncSession = Depends(get_db_session)) -> FeedService:
     """Dependency injection helper for FeedService."""
     return FeedService(session)
+
+
+# ==============================================================================
+# Feed Media (File Attachments & Voice Notes) Endpoints
+# ==============================================================================
+
+
+@router.post("/media/upload", summary="Upload an attachment or voice note for Feed", status_code=201)
+async def upload_feed_media(
+    request: Request,
+    file: UploadFile = File(...),
+    media_kind: str = Form(default="ATTACHMENT"),
+    scope: str = Form(default="POST"),
+    duration_seconds: int | None = Form(default=None),
+    service: FeedService = Depends(get_feed_service),
+    current_user: CurrentUser = Depends(
+        require_feed_any_permission("feed.interact", "feed.create", "feed.manage")
+    ),
+) -> dict:
+    is_voice = (media_kind or "").strip().upper() == FeedMediaKind.VOICE_NOTE.value
+    max_bytes = FEED_MAX_VOICE_BYTES if is_voice else FEED_MAX_ATTACHMENT_BYTES
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        limit_mb = max_bytes // (1024 * 1024)
+        label = "Voice note" if is_voice else "Attachment"
+        raise BadRequestException(f"{label} exceeds maximum allowed size ({limit_mb} MB).")
+
+    media = await service.upload_media(
+        actor=current_user,
+        filename=file.filename or ("voice_note.webm" if is_voice else "attachment.bin"),
+        content=content,
+        declared_content_type=file.content_type,
+        media_kind=media_kind,
+        scope=scope,
+        duration_seconds=duration_seconds,
+    )
+    return build_success_response(
+        data=media.model_dump(mode="json"),
+        request_id=getattr(request.state, "request_id", "-"),
+        message="Media uploaded successfully.",
+    )
+
+
+@router.get("/media/{media_id}", summary="Download or stream an authorized Feed attachment or voice note")
+async def download_feed_media(
+    media_id: uuid.UUID,
+    request: Request,
+    download: bool = Query(default=False, description="Set true to force attachment download disposition"),
+    service: FeedService = Depends(get_feed_service),
+    current_user: CurrentUser = Depends(require_feed_permission("feed.view")),
+) -> Response:
+    media, file_bytes = await service.get_media_for_download(actor=current_user, media_id=media_id)
+    safe_name = sanitize_filename(media.file_name or media.stored_name)
+    disposition_kind = "attachment" if download else "inline"
+    total_size = len(file_bytes)
+
+    base_headers = {
+        "Content-Disposition": f'{disposition_kind}; filename="{safe_name}"',
+        "Accept-Ranges": "bytes",
+        # Prevent GZipMiddleware from re-compressing binary audio/media or altering
+        # byte offsets/Content-Length on 200 and 206 Range responses.
+        "Content-Encoding": "identity",
+        "Cache-Control": "private, no-store, no-transform",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+    }
+
+    range_header = request.headers.get("range") or request.headers.get("Range")
+    if range_header:
+        parsed_range = parse_byte_range_header(range_header, total_size)
+        if parsed_range is None:
+            return Response(
+                content=b"",
+                status_code=416,
+                headers={
+                    **base_headers,
+                    "Content-Range": f"bytes */{total_size}",
+                    "Content-Length": "0",
+                },
+            )
+        start, end = parsed_range
+        chunk = file_bytes[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type=media.file_type or "application/octet-stream",
+            headers={
+                **base_headers,
+                "Content-Range": f"bytes {start}-{end}/{total_size}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+
+    return Response(
+        content=file_bytes,
+        status_code=200,
+        media_type=media.file_type or "application/octet-stream",
+        headers={
+            **base_headers,
+            "Content-Length": str(total_size),
+        },
+    )
+
+
+@router.delete("/media/{media_id}", summary="Delete a staged or own attached Feed media item")
+async def delete_feed_media(
+    request: Request,
+    media_id: uuid.UUID,
+    service: FeedService = Depends(get_feed_service),
+    current_user: CurrentUser = Depends(
+        require_feed_any_permission("feed.interact", "feed.create", "feed.manage")
+    ),
+) -> dict:
+    await service.delete_media(actor=current_user, media_id=media_id)
+    return build_success_response(
+        data={"id": str(media_id), "deleted": True},
+        request_id=getattr(request.state, "request_id", "-"),
+        message="Media deleted successfully.",
+    )
 
 
 # ==============================================================================

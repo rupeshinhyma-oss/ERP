@@ -20,6 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth.service import CurrentUser
+from app.common.storage import (
+    delete_stored_file,
+    read_private_file_bytes,
+    sanitize_filename,
+    save_uploaded_file,
+)
 from app.core.exceptions import (
     BadRequestException,
     ForbiddenException,
@@ -29,11 +35,19 @@ from app.core.exceptions import (
 from app.events.channels import user_channel
 from app.events.dispatcher import EventDispatcher
 from app.events.models import Event
+from app.feed.media_validation import (
+    FEED_MAX_MEDIA_PER_ITEM,
+    FEED_MAX_VOICE_DURATION_SECONDS,
+    validate_feed_media_upload,
+)
 from app.feed.models import (
     FeedAudienceType,
     FeedConversation,
     FeedConversationParticipant,
     FeedDirectMessage,
+    FeedMedia,
+    FeedMediaKind,
+    FeedMediaScope,
     FeedPost,
     FeedPostComment,
     FeedPostDepartment,
@@ -64,6 +78,7 @@ from app.feed.schemas import (
     FeedCommentRead,
     FeedCommentUpdate,
     FeedDepartmentRead,
+    FeedMediaRead,
     FeedPostCreate,
     FeedPostListResponse,
     FeedPostRead,
@@ -86,6 +101,15 @@ from app.users.models import User, UserStatus
 def _canonical_pair(u1: uuid.UUID, u2: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
     """Return deterministic ordered `(low_id, high_id)` matching PostgreSQL `MIN(uuid::text)`/`MAX(uuid::text)`."""
     return (u1, u2) if str(u1) < str(u2) else (u2, u1)
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    """Normalize offset-naive (SQLite) or offset-aware (PostgreSQL) datetimes to UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class FeedService:
@@ -405,6 +429,348 @@ class FeedService:
             )
         return evaluate_feed_permission(raw_perms, denies, "feed.manage")
 
+    @staticmethod
+    def _build_media_read(media: FeedMedia) -> FeedMediaRead:
+        return FeedMediaRead(
+            id=media.id,
+            media_kind=media.media_kind,
+            file_name=media.file_name,
+            file_type=media.file_type,
+            file_size=media.file_size,
+            duration_seconds=media.duration_seconds,
+            download_url=f"/api/v1/feed/media/{media.id}",
+            created_at=media.created_at,
+        )
+
+    @classmethod
+    def _split_media_items(
+        cls, media_items: Sequence[FeedMedia] | None
+    ) -> tuple[list[FeedMediaRead], list[FeedMediaRead]]:
+        attachments: list[FeedMediaRead] = []
+        voice_notes: list[FeedMediaRead] = []
+        for m in media_items or []:
+            if getattr(m, "deleted_at", None) is not None:
+                continue
+            dto = cls._build_media_read(m)
+            if m.media_kind == FeedMediaKind.VOICE_NOTE.value:
+                voice_notes.append(dto)
+            else:
+                attachments.append(dto)
+        return attachments, voice_notes
+
+    @staticmethod
+    def _format_media_preview(
+        content: str | None,
+        media_items: Sequence[FeedMedia] | None,
+        *,
+        max_len: int = 150,
+    ) -> str:
+        clean = (content or "").strip()
+        if clean:
+            return clean[:max_len] + ("..." if len(clean) > max_len else "")
+        active = [m for m in (media_items or []) if getattr(m, "deleted_at", None) is None]
+        voices = [m for m in active if m.media_kind == FeedMediaKind.VOICE_NOTE.value]
+        files = [m for m in active if m.media_kind != FeedMediaKind.VOICE_NOTE.value]
+        if voices and files:
+            return f"🎤 Voice note & 📎 {len(files)} attachment(s)"
+        if voices:
+            if len(voices) == 1:
+                dur = voices[0].duration_seconds
+                return f"🎤 Voice message ({dur}s)" if dur else "🎤 Voice message"
+            return f"🎤 {len(voices)} voice messages"
+        if files:
+            if len(files) == 1:
+                return f"📎 {files[0].file_name}"[:max_len]
+            return f"📎 {len(files)} attachments"
+        return ""
+
+    async def _claim_staged_media(
+        self,
+        actor_id: uuid.UUID,
+        media_ids: Sequence[uuid.UUID],
+        expected_scope: FeedMediaScope,
+    ) -> list[FeedMedia]:
+        """Validate and claim uploader-owned, unattached staged FeedMedia rows."""
+        unique_ids = list(dict.fromkeys(media_ids))
+        if not unique_ids:
+            return []
+        if len(unique_ids) > FEED_MAX_MEDIA_PER_ITEM:
+            raise ValidationException(
+                f"You can attach at most {FEED_MAX_MEDIA_PER_ITEM} files or voice notes at once."
+            )
+
+        stmt = select(FeedMedia).where(
+            FeedMedia.id.in_(unique_ids),
+            FeedMedia.deleted_at.is_(None),
+        )
+        found = list((await self.session.execute(stmt)).scalars().all())
+        by_id = {m.id: m for m in found}
+        if len(by_id) != len(unique_ids):
+            raise ValidationException("One or more uploaded attachments or voice notes could not be found.")
+
+        ordered: list[FeedMedia] = []
+        for mid in unique_ids:
+            media = by_id[mid]
+            if media.uploaded_by != actor_id:
+                raise ForbiddenException(
+                    "You can only attach files or voice notes that you uploaded."
+                )
+            if media.scope != expected_scope.value:
+                raise ValidationException(
+                    "One or more uploaded files belong to a different Feed module scope."
+                )
+            if media.post_id is not None or media.message_id is not None:
+                raise ValidationException(
+                    "One or more uploaded files are already attached to another post or message."
+                )
+            ordered.append(media)
+        return ordered
+
+    async def upload_media(
+        self,
+        *,
+        actor: CurrentUser,
+        filename: str,
+        content: bytes,
+        declared_content_type: str | None,
+        media_kind: str,
+        scope: str,
+        duration_seconds: int | None = None,
+    ) -> FeedMediaRead:
+        """Validate, store privately, and register a staged Feed attachment or voice note."""
+        try:
+            parsed_scope = FeedMediaScope(scope.strip().upper())
+        except ValueError as exc:
+            raise ValidationException(
+                "Invalid media scope. Must be 'POST' or 'DIRECT_MESSAGE'."
+            ) from exc
+
+        try:
+            parsed_kind = FeedMediaKind(media_kind.strip().upper())
+        except ValueError as exc:
+            raise ValidationException(
+                "Invalid media kind. Must be 'ATTACHMENT' or 'VOICE_NOTE'."
+            ) from exc
+
+        if parsed_scope == FeedMediaScope.POST:
+            await self._require_permission(actor, "feed.create")
+        else:
+            await self._require_permission(actor, "feed.interact")
+
+        resolved_duration: int | None = None
+        if parsed_kind == FeedMediaKind.VOICE_NOTE and duration_seconds is not None:
+            if duration_seconds < 0 or duration_seconds > FEED_MAX_VOICE_DURATION_SECONDS:
+                raise ValidationException(
+                    f"Voice note duration must be between 0 and {FEED_MAX_VOICE_DURATION_SECONDS} seconds."
+                )
+            resolved_duration = int(duration_seconds)
+
+        orig_name = (filename or "").strip() or (
+            "voice_note.webm" if parsed_kind == FeedMediaKind.VOICE_NOTE else "attachment.bin"
+        )
+        canonical_mime, allowed_exts, max_bytes = validate_feed_media_upload(
+            filename=orig_name,
+            content=content,
+            media_kind=parsed_kind,
+            declared_content_type=declared_content_type,
+        )
+
+        storage_ref, stored_name = await save_uploaded_file(
+            content=content,
+            original_filename=orig_name,
+            bucket="feed-attachments",
+            local_subfolder="feed",
+            content_type=canonical_mime,
+            allowed_extensions=allowed_exts,
+            max_size=max_bytes,
+        )
+
+        clean_display_name = sanitize_filename(orig_name)
+        media = FeedMedia(
+            id=uuid.uuid4(),
+            uploaded_by=actor.id,
+            scope=parsed_scope.value,
+            post_id=None,
+            message_id=None,
+            media_kind=parsed_kind.value,
+            file_name=clean_display_name,
+            stored_name=stored_name,
+            storage_ref=storage_ref,
+            file_type=canonical_mime,
+            file_size=len(content),
+            duration_seconds=resolved_duration,
+        )
+        self.session.add(media)
+        await self.session.flush()
+        await self.session.commit()
+        return self._build_media_read(media)
+
+    async def get_media_for_download(
+        self, actor: CurrentUser, media_id: uuid.UUID
+    ) -> tuple[FeedMedia, bytes]:
+        """
+        Authorize entity-level access to a Feed attachment or voice note and
+        load its bytes from private storage.
+
+        - Announcement media: strictly enforces ``_can_actor_view_post`` (audience,
+          draft author isolation, non-deleted status, and ``deny:feed.view``).
+        - Direct message media: strictly enforces conversation participant isolation.
+        - Staged unattached media: strictly uploader-only.
+        """
+        await self._require_permission(actor, "feed.view")
+
+        media = (
+            await self.session.execute(
+                select(FeedMedia).where(
+                    FeedMedia.id == media_id,
+                    FeedMedia.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if not media:
+            raise NotFoundException("Media attachment not found.")
+
+        if media.post_id is not None:
+            post_stmt = (
+                select(FeedPost)
+                .where(FeedPost.id == media.post_id, FeedPost.deleted_at.is_(None))
+                .options(
+                    selectinload(FeedPost.recipients),
+                    selectinload(FeedPost.targeted_departments),
+                )
+            )
+            post = (await self.session.execute(post_stmt)).scalar_one_or_none()
+            if not post:
+                raise NotFoundException("Media attachment not found.")
+            if not await self._can_actor_view_post(actor, post):
+                raise ForbiddenException("You do not have access to this announcement attachment.")
+        elif media.message_id is not None:
+            msg = (
+                await self.session.execute(
+                    select(FeedDirectMessage).where(
+                        FeedDirectMessage.id == media.message_id,
+                        FeedDirectMessage.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if not msg:
+                raise NotFoundException("Media attachment not found.")
+            conv_stmt = (
+                select(FeedConversation)
+                .where(
+                    FeedConversation.id == msg.conversation_id,
+                    FeedConversation.deleted_at.is_(None),
+                )
+                .options(selectinload(FeedConversation.participants))
+            )
+            conv = (await self.session.execute(conv_stmt)).scalar_one_or_none()
+            if not conv:
+                raise NotFoundException("Media attachment not found.")
+            if not any(p.user_id == actor.id for p in (conv.participants or [])):
+                raise ForbiddenException("You do not have access to this private attachment.")
+        else:
+            if media.uploaded_by != actor.id:
+                raise ForbiddenException("You do not have access to this uploaded file.")
+
+        file_bytes = await read_private_file_bytes("feed-attachments", "feed", media.stored_name)
+        if file_bytes is None:
+            raise NotFoundException("Media file not found in private storage.")
+        return media, file_bytes
+
+    async def delete_media(self, actor: CurrentUser, media_id: uuid.UUID) -> None:
+        """Delete a staged upload (uploader-only) or detach/remove media from own post/DM."""
+        media = (
+            await self.session.execute(
+                select(FeedMedia).where(
+                    FeedMedia.id == media_id,
+                    FeedMedia.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if not media:
+            raise NotFoundException("Media attachment not found.")
+
+        now_utc = datetime.now(timezone.utc)
+        storage_ref = media.storage_ref
+
+        if media.post_id is None and media.message_id is None:
+            required_perm = "feed.create" if media.scope == FeedMediaScope.POST.value else "feed.interact"
+            await self._require_permission(actor, required_perm)
+            if media.uploaded_by != actor.id:
+                raise ForbiddenException("You can only delete files that you uploaded.")
+            media.deleted_at = now_utc
+            await self.session.commit()
+        elif media.post_id is not None:
+            await self._require_permission(actor, "feed.create")
+            post = (
+                await self.session.execute(
+                    select(FeedPost)
+                    .where(FeedPost.id == media.post_id, FeedPost.deleted_at.is_(None))
+                    .options(selectinload(FeedPost.media_items))
+                )
+            ).scalar_one_or_none()
+            if not post:
+                raise NotFoundException("Feed post not found.")
+            if post.author_id != actor.id:
+                raise ForbiddenException("Only the author can remove attachments from this announcement.")
+            remaining_media = [
+                m for m in (post.media_items or []) if m.deleted_at is None and m.id != media.id
+            ]
+            if not (post.content or "").strip() and not remaining_media:
+                raise ValidationException(
+                    "Cannot remove the last attachment from an announcement without text content."
+                )
+            media.deleted_at = now_utc
+            post.updated_at = now_utc
+            await self.session.commit()
+        else:
+            await self._require_permission(actor, "feed.interact")
+            msg = (
+                await self.session.execute(
+                    select(FeedDirectMessage)
+                    .where(
+                        FeedDirectMessage.id == media.message_id,
+                        FeedDirectMessage.deleted_at.is_(None),
+                    )
+                    .options(selectinload(FeedDirectMessage.media_items))
+                )
+            ).scalar_one_or_none()
+            if not msg:
+                raise NotFoundException("Message not found.")
+            if msg.sender_id != actor.id:
+                raise ForbiddenException("Only the sender can remove attachments from this message.")
+            conv = (
+                await self.session.execute(
+                    select(FeedConversation)
+                    .where(
+                        FeedConversation.id == msg.conversation_id,
+                        FeedConversation.deleted_at.is_(None),
+                    )
+                    .with_for_update()
+                    .options(selectinload(FeedConversation.participants))
+                )
+            ).scalar_one_or_none()
+            if not conv or not any(p.user_id == actor.id for p in (conv.participants or [])):
+                raise ForbiddenException("You do not have access to this conversation.")
+            remaining_media = [
+                m for m in (msg.media_items or []) if m.deleted_at is None and m.id != media.id
+            ]
+            if not (msg.content or "").strip() and not remaining_media:
+                raise ValidationException(
+                    "Cannot remove the last attachment from a message without text content."
+                )
+            media.deleted_at = now_utc
+            msg.updated_at = now_utc
+            await self.session.flush()
+            await self._recompute_conversation_preview_and_unread(conv)
+            await self.session.commit()
+
+        await delete_stored_file(
+            storage_ref,
+            allowed_buckets={"feed-attachments"},
+            allowed_local_subfolders={"feed"},
+        )
+
     def _build_post_read(
         self,
         post: FeedPost,
@@ -455,6 +821,10 @@ class FeedService:
             else []
         )
 
+        attachments_read, voice_notes_read = self._split_media_items(
+            getattr(post, "media_items", None)
+        )
+
         return FeedPostRead(
             id=post.id,
             author_id=post.author_id,
@@ -468,6 +838,8 @@ class FeedService:
             updated_at=post.updated_at,
             targeted_departments=dept_reads,
             recipients=recipients_read,
+            attachments=attachments_read,
+            voice_notes=voice_notes_read,
             is_author=(post.author_id == actor.id),
             can_edit=self._can_actor_edit_post(post, actor, raw_perms, denies),
             can_delete=self._can_actor_delete_post(post, actor, raw_perms, denies),
@@ -693,7 +1065,22 @@ class FeedService:
             else:
                 raw_title = f"Announcement: {post.title}" if post.title else "New Company Announcement"
             title = raw_title[:255]
-            snippet = post.content[:120] + ("..." if len(post.content) > 120 else "")
+            if (post.content or "").strip():
+                snippet = post.content[:120] + ("..." if len(post.content) > 120 else "")
+            else:
+                media_rows = list(
+                    (
+                        await self.session.execute(
+                            select(FeedMedia).where(
+                                FeedMedia.post_id == post.id,
+                                FeedMedia.deleted_at.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                snippet = self._format_media_preview("", media_rows, max_len=120) or "New announcement"
             await self._batch_create_notifications(
                 user_ids=list(target_user_ids),
                 notif_type="feed_announcement",
@@ -776,6 +1163,7 @@ class FeedService:
                 selectinload(FeedPost.author),
                 selectinload(FeedPost.recipients).selectinload(FeedPostRecipient.recipient),
                 selectinload(FeedPost.targeted_departments).selectinload(FeedPostDepartment.department),
+                selectinload(FeedPost.media_items),
             )
         )
         post = (await self.session.execute(stmt)).scalar_one_or_none()
@@ -796,9 +1184,10 @@ class FeedService:
     async def create_post(self, actor: CurrentUser, data: FeedPostCreate) -> FeedPostRead:
         """Create a draft or published announcement with strict explicit vs department separation."""
         content_clean = data.content.strip() if data.content else ""
-        if not content_clean:
+        media_ids = list(dict.fromkeys(data.media_ids or []))
+        if not content_clean and not media_ids:
             raise ValidationException("Post content cannot be empty.")
-        if len(data.content) > MAX_FEED_POST_CONTENT_LENGTH:
+        if data.content and len(data.content) > MAX_FEED_POST_CONTENT_LENGTH:
             raise ValidationException(
                 f"Post content must not exceed {MAX_FEED_POST_CONTENT_LENGTH:,} characters."
             )
@@ -824,6 +1213,12 @@ class FeedService:
             )
         published_at = now_utc if post_status == FeedPostStatus.PUBLISHED.value else None
 
+        claimed_media: list[FeedMedia] = []
+        if media_ids:
+            claimed_media = await self._claim_staged_media(
+                actor.id, media_ids, FeedMediaScope.POST
+            )
+
         post = FeedPost(
             author_id=actor.id,
             title=data.title.strip() if data.title and data.title.strip() else None,
@@ -834,6 +1229,9 @@ class FeedService:
         )
         self.session.add(post)
         await self.session.flush()
+
+        for media in claimed_media:
+            media.post_id = post.id
 
         if audience_type == FeedAudienceType.SELECTED.value:
             validated_depts, _, _ = await self._resolve_targeted_audience(
@@ -930,6 +1328,7 @@ class FeedService:
                 selectinload(FeedPost.author),
                 selectinload(FeedPost.recipients).selectinload(FeedPostRecipient.recipient),
                 selectinload(FeedPost.targeted_departments).selectinload(FeedPostDepartment.department),
+                selectinload(FeedPost.media_items),
             )
         )
         posts = list((await self.session.execute(items_stmt)).scalars().all())
@@ -967,6 +1366,7 @@ class FeedService:
                 selectinload(FeedPost.author),
                 selectinload(FeedPost.recipients).selectinload(FeedPostRecipient.recipient),
                 selectinload(FeedPost.targeted_departments).selectinload(FeedPostDepartment.department),
+                selectinload(FeedPost.media_items),
             )
         )
         post = (await self.session.execute(stmt)).scalar_one_or_none()
@@ -990,15 +1390,11 @@ class FeedService:
     async def update_post(
         self, actor: CurrentUser, post_id: uuid.UUID, data: FeedPostUpdate
     ) -> FeedPostRead:
-        """Update own post details, explicit recipients, departments, or publication state."""
-        if data.content is not None:
-            content_clean = data.content.strip()
-            if not content_clean:
-                raise ValidationException("Post content cannot be empty.")
-            if len(data.content) > MAX_FEED_POST_CONTENT_LENGTH:
-                raise ValidationException(
-                    f"Post content must not exceed {MAX_FEED_POST_CONTENT_LENGTH:,} characters."
-                )
+        """Update own post details, media attachments, departments, or publication state."""
+        if data.content is not None and len(data.content) > MAX_FEED_POST_CONTENT_LENGTH:
+            raise ValidationException(
+                f"Post content must not exceed {MAX_FEED_POST_CONTENT_LENGTH:,} characters."
+            )
 
         if data.recipient_ids:
             raise ValidationException(
@@ -1015,6 +1411,7 @@ class FeedService:
                 selectinload(FeedPost.author),
                 selectinload(FeedPost.recipients).selectinload(FeedPostRecipient.recipient),
                 selectinload(FeedPost.targeted_departments).selectinload(FeedPostDepartment.department),
+                selectinload(FeedPost.media_items),
             )
         )
         post = (await self.session.execute(stmt)).scalar_one_or_none()
@@ -1024,6 +1421,32 @@ class FeedService:
         if post.author_id != actor.id:
             raise ForbiddenException("Only the author can edit this post.")
 
+        now_utc = datetime.now(timezone.utc)
+        existing_active_media = [
+            m for m in (post.media_items or []) if getattr(m, "deleted_at", None) is None
+        ]
+        remove_id_set = set(data.remove_media_ids or [])
+        to_remove = [m for m in existing_active_media if m.id in remove_id_set]
+        remaining_existing = [m for m in existing_active_media if m.id not in remove_id_set]
+
+        add_ids = list(dict.fromkeys(data.add_media_ids or []))
+        if len(remaining_existing) + len(add_ids) > FEED_MAX_MEDIA_PER_ITEM:
+            raise ValidationException(
+                f"An announcement can have at most {FEED_MAX_MEDIA_PER_ITEM} files or voice notes."
+            )
+
+        next_content = (
+            data.content.strip() if data.content is not None else (post.content or "").strip()
+        )
+        if not next_content and not remaining_existing and not add_ids:
+            raise ValidationException("Post content cannot be empty.")
+
+        claimed_new_media: list[FeedMedia] = []
+        if add_ids:
+            claimed_new_media = await self._claim_staged_media(
+                actor.id, add_ids, FeedMediaScope.POST
+            )
+
         prev_status = post.status
         prev_audience = post.audience_type
 
@@ -1031,9 +1454,15 @@ class FeedService:
             post.title = data.title.strip() if data.title.strip() else None
 
         if data.content is not None:
-            post.content = data.content.strip()
+            post.content = next_content
 
-        now_utc = datetime.now(timezone.utc)
+        removed_storage_refs: list[str] = []
+        for rem in to_remove:
+            rem.deleted_at = now_utc
+            removed_storage_refs.append(rem.storage_ref)
+        for added in claimed_new_media:
+            added.post_id = post.id
+
         if data.status is not None:
             new_status = data.status.value if isinstance(data.status, FeedPostStatus) else data.status
             if new_status == FeedPostStatus.PUBLISHED.value and post.published_at is None:
@@ -1103,6 +1532,13 @@ class FeedService:
 
         await self.session.commit()
 
+        for ref in removed_storage_refs:
+            await delete_stored_file(
+                ref,
+                allowed_buckets={"feed-attachments"},
+                allowed_local_subfolders={"feed"},
+            )
+
         if post.status == FeedPostStatus.PUBLISHED.value and (
             prev_status == FeedPostStatus.DRAFT.value or audience_modified
         ):
@@ -1144,7 +1580,13 @@ class FeedService:
             if post.status != FeedPostStatus.PUBLISHED.value or not await self._can_actor_view_post(actor, post):
                 raise ForbiddenException("You do not have access to moderate this private or unpublished post.")
 
-        post.deleted_at = datetime.now(timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        post.deleted_at = now_utc
+        await self.session.execute(
+            update(FeedMedia)
+            .where(FeedMedia.post_id == post.id, FeedMedia.deleted_at.is_(None))
+            .values(deleted_at=now_utc)
+        )
         await self._redact_post_notifications(post.id)
         await self.session.commit()
 
@@ -1713,8 +2155,8 @@ class FeedService:
                 user_dept_map[uid] = rname
         return user_dept_map
 
-    @staticmethod
-    def _build_direct_message_read(m: FeedDirectMessage, actor_id: uuid.UUID) -> DirectMessageRead:
+    @classmethod
+    def _build_direct_message_read(cls, m: FeedDirectMessage, actor_id: uuid.UUID) -> DirectMessageRead:
         sender_author = FeedAuthorRead(
             id=m.sender.id,
             display_name=m.sender.display_name,
@@ -1722,6 +2164,9 @@ class FeedService:
             email=m.sender.email,
             employee_code=m.sender.employee_code,
             profile_picture_url=m.sender.profile_picture_url,
+        )
+        attachments_read, voice_notes_read = cls._split_media_items(
+            getattr(m, "media_items", None)
         )
         return DirectMessageRead(
             id=m.id,
@@ -1731,8 +2176,14 @@ class FeedService:
             sender_display_name=m.sender.display_name or m.sender.full_name,
             sender_email=m.sender.email,
             content=m.content,
+            attachments=attachments_read,
+            voice_notes=voice_notes_read,
             is_sender=(m.sender_id == actor_id),
-            is_edited=bool(m.updated_at is not None and m.created_at is not None and m.updated_at > m.created_at),
+            is_edited=bool(
+                m.updated_at is not None
+                and m.created_at is not None
+                and _as_utc(m.updated_at) > _as_utc(m.created_at)
+            ),
             created_at=m.created_at,
             updated_at=m.updated_at,
         )
@@ -2014,8 +2465,9 @@ class FeedService:
             raise ForbiddenException("You do not have access to this conversation.")
 
         now_utc = datetime.now(timezone.utc)
-        if conv.last_message_at is not None and now_utc < conv.last_message_at:
-            now_utc = conv.last_message_at
+        last_msg_utc = _as_utc(conv.last_message_at)
+        if last_msg_utc is not None and now_utc < last_msg_utc:
+            now_utc = last_msg_utc
 
         await self.session.execute(
             update(FeedConversationParticipant)
@@ -2043,7 +2495,10 @@ class FeedService:
             .order_by(FeedDirectMessage.created_at.asc(), FeedDirectMessage.id.asc())
             .offset((max(1, page) - 1) * bounded_size)
             .limit(bounded_size)
-            .options(selectinload(FeedDirectMessage.sender))
+            .options(
+                selectinload(FeedDirectMessage.sender),
+                selectinload(FeedDirectMessage.media_items),
+            )
         )
         messages = list((await self.session.execute(msg_stmt)).scalars().all())
         items = [self._build_direct_message_read(m, actor.id) for m in messages]
@@ -2053,13 +2508,15 @@ class FeedService:
         self, actor: CurrentUser, conversation_id: uuid.UUID, data: DirectMessageCreate
     ) -> DirectMessageRead:
         """
-        Send a private message with atomic PostgreSQL `unread_count` increments
-        and linearizable ordering against concurrent `mark_conversation_read`.
+        Send a private message (text, attachments, and/or voice notes) with atomic
+        PostgreSQL `unread_count` increments and linearizable ordering against
+        concurrent `mark_conversation_read`.
         """
         clean_content = data.content.strip() if data.content else ""
-        if not clean_content:
+        media_ids = list(dict.fromkeys(data.media_ids or []))
+        if not clean_content and not media_ids:
             raise ValidationException("Message content cannot be empty.")
-        if len(data.content) > MAX_DIRECT_MESSAGE_LENGTH:
+        if data.content and len(data.content) > MAX_DIRECT_MESSAGE_LENGTH:
             raise ValidationException(
                 f"Message content must not exceed {MAX_DIRECT_MESSAGE_LENGTH:,} characters."
             )
@@ -2083,11 +2540,18 @@ class FeedService:
         if not is_participant:
             raise ForbiddenException("You do not have access to this conversation.")
 
+        claimed_media: list[FeedMedia] = []
+        if media_ids:
+            claimed_media = await self._claim_staged_media(
+                actor.id, media_ids, FeedMediaScope.DIRECT_MESSAGE
+            )
+
         now_utc = datetime.now(timezone.utc)
-        max_existing_ts = conv.last_message_at
+        max_existing_ts = _as_utc(conv.last_message_at)
         for p in conv.participants or []:
-            if p.last_read_at is not None and (max_existing_ts is None or p.last_read_at >= max_existing_ts):
-                max_existing_ts = p.last_read_at
+            part_read_utc = _as_utc(p.last_read_at)
+            if part_read_utc is not None and (max_existing_ts is None or part_read_utc >= max_existing_ts):
+                max_existing_ts = part_read_utc
         if max_existing_ts is not None and now_utc <= max_existing_ts:
             now_utc = max_existing_ts + timedelta(microseconds=1)
 
@@ -2101,8 +2565,13 @@ class FeedService:
         self.session.add(message)
         await self.session.flush()
 
+        for media in claimed_media:
+            media.message_id = message.id
+
         conv.last_message_at = now_utc
-        conv.last_message_preview = clean_content[:150]
+        conv.last_message_preview = self._format_media_preview(
+            clean_content, claimed_media, max_len=150
+        )
         conv.last_message_sender_id = actor.id
         conv.updated_at = now_utc
 
@@ -2121,7 +2590,7 @@ class FeedService:
         ]
         await self.session.commit()
 
-        # Notify eligible recipient(s) without embedding confidential DM plaintext
+        # Notify eligible recipient(s) without embedding confidential DM plaintext or filenames
         allowed_notify_ids = await self._filter_users_with_feed_view(set(recipient_ids_to_notify))
         if allowed_notify_ids:
             sender_name = (
@@ -2129,13 +2598,22 @@ class FeedService:
                 or getattr(actor, "full_name", None)
                 or getattr(actor, "username", "A colleague")
             )
+            has_voice = any(m.media_kind == FeedMediaKind.VOICE_NOTE.value for m in claimed_media)
+            has_att = any(m.media_kind != FeedMediaKind.VOICE_NOTE.value for m in claimed_media)
+            if not clean_content and has_voice and not has_att:
+                notif_body = f"{sender_name} sent you a private voice message."
+            elif not clean_content and has_att and not has_voice:
+                notif_body = f"{sender_name} sent you a private attachment."
+            else:
+                notif_body = f"{sender_name} sent you a private message."
+
             conv_link = f"/feed?tab=messages&conversation_id={conversation_id}"
             try:
                 await self._batch_create_notifications(
                     user_ids=list(allowed_notify_ids),
                     notif_type="feed_message",
                     title=f"New message from {sender_name}",
-                    message=f"{sender_name} sent you a private message.",
+                    message=notif_body,
                     link=conv_link,
                 )
             except Exception:
@@ -2144,7 +2622,10 @@ class FeedService:
         m_stmt = (
             select(FeedDirectMessage)
             .where(FeedDirectMessage.id == message.id)
-            .options(selectinload(FeedDirectMessage.sender))
+            .options(
+                selectinload(FeedDirectMessage.sender),
+                selectinload(FeedDirectMessage.media_items),
+            )
         )
         m_loaded = (await self.session.execute(m_stmt)).scalar_one()
         return self._build_direct_message_read(m_loaded, actor.id)
@@ -2159,11 +2640,14 @@ class FeedService:
             )
             .order_by(FeedDirectMessage.created_at.desc(), FeedDirectMessage.id.desc())
             .limit(1)
+            .options(selectinload(FeedDirectMessage.media_items))
         )
         latest = (await self.session.execute(latest_stmt)).scalar_one_or_none()
         if latest is not None:
             conv.last_message_at = latest.created_at
-            conv.last_message_preview = latest.content[:150]
+            conv.last_message_preview = self._format_media_preview(
+                latest.content, getattr(latest, "media_items", None), max_len=150
+            )
             conv.last_message_sender_id = latest.sender_id
         else:
             conv.last_message_at = None
@@ -2191,9 +2675,7 @@ class FeedService:
     ) -> DirectMessageRead:
         """Edit own private message and synchronize `last_message_preview` if needed."""
         clean_content = data.content.strip() if data.content else ""
-        if not clean_content:
-            raise ValidationException("Message content cannot be empty.")
-        if len(data.content) > MAX_DIRECT_MESSAGE_LENGTH:
+        if data.content and len(data.content) > MAX_DIRECT_MESSAGE_LENGTH:
             raise ValidationException(
                 f"Message content must not exceed {MAX_DIRECT_MESSAGE_LENGTH:,} characters."
             )
@@ -2203,7 +2685,10 @@ class FeedService:
         stmt = (
             select(FeedDirectMessage)
             .where(FeedDirectMessage.id == message_id, FeedDirectMessage.deleted_at.is_(None))
-            .options(selectinload(FeedDirectMessage.sender))
+            .options(
+                selectinload(FeedDirectMessage.sender),
+                selectinload(FeedDirectMessage.media_items),
+            )
         )
         msg = (await self.session.execute(stmt)).scalar_one_or_none()
         if not msg:
@@ -2211,6 +2696,12 @@ class FeedService:
 
         if msg.sender_id != actor.id:
             raise ForbiddenException("Only the sender can edit this message.")
+
+        active_media = [
+            m for m in (getattr(msg, "media_items", None) or []) if getattr(m, "deleted_at", None) is None
+        ]
+        if not clean_content and not active_media:
+            raise ValidationException("Message content cannot be empty.")
 
         conv_stmt = (
             select(FeedConversation)
@@ -2228,8 +2719,9 @@ class FeedService:
             raise ForbiddenException("You do not have access to this conversation.")
 
         now_utc = datetime.now(timezone.utc)
-        if now_utc <= msg.created_at:
-            now_utc = msg.created_at + timedelta(microseconds=1)
+        msg_created_utc = _as_utc(msg.created_at)
+        if msg_created_utc is not None and now_utc <= msg_created_utc:
+            now_utc = msg_created_utc + timedelta(microseconds=1)
         msg.content = clean_content
         msg.updated_at = now_utc
         await self.session.flush()
@@ -2273,7 +2765,13 @@ class FeedService:
         if not any(p.user_id == actor.id for p in (conv.participants or [])):
             raise ForbiddenException("You do not have access to this conversation.")
 
-        msg.deleted_at = datetime.now(timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        msg.deleted_at = now_utc
+        await self.session.execute(
+            update(FeedMedia)
+            .where(FeedMedia.message_id == msg.id, FeedMedia.deleted_at.is_(None))
+            .values(deleted_at=now_utc)
+        )
         await self.session.flush()
 
         await self._recompute_conversation_preview_and_unread(conv)
@@ -2305,8 +2803,9 @@ class FeedService:
             raise ForbiddenException("You do not have access to this conversation.")
 
         now_utc = datetime.now(timezone.utc)
-        if conv.last_message_at is not None and now_utc < conv.last_message_at:
-            now_utc = conv.last_message_at
+        last_msg_utc = _as_utc(conv.last_message_at)
+        if last_msg_utc is not None and now_utc < last_msg_utc:
+            now_utc = last_msg_utc
 
         await self.session.execute(
             update(FeedConversationParticipant)

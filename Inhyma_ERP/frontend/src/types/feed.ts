@@ -6,9 +6,27 @@ export const MAX_FEED_POST_TITLE_LENGTH = 255;
 export const MAX_FEED_POST_CONTENT_LENGTH = 20000;
 export const MAX_FEED_COMMENT_LENGTH = 5000;
 export const MAX_DIRECT_MESSAGE_LENGTH = 5000;
+export const MAX_FEED_MEDIA_PER_ITEM = 10;
+export const MAX_FEED_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+export const MAX_FEED_VOICE_BYTES = 10 * 1024 * 1024;
 
 export type FeedAudienceType = "ALL" | "SELECTED";
 export type FeedPostStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+export type FeedMediaKind = "ATTACHMENT" | "VOICE_NOTE";
+export type FeedMediaScope = "POST" | "DIRECT_MESSAGE";
+
+export interface FeedMediaItem {
+  id: string;
+  media_kind: FeedMediaKind;
+  file_name: string;
+  file_type: string;
+  file_size: number;
+  duration_seconds?: number | null;
+  download_url: string;
+  created_at?: string;
+  /** Client-only instant local blob preview URL prior to submission */
+  local_preview_url?: string;
+}
 
 export interface FeedAuthor {
   id: string;
@@ -116,6 +134,8 @@ export interface FeedPost {
   updated_at: string;
   targeted_departments?: FeedDepartmentRead[];
   recipients: FeedRecipient[];
+  attachments?: FeedMediaItem[];
+  voice_notes?: FeedMediaItem[];
   is_author?: boolean;
   can_edit?: boolean;
   can_delete?: boolean;
@@ -150,6 +170,7 @@ export interface FeedPostCreatePayload {
   audience_type: FeedAudienceType;
   status?: FeedPostStatus;
   department_ids?: string[];
+  media_ids?: string[];
 }
 
 export interface FeedPostUpdatePayload {
@@ -158,6 +179,8 @@ export interface FeedPostUpdatePayload {
   audience_type?: FeedAudienceType;
   status?: FeedPostStatus;
   department_ids?: string[];
+  add_media_ids?: string[];
+  remove_media_ids?: string[];
 }
 
 export interface ConversationParticipant {
@@ -179,6 +202,8 @@ export interface DirectMessage {
   sender_display_name?: string | null;
   sender_email?: string | null;
   content: string;
+  attachments?: FeedMediaItem[];
+  voice_notes?: FeedMediaItem[];
   is_edited: boolean;
   is_sender: boolean;
   created_at: string;

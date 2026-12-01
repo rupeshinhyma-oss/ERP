@@ -150,7 +150,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.sales.models import DiscountPayment
         from app.suppliers.models import Supplier, SupplierContact
         from app.purchase.models import LocalPurchase, LocalPurchaseItem, ImportPurchase, ImportPurchaseItem
-        from app.feed.models import FeedConversation, FeedConversationParticipant, FeedDirectMessage
+        from app.feed.models import FeedConversation, FeedConversationParticipant, FeedDirectMessage, FeedMedia
         from app.masters.products.models import ProductSpecificationDocument
         from app.technical_tasks.models import TechnicalTaskLog
         from app.financial_planning.models import FinancialPlanningEntry
@@ -212,6 +212,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             FeedConversation.__table__,
             FeedConversationParticipant.__table__,
             FeedDirectMessage.__table__,
+            FeedMedia.__table__,
             ProductSpecificationDocument.__table__,
             TechnicalTaskLog.__table__,
             FinancialPlanningEntry.__table__,
@@ -494,12 +495,18 @@ def create_application() -> FastAPI:
         clean_sub = sanitize_filename(subfolder)
         clean_file = sanitize_filename(filename)
 
-        # Confidential HRMS expense receipts and leave attachments require entity-level authorization
-        # and must not be exposed via a generic any-authenticated-user download route.
+        # Confidential HRMS expense receipts, leave attachments, and Feed attachments/voice notes
+        # require entity-level authorization (announcement audience or DM participant isolation)
+        # and must never be exposed via a generic subfolder-level download route.
         if clean_sub in ("expenses", "leave"):
             raise HTTPException(
                 status_code=403,
                 detail="Confidential HRMS attachments must be accessed via the authorized HRMS endpoint.",
+            )
+        if clean_sub == "feed":
+            raise HTTPException(
+                status_code=403,
+                detail="Feed attachments and voice notes must be accessed via the authorized Feed media endpoint.",
             )
 
         required_perms = _PRIVATE_SUBFOLDER_PERMS.get(clean_sub)
@@ -533,8 +540,9 @@ def create_application() -> FastAPI:
             },
         )
 
-    # Private expense receipts directory (never mounted publicly)
+    # Private expense receipts & Feed media directories (never mounted publicly)
     (uploads_dir / "private" / "expenses").mkdir(parents=True, exist_ok=True)
+    (uploads_dir / "private" / "feed").mkdir(parents=True, exist_ok=True)
 
     # Public static uploads for product images, supplier media, and branding logos only
     (uploads_dir / "branding").mkdir(parents=True, exist_ok=True)

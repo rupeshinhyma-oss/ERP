@@ -2,10 +2,13 @@
  * Inhyma ERP — Feed & Broadcast Messaging API Client
  */
 
-import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api";
+import { apiGet, apiPost, apiPostMultipart, apiDownloadBlob, apiPatch, apiDelete } from "@/lib/api";
 import type {
   FeedPost,
   FeedPostListResponse,
+  FeedMediaItem,
+  FeedMediaKind,
+  FeedMediaScope,
   EligibleRecipient,
   EligibleDepartment,
   FeedPostCreatePayload,
@@ -20,6 +23,17 @@ import type {
   DirectMessage,
   DirectMessageListResponse,
 } from "@/types/feed";
+
+export function inferVoiceFileName(mimeType?: string): string {
+  const norm = (mimeType || "").split(";")[0].trim().toLowerCase();
+  const stamp = Date.now();
+  if (norm === "audio/ogg") return `voice_note_${stamp}.ogg`;
+  if (norm === "audio/mp4" || norm === "video/mp4") return `voice_note_${stamp}.m4a`;
+  if (norm === "audio/mpeg") return `voice_note_${stamp}.mp3`;
+  if (norm === "audio/wav" || norm === "audio/x-wav") return `voice_note_${stamp}.wav`;
+  if (norm === "audio/aac") return `voice_note_${stamp}.aac`;
+  return `voice_note_${stamp}.webm`;
+}
 
 export const feedApi = {
   /**
@@ -177,10 +191,61 @@ export const feedApi = {
   },
 
   /**
-   * Send a private direct message.
+   * Send a private direct message (text and/or attached media/voice notes).
    */
-  async sendMessage(conversationId: string, content: string) {
-    return apiPost<DirectMessage>(`/feed/conversations/${conversationId}/messages`, { content });
+  async sendMessage(conversationId: string, content: string, mediaIds?: string[]) {
+    const payload: { content: string; media_ids?: string[] } = { content };
+    if (mediaIds && mediaIds.length > 0) {
+      payload.media_ids = mediaIds;
+    }
+    return apiPost<DirectMessage>(`/feed/conversations/${conversationId}/messages`, payload);
+  },
+
+  /* -------------------------------------------------------------------------- */
+  /* Feed Media (Attachments & Voice Notes)                                      */
+  /* -------------------------------------------------------------------------- */
+
+  /**
+   * Upload a file attachment or recorded voice note to private Feed storage.
+   */
+  async uploadMedia(
+    file: File | Blob,
+    options: {
+      scope: FeedMediaScope;
+      media_kind: FeedMediaKind;
+      fileName?: string;
+      durationSeconds?: number;
+    }
+  ) {
+    const formData = new FormData();
+    const resolvedName =
+      options.fileName ||
+      (file instanceof File && file.name
+        ? file.name
+        : options.media_kind === "VOICE_NOTE"
+          ? inferVoiceFileName(file.type)
+          : "attachment.bin");
+    formData.append("file", file, resolvedName);
+    formData.append("scope", options.scope);
+    formData.append("media_kind", options.media_kind);
+    if (typeof options.durationSeconds === "number" && Number.isFinite(options.durationSeconds)) {
+      formData.append("duration_seconds", String(Math.max(0, Math.round(options.durationSeconds))));
+    }
+    return apiPostMultipart<FeedMediaItem>("/feed/media/upload", formData);
+  },
+
+  /**
+   * Delete a staged or own attached Feed media item.
+   */
+  async deleteMedia(mediaId: string) {
+    return apiDelete<{ id: string; deleted: boolean }>(`/feed/media/${mediaId}`);
+  },
+
+  /**
+   * Fetch an authorized Feed attachment or voice note as a binary Blob (with Bearer auth).
+   */
+  async fetchMediaBlob(downloadUrl: string, signal?: AbortSignal) {
+    return apiDownloadBlob(downloadUrl, { signal });
   },
 
   /**

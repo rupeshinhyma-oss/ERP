@@ -211,10 +211,11 @@ def verify_receipt_signature(expense_id: str, expires_at: int, signature: str) -
 
 async def read_private_file_bytes(bucket: str, local_subfolder: str, stored_name: str) -> bytes | None:
     """Read a confidential file from local private storage (or private Supabase bucket if configured)."""
-    clean_file = sanitize_filename(stored_name)
-    base_dir = (Path("uploads") / "private" / sanitize_filename(local_subfolder)).resolve()
+    clean_file = sanitize_filename(stored_name, max_length=200)
+    clean_sub = sanitize_filename(local_subfolder)
+    base_dir = (Path("uploads") / "private" / clean_sub).resolve()
     target = (base_dir / clean_file).resolve()
-    if str(target).startswith(str(base_dir)) and target.is_file():
+    if target.is_relative_to(base_dir) and target.is_file():
         return target.read_bytes()
 
     # Fallback to authenticated Supabase Storage object fetch (never logs credentials or signed URLs)
@@ -261,7 +262,7 @@ def validate_file_upload(
         )
 
 
-def sanitize_filename(filename: str) -> str:
+def sanitize_filename(filename: str, max_length: int = 120) -> str:
     """Sanitize filename to prevent directory traversal and remove unsupported characters."""
     base_name = os.path.basename(filename).strip()
     if not base_name:
@@ -270,7 +271,15 @@ def sanitize_filename(filename: str) -> str:
     clean = re.sub(r"[^\w\-.]", "_", base_name)
     # Collapse multiple consecutive underscores
     clean = re.sub(r"_+", "_", clean)
-    return clean[:120]
+    if len(clean) <= max_length:
+        return clean
+    # Preserve extension when truncating so extension/MIME validation stays intact
+    if "." in clean:
+        stem, ext = clean.rsplit(".", 1)
+        if ext and len(ext) <= 15:
+            keep = max(1, max_length - len(ext) - 1)
+            return f"{stem[:keep]}.{ext}"
+    return clean[:max_length]
 
 
 def guess_content_type(filename: str, default: str = "application/octet-stream") -> str:
@@ -290,12 +299,21 @@ def guess_content_type(filename: str, default: str = "application/octet-stream")
         "mp4": "video/mp4",
         "webm": "video/webm",
         "mov": "video/quicktime",
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "ogg": "audio/ogg",
+        "opus": "audio/ogg",
+        "m4a": "audio/mp4",
+        "aac": "audio/aac",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "xls": "application/vnd.ms-excel",
         "csv": "text/csv",
         "doc": "application/msword",
         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "ppt": "application/vnd.ms-powerpoint",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "txt": "text/plain",
+        "zip": "application/zip",
     }
     return extension_map.get(ext, default)
 
@@ -443,7 +461,7 @@ async def upload_to_supabase(
             if resp.status_code in (200, 201):
                 if is_bucket_public(bucket):
                     return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
-                if bucket.lower() == "expense-receipts":
+                if bucket.lower() in {"expense-receipts", "feed-attachments"}:
                     return f"private://{bucket}/{filename}"
                 signed_url = await create_signed_url(bucket, filename, expires_in=7 * 86400)
                 return signed_url or f"{base_url}/storage/v1/object/authenticated/{bucket}/{filename}"
@@ -472,6 +490,8 @@ async def save_uploaded_file(
     bucket: str = "product-images",
     local_subfolder: str = "products",
     content_type: str | None = None,
+    allowed_extensions: set[str] | None = None,
+    max_size: int = MAX_FILE_SIZE,
 ) -> Tuple[str, str]:
     """
     Save an uploaded file, attempting Supabase Storage first, falling back to local disk.
@@ -480,8 +500,13 @@ async def save_uploaded_file(
     Returns:
         tuple[accessible_url, stored_filename]
     """
-    validate_file_upload(original_filename, content)
-    clean_name = sanitize_filename(original_filename)
+    validate_file_upload(
+        original_filename,
+        content,
+        allowed_extensions=allowed_extensions,
+        max_size=max_size,
+    )
+    clean_name = sanitize_filename(original_filename, max_length=85)
     unique_filename = f"{uuid.uuid4().hex}_{clean_name}"
     mime = content_type or guess_content_type(clean_name)
 
@@ -655,11 +680,27 @@ async def delete_stored_file(
         "supplier-media",
         "public-assets",
         "expense-receipts",
+        "feed-attachments",
     }
-    effective_subfolders = allowed_local_subfolders or {"tasks", "products", "receipts", "media"}
+    effective_subfolders = allowed_local_subfolders or {"tasks", "products", "receipts", "media", "feed"}
 
     parsed = urlparse(file_url)
     clean_path = unquote(parsed.path)
+
+    # 0. Private Supabase Storage reference (private://<bucket>/<filename>)
+    if parsed.scheme == "private":
+        bucket = parsed.netloc
+        filename = clean_path.lstrip("/")
+        if bucket not in effective_buckets:
+            logger.warning("Disallowed private Supabase bucket '%s' for deletion: %s", bucket, file_url)
+            return False
+        if not filename or ".." in filename or "/" in filename or "\\" in filename:
+            logger.warning("Security violation: path traversal in private Supabase object name: %s", filename)
+            return False
+        ok = await delete_from_supabase(bucket, filename)
+        if not ok:
+            enqueue_storage_cleanup(file_url, bucket=bucket, reason="supabase_api_failure")
+        return ok
 
     # 1. Local Filesystem path (/uploads/... or uploads/...)
     if clean_path.startswith("/uploads/") or clean_path.startswith("uploads/"):

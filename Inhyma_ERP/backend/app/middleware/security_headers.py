@@ -31,7 +31,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; "
-                "img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+                "img-src 'self' data: blob: https:; media-src 'self' blob: data:; "
+                "style-src 'self' 'unsafe-inline'; script-src 'self'",
             )
         forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
         if settings.is_production or request.url.scheme == "https" or forwarded_proto == "https":

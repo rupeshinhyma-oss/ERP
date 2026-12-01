@@ -12,6 +12,7 @@ import { feedApi } from "@/lib/feedApi";
 import { useToast } from "@/lib/toast";
 import { errorMessage } from "@/lib/api";
 import { InlineListSkeleton } from "@/components/Skeleton";
+import { FeedMediaGallery } from "./FeedMediaGallery";
 
 interface FeedPostCardProps {
   post: FeedPost;
@@ -389,9 +390,23 @@ export function FeedPostCard({
       {post.title && <h2 className="feed-post-title" data-testid="post-title">{post.title}</h2>}
 
       {/* Post Body Content */}
-      <div className="feed-post-content" data-testid="post-content">
-        {post.content}
-      </div>
+      {post.content && (
+        <div className="feed-post-content" data-testid="post-content">
+          {post.content}
+        </div>
+      )}
+
+      {/* Voice Notes & File Attachments */}
+      {((post.voice_notes && post.voice_notes.length > 0) ||
+        (post.attachments && post.attachments.length > 0)) && (
+        <div data-testid={`post-media-${post.id}`}>
+          <FeedMediaGallery
+            attachments={post.attachments}
+            voiceNotes={post.voice_notes}
+            variant="card"
+          />
+        </div>
+      )}
 
       {/* Selected Audience Recipient Details */}
       {post.audience_type === "SELECTED" && (recipientCount > 0 || (post.targeted_departments && post.targeted_departments.length > 0)) && (

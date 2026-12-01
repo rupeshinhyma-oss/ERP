@@ -1,10 +1,16 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { feedApi } from "@/lib/feedApi";
+import { feedApi, inferVoiceFileName } from "@/lib/feedApi";
 import { useToast } from "@/lib/toast";
 import { errorMessage } from "@/lib/api";
+import { VoiceNoteRecorder } from "@/components/VoiceNoteRecorder";
+import { FEED_ATTACHMENT_ACCEPT, FeedMediaGallery } from "./FeedMediaGallery";
 import {
+  MAX_FEED_ATTACHMENT_BYTES,
+  MAX_FEED_MEDIA_PER_ITEM,
   MAX_FEED_POST_CONTENT_LENGTH,
+  MAX_FEED_VOICE_BYTES,
   type EligibleDepartment,
+  type FeedMediaItem,
   type FeedPostStatus,
 } from "@/types/feed";
 
@@ -34,8 +40,142 @@ export function FeedComposer({
   const [deptDropdownOpen, setDeptDropdownOpen] = useState(false);
   const deptContainerRef = useRef<HTMLDivElement>(null);
 
+  // Media (Attachments & Voice Notes) state
+  const [stagedMedia, setStagedMedia] = useState<FeedMediaItem[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
+
   // Submission state
   const [submitting, setSubmitting] = useState(false);
+
+  const revokeAllPreviewUrls = () => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeAllPreviewUrls();
+    };
+  }, []);
+
+  const stagedAttachments = useMemo(
+    () => stagedMedia.filter((m) => m.media_kind !== "VOICE_NOTE"),
+    [stagedMedia]
+  );
+  const stagedVoiceNotes = useMemo(
+    () => stagedMedia.filter((m) => m.media_kind === "VOICE_NOTE"),
+    [stagedMedia]
+  );
+
+  const handleAttachFiles = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files || []);
+    if (fileArray.length === 0) return;
+
+    if (stagedMedia.length + fileArray.length > MAX_FEED_MEDIA_PER_ITEM) {
+      showToast(
+        `You can attach at most ${MAX_FEED_MEDIA_PER_ITEM} files or voice notes per announcement.`,
+        "warning"
+      );
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setUploadingMedia(true);
+    try {
+      for (const file of fileArray) {
+        if (file.size > MAX_FEED_ATTACHMENT_BYTES) {
+          showToast(
+            `"${file.name}" exceeds the ${MAX_FEED_ATTACHMENT_BYTES / (1024 * 1024)} MB limit.`,
+            "warning"
+          );
+          continue;
+        }
+        const res = await feedApi.uploadMedia(file, {
+          scope: "POST",
+          media_kind: "ATTACHMENT",
+          fileName: file.name,
+        });
+        const uploaded = res.data;
+        let localUrl: string | undefined;
+        if (file.type.startsWith("image/") && !file.type.includes("svg") && typeof URL.createObjectURL === "function") {
+          localUrl = URL.createObjectURL(file);
+          previewUrlsRef.current.add(localUrl);
+        }
+        setStagedMedia((prev) => [...prev, { ...uploaded, local_preview_url: localUrl }]);
+      }
+    } catch (err) {
+      showToast(errorMessage(err) || "Failed to upload attachment.", "error");
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleVoiceRecordingComplete = async (blob: Blob, durationSeconds: number) => {
+    if (!blob || blob.size === 0) {
+      showToast("Voice recording is empty. Please record again.", "warning");
+      return;
+    }
+    if (blob.size > MAX_FEED_VOICE_BYTES) {
+      showToast(
+        `Voice note exceeds the ${MAX_FEED_VOICE_BYTES / (1024 * 1024)} MB limit.`,
+        "warning"
+      );
+      return;
+    }
+    if (stagedMedia.length >= MAX_FEED_MEDIA_PER_ITEM) {
+      showToast(
+        `You can attach at most ${MAX_FEED_MEDIA_PER_ITEM} files or voice notes per announcement.`,
+        "warning"
+      );
+      return;
+    }
+
+    setUploadingMedia(true);
+    try {
+      const fileName = inferVoiceFileName(blob.type);
+      const res = await feedApi.uploadMedia(blob, {
+        scope: "POST",
+        media_kind: "VOICE_NOTE",
+        fileName,
+        durationSeconds,
+      });
+      if (!res?.data?.id) {
+        throw new Error("Voice note upload returned an invalid response.");
+      }
+      let localUrl: string | undefined;
+      if (typeof URL.createObjectURL === "function") {
+        localUrl = URL.createObjectURL(blob);
+        previewUrlsRef.current.add(localUrl);
+      }
+      setStagedMedia((prev) => [...prev, { ...res.data, local_preview_url: localUrl }]);
+      setShowVoiceRecorder(false);
+    } catch (err) {
+      showToast(errorMessage(err) || "Failed to upload voice note.", "error");
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleRemoveStagedMedia = async (item: FeedMediaItem) => {
+    setStagedMedia((prev) => prev.filter((m) => m.id !== item.id));
+    if (item.local_preview_url) {
+      URL.revokeObjectURL(item.local_preview_url);
+      previewUrlsRef.current.delete(item.local_preview_url);
+    }
+    if (typeof feedApi.deleteMedia === "function") {
+      try {
+        await feedApi.deleteMedia(item.id);
+      } catch {
+        // Non-fatal staged cleanup error
+      }
+    }
+  };
 
   // Fetch real ERP departments on mount
   useEffect(() => {
@@ -105,7 +245,7 @@ export function FeedComposer({
   }, [departmentsList, deptSearchQuery]);
 
   const handleSubmit = async (targetStatus: FeedPostStatus) => {
-    if (!content.trim()) {
+    if (!content.trim() && stagedMedia.length === 0) {
       showToast("Message content is required.", "warning");
       return;
     }
@@ -126,13 +266,18 @@ export function FeedComposer({
     setSubmitting(true);
     try {
       const isAll = audienceMode === "ALL";
-      await feedApi.createPost({
+      const payload: Parameters<typeof feedApi.createPost>[0] = {
         title: title.trim() || undefined,
         content: content.trim(),
         audience_type: isAll ? "ALL" : "SELECTED",
         status: targetStatus,
         department_ids: !isAll ? selectedDepartments.map((d) => d.id) : undefined,
-      });
+      };
+      if (stagedMedia.length > 0) {
+        payload.media_ids = stagedMedia.map((m) => m.id);
+      }
+
+      await feedApi.createPost(payload);
 
       showToast(
         targetStatus === "DRAFT"
@@ -147,6 +292,9 @@ export function FeedComposer({
       setAudienceMode("ALL");
       setSelectedDepartments([]);
       setDeptSearchQuery("");
+      setStagedMedia([]);
+      setShowVoiceRecorder(false);
+      revokeAllPreviewUrls();
       onPostCreated();
     } catch (err) {
       showToast(errorMessage(err) || "Failed to publish announcement.", "error");
@@ -203,6 +351,80 @@ export function FeedComposer({
           data-testid="feed-composer-content"
         />
       </div>
+
+      {/* Media Attachment & Voice Note Toolbar */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={FEED_ATTACHMENT_ACCEPT}
+        onChange={(e) => {
+          if (e.target.files) {
+            void handleAttachFiles(e.target.files);
+          }
+        }}
+        style={{ display: "none" }}
+        data-testid="feed-composer-file-input"
+      />
+      <div className="feed-media-toolbar">
+        <div className="feed-media-toolbar-buttons">
+          <button
+            type="button"
+            className="feed-media-trigger-btn"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={submitting || uploadingMedia || stagedMedia.length >= MAX_FEED_MEDIA_PER_ITEM}
+            data-testid="feed-composer-attach-btn"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+            </svg>
+            <span>Attach File</span>
+          </button>
+
+          <button
+            type="button"
+            className={`feed-media-trigger-btn ${showVoiceRecorder ? "active" : ""}`}
+            onClick={() => setShowVoiceRecorder((prev) => !prev)}
+            disabled={submitting || uploadingMedia || stagedMedia.length >= MAX_FEED_MEDIA_PER_ITEM}
+            data-testid="feed-composer-voice-btn"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+            <span>{showVoiceRecorder ? "Close Mic" : "Record Voice"}</span>
+          </button>
+        </div>
+
+        {uploadingMedia && (
+          <span className="feed-media-uploading-note" data-testid="feed-composer-uploading">
+            Uploading media...
+          </span>
+        )}
+      </div>
+
+      {showVoiceRecorder && (
+        <div className="feed-media-recorder-slot" data-testid="feed-composer-voice-recorder">
+          <VoiceNoteRecorder
+            onRecordingComplete={(blob, dur) => void handleVoiceRecordingComplete(blob, dur)}
+            onCancel={() => setShowVoiceRecorder(false)}
+            isUploading={uploadingMedia}
+          />
+        </div>
+      )}
+
+      {stagedMedia.length > 0 && (
+        <div data-testid="feed-composer-media-list">
+          <FeedMediaGallery
+            attachments={stagedAttachments}
+            voiceNotes={stagedVoiceNotes}
+            variant="composer"
+            onRemove={(item) => void handleRemoveStagedMedia(item)}
+            disabled={submitting || uploadingMedia}
+          />
+        </div>
+      )}
 
       {/* Compact Audience Selector (Segmented Pills) */}
       <div className="feed-audience-section">
@@ -364,7 +586,7 @@ export function FeedComposer({
           type="button"
           className="feed-btn-secondary"
           onClick={() => handleSubmit("DRAFT")}
-          disabled={submitting}
+          disabled={submitting || uploadingMedia}
           data-testid="save-draft-btn"
         >
           {submitting ? "Saving..." : "Save Draft"}
@@ -373,7 +595,7 @@ export function FeedComposer({
           type="button"
           className="feed-btn-primary"
           onClick={() => handleSubmit("PUBLISHED")}
-          disabled={submitting}
+          disabled={submitting || uploadingMedia}
           data-testid="publish-btn"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

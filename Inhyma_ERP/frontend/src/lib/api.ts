@@ -584,7 +584,12 @@ export async function apiPostMultipart<T>(
   }
 
   if (!response.ok || body.success === false) {
-    throw new ApiError(body.message || defaultMessageForStatus(response.status), response.status, body.errors || []);
+    const anyBody = body as any;
+    const msg =
+      body.message ||
+      (typeof anyBody.detail === "string" ? anyBody.detail : null) ||
+      defaultMessageForStatus(response.status);
+    throw new ApiError(msg, response.status, body.errors || []);
   }
 
   return { data: body.data as T, meta: body.meta };

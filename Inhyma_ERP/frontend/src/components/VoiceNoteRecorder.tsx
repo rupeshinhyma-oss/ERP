@@ -6,30 +6,98 @@ interface VoiceNoteRecorderProps {
   isUploading?: boolean;
 }
 
+const CANDIDATE_AUDIO_MIME_TYPES: readonly string[] = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/ogg;codecs=opus",
+  "audio/ogg",
+  "audio/mp4;codecs=mp4a.40.2",
+  "audio/mp4",
+];
+
+function selectSupportedMimeTypes(): string[] {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return [];
+  }
+  const probe = typeof document !== "undefined" ? document.createElement("audio") : null;
+  const playableAndRecordable: string[] = [];
+  const recordableOnly: string[] = [];
+
+  for (const candidate of CANDIDATE_AUDIO_MIME_TYPES) {
+    if (!MediaRecorder.isTypeSupported(candidate)) continue;
+    const canPlay =
+      probe && typeof probe.canPlayType === "function" ? probe.canPlayType(candidate) : "maybe";
+    if (canPlay === "probably" || canPlay === "maybe") {
+      playableAndRecordable.push(candidate);
+    } else {
+      recordableOnly.push(candidate);
+    }
+  }
+  return [...playableAndRecordable, ...recordableOnly];
+}
+
+function normalizeAudioMimeType(rawType?: string): string {
+  const clean = (rawType || "").trim();
+  if (!clean) return "audio/webm";
+  const base = clean.split(";")[0].trim().toLowerCase();
+  if (base === "video/webm") return "audio/webm";
+  if (base === "video/mp4") return "audio/mp4";
+  if (base === "audio/x-matroska") return "audio/webm";
+  return clean;
+}
+
+function describeRecorderError(err: any): string {
+  const name = err?.name || "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+    return "Microphone permission was denied. Please allow microphone access in your browser settings.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone was found on this device. Please connect a microphone and try again.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Unable to access the microphone. It may be in use by another application.";
+  }
+  if (name === "NotSupportedError") {
+    return "Audio recording format is not supported by this browser or audio device.";
+  }
+  if (name === "SecurityError") {
+    return "Microphone recording requires a secure (HTTPS or localhost) connection.";
+  }
+  return err?.message || "Failed to access microphone.";
+}
+
 export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
   onRecordingComplete,
   onCancel,
   isUploading = false,
 }) => {
   const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [isStarting, setIsStarting] = useState<boolean>(false);
+  const [isStopping, setIsStopping] = useState<boolean>(false);
   const [recordingTime, setRecordingTime] = useState<number>(0);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewPlaybackError, setPreviewPlaybackError] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<any>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const startingRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const ignoreStopRef = useRef<boolean>(false);
+  const startTimestampRef = useRef<number>(0);
+  const finalDurationRef = useRef<number>(1);
+  const probedInfinityRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    return () => {
-      stopStreamsAndTimers();
-      if (audioUrl) {
-        URL.revokeObjectURL(audioUrl);
-      }
-    };
-  }, [audioUrl]);
+  const revokePreviewUrl = () => {
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+  };
 
   const stopStreamsAndTimers = () => {
     if (timerRef.current) {
@@ -37,40 +105,94 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
       timerRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
       streamRef.current = null;
     }
   };
 
+  // Unmount-only cleanup: never couple microphone teardown to audioUrl changes.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      ignoreStopRef.current = true;
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state !== "inactive") {
+        try {
+          rec.stop();
+        } catch {
+          // Ignore recorder stop errors on unmount
+        }
+      }
+      mediaRecorderRef.current = null;
+      stopStreamsAndTimers();
+      revokePreviewUrl();
+    };
+  }, []);
+
   const startRecording = async () => {
-    setErrorMsg(null);
-    setAudioBlob(null);
-    if (audioUrl) {
-      URL.revokeObjectURL(audioUrl);
-      setAudioUrl(null);
+    if (startingRef.current || isRecording || isStopping) {
+      return;
     }
+    startingRef.current = true;
+    setIsStarting(true);
+    setErrorMsg(null);
+    setPreviewPlaybackError(null);
+    setAudioBlob(null);
+    revokePreviewUrl();
+    setAudioUrl(null);
     setRecordingTime(0);
     chunksRef.current = [];
+    ignoreStopRef.current = false;
+    probedInfinityRef.current = false;
 
     try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (typeof window !== "undefined" && window.isSecureContext === false) {
+        setErrorMsg("Microphone recording requires a secure (HTTPS or localhost) connection.");
+        return;
+      }
+      if (
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== "function" ||
+        typeof MediaRecorder === "undefined"
+      ) {
         setErrorMsg("Audio recording is not supported in this browser.");
         return;
       }
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
-      let mimeType = "audio/webm";
-      if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
-        mimeType = "audio/webm;codecs=opus";
-      } else if (MediaRecorder.isTypeSupported("audio/ogg;codecs=opus")) {
-        mimeType = "audio/ogg;codecs=opus";
-      } else if (MediaRecorder.isTypeSupported("audio/mp4")) {
-        mimeType = "audio/mp4";
+      const candidateTypes = selectSupportedMimeTypes();
+      let mediaRecorder: MediaRecorder | null = null;
+      let chosenMimeType = "";
+      let lastInitError: unknown = null;
+
+      // Try each supported/playable codec in preference order, then browser default
+      for (const candidate of [...candidateTypes, ""]) {
+        try {
+          const rec = candidate
+            ? new MediaRecorder(stream, { mimeType: candidate })
+            : new MediaRecorder(stream);
+          mediaRecorder = rec;
+          chosenMimeType = rec.mimeType || candidate;
+          break;
+        } catch (initErr) {
+          lastInitError = initErr;
+        }
       }
 
-      const mediaRecorder = new MediaRecorder(stream, { mimeType });
+      if (!mediaRecorder) {
+        throw lastInitError || new DOMException("No supported audio codec available.", "NotSupportedError");
+      }
+
       mediaRecorderRef.current = mediaRecorder;
 
       mediaRecorder.ondataavailable = (event: BlobEvent) => {
@@ -79,57 +201,158 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
         }
       };
 
-      mediaRecorder.onstop = () => {
-        const finalBlob = new Blob(chunksRef.current, { type: mimeType });
-        setAudioBlob(finalBlob);
-        const url = URL.createObjectURL(finalBlob);
-        setAudioUrl(url);
+      mediaRecorder.onerror = (event: Event) => {
+        const recErr = (event as any)?.error;
         stopStreamsAndTimers();
+        mediaRecorderRef.current = null;
+        if (!mountedRef.current) return;
+        setIsRecording(false);
+        setIsStopping(false);
+        setErrorMsg(describeRecorderError(recErr) || "Recording failed unexpectedly. Please try again.");
       };
 
+      mediaRecorder.onstop = () => {
+        stopStreamsAndTimers();
+        const activeRec = mediaRecorderRef.current;
+        mediaRecorderRef.current = null;
+
+        if (!mountedRef.current || ignoreStopRef.current) {
+          return;
+        }
+
+        const resolvedType = normalizeAudioMimeType(
+          activeRec?.mimeType || chosenMimeType || chunksRef.current[0]?.type || "audio/webm"
+        );
+        const finalBlob = new Blob(chunksRef.current, { type: resolvedType });
+        const elapsedMs = startTimestampRef.current > 0 ? Date.now() - startTimestampRef.current : 0;
+        finalDurationRef.current = Math.max(1, Math.round(elapsedMs / 1000) || recordingTime || 1);
+
+        setIsRecording(false);
+        setIsStopping(false);
+
+        if (!finalBlob || finalBlob.size === 0) {
+          setErrorMsg("Recording captured no audio data. Please check your microphone and try again.");
+          return;
+        }
+
+        const url = URL.createObjectURL(finalBlob);
+        revokePreviewUrl();
+        audioUrlRef.current = url;
+        setAudioBlob(finalBlob);
+        setAudioUrl(url);
+      };
+
+      // Handle unexpected microphone disconnect mid-recording
+      stream.getAudioTracks().forEach((track) => {
+        track.onended = () => {
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+            try {
+              mediaRecorderRef.current.stop();
+            } catch {
+              // Ignore
+            }
+          }
+        };
+      });
+
       mediaRecorder.start(250);
+      startTimestampRef.current = Date.now();
       setIsRecording(true);
 
       timerRef.current = setInterval(() => {
-        setRecordingTime((prev) => prev + 1);
-      }, 1000);
+        const secs = Math.floor((Date.now() - startTimestampRef.current) / 1000);
+        setRecordingTime(Math.max(0, secs));
+      }, 250);
     } catch (err: any) {
       console.error("Microphone access error:", err);
-      if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
-        setErrorMsg("Microphone permission was denied. Please allow microphone access in your browser settings.");
-      } else {
-        setErrorMsg(err.message || "Failed to access microphone.");
+      if (mountedRef.current) {
+        setErrorMsg(describeRecorderError(err));
+        setIsRecording(false);
+        setIsStopping(false);
       }
+      mediaRecorderRef.current = null;
       stopStreamsAndTimers();
+    } finally {
+      startingRef.current = false;
+      if (mountedRef.current) {
+        setIsStarting(false);
+      }
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
-    setIsRecording(false);
+    const rec = mediaRecorderRef.current;
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (rec && rec.state !== "inactive") {
+      setIsStopping(true);
+      try {
+        rec.stop();
+      } catch (err) {
+        setIsRecording(false);
+        setIsStopping(false);
+        stopStreamsAndTimers();
+        setErrorMsg(describeRecorderError(err));
+      }
+    } else {
+      setIsRecording(false);
+      setIsStopping(false);
+      stopStreamsAndTimers();
+    }
   };
 
   const resetRecording = () => {
+    ignoreStopRef.current = true;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== "inactive") {
+      try {
+        rec.stop();
+      } catch {
+        // Ignore
+      }
+    }
+    mediaRecorderRef.current = null;
     stopStreamsAndTimers();
     setIsRecording(false);
+    setIsStopping(false);
     setAudioBlob(null);
-    if (audioUrl) {
-      URL.revokeObjectURL(audioUrl);
-      setAudioUrl(null);
-    }
+    revokePreviewUrl();
+    setAudioUrl(null);
     setRecordingTime(0);
     setErrorMsg(null);
+    setPreviewPlaybackError(null);
+    chunksRef.current = [];
+    probedInfinityRef.current = false;
   };
 
   const handleConfirm = () => {
-    if (audioBlob) {
-      onRecordingComplete(audioBlob, recordingTime || 1);
+    if (audioBlob && audioBlob.size > 0 && !previewPlaybackError) {
+      onRecordingComplete(audioBlob, finalDurationRef.current || recordingTime || 1);
+    }
+  };
+
+  const handlePreviewLoadedMetadata = (e: React.SyntheticEvent<HTMLAudioElement>) => {
+    const el = e.currentTarget;
+    if (el.duration === Infinity && !probedInfinityRef.current && el.paused) {
+      probedInfinityRef.current = true;
+      const resetPosition = () => {
+        el.removeEventListener("timeupdate", resetPosition);
+        el.removeEventListener("seeked", resetPosition);
+        try {
+          el.currentTime = 0;
+        } catch {
+          // Ignore seek reset errors
+        }
+      };
+      el.addEventListener("timeupdate", resetPosition);
+      el.addEventListener("seeked", resetPosition);
+      try {
+        el.currentTime = 1e101;
+      } catch {
+        // Ignore seek probe errors
+      }
     }
   };
 
@@ -203,6 +426,7 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
             <button
               type="button"
               onClick={startRecording}
+              disabled={isStarting || isStopping}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -214,14 +438,15 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
                 color: "#ffffff",
                 border: "none",
                 borderRadius: "6px",
-                cursor: "pointer",
+                cursor: isStarting || isStopping ? "not-allowed" : "pointer",
+                opacity: isStarting || isStopping ? 0.7 : 1,
                 boxShadow: "0 2px 4px rgba(239, 68, 68, 0.2)",
               }}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <circle cx="12" cy="12" r="4" fill="currentColor" />
               </svg>
-              Start Recording
+              {isStarting ? "Starting..." : "Start Recording"}
             </button>
           </div>
         </div>
@@ -266,6 +491,7 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
           <button
             type="button"
             onClick={stopRecording}
+            disabled={isStopping}
             style={{
               display: "inline-flex",
               alignItems: "center",
@@ -277,24 +503,32 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
               color: "#ffffff",
               border: "none",
               borderRadius: "6px",
-              cursor: "pointer",
+              cursor: isStopping ? "not-allowed" : "pointer",
+              opacity: isStopping ? 0.7 : 1,
             }}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
               <rect x="4" y="4" width="16" height="16" rx="2" />
             </svg>
-            Stop
+            {isStopping ? "Stopping..." : "Stop"}
           </button>
         </div>
       )}
 
       {/* Completed Recording Preview */}
-      {!isRecording && audioBlob && audioUrl && (
+      {!isRecording && !isStopping && audioBlob && audioUrl && (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", width: "100%" }}>
             <audio
               src={audioUrl}
               controls
+              preload="metadata"
+              onLoadedMetadata={handlePreviewLoadedMetadata}
+              onError={() =>
+                setPreviewPlaybackError(
+                  "Recorded audio could not be decoded in this browser. Please re-record."
+                )
+              }
               style={{
                 height: "36px",
                 flex: 1,
@@ -310,9 +544,12 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
                 whiteSpace: "nowrap",
               }}
             >
-              {formatTime(recordingTime)}
+              {formatTime(finalDurationRef.current || recordingTime)}
             </span>
           </div>
+          {previewPlaybackError && (
+            <div style={{ fontSize: "12px", color: "#ef4444" }}>{previewPlaybackError}</div>
+          )}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
             <button
@@ -364,7 +601,7 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={isUploading}
+              disabled={isUploading || Boolean(previewPlaybackError)}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -376,8 +613,8 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
                 color: "#ffffff",
                 border: "none",
                 borderRadius: "6px",
-                cursor: isUploading ? "not-allowed" : "pointer",
-                opacity: isUploading ? 0.7 : 1,
+                cursor: isUploading || previewPlaybackError ? "not-allowed" : "pointer",
+                opacity: isUploading || previewPlaybackError ? 0.7 : 1,
               }}
             >
               {isUploading ? (

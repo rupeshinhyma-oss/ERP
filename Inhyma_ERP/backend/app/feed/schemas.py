@@ -9,12 +9,28 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.feed.models import FeedAudienceType, FeedPostStatus
+from app.feed.models import FeedAudienceType, FeedMediaKind, FeedMediaScope, FeedPostStatus
 
 MAX_FEED_POST_TITLE_LENGTH = 255
 MAX_FEED_POST_CONTENT_LENGTH = 20_000
 MAX_FEED_COMMENT_LENGTH = 5_000
 MAX_DIRECT_MESSAGE_LENGTH = 5_000
+MAX_FEED_MEDIA_PER_ITEM = 10
+
+
+class FeedMediaRead(BaseModel):
+    """Uploaded file attachment or voice note metadata for Feed posts and direct messages."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    media_kind: str = FeedMediaKind.ATTACHMENT.value
+    file_name: str
+    file_type: str
+    file_size: int
+    duration_seconds: int | None = None
+    download_url: str
+    created_at: datetime
 
 
 class FeedAuthorRead(BaseModel):
@@ -73,10 +89,9 @@ class FeedPostCreate(BaseModel):
 
     title: str | None = Field(default=None, max_length=MAX_FEED_POST_TITLE_LENGTH)
     content: str = Field(
-        ...,
-        min_length=1,
+        default="",
         max_length=MAX_FEED_POST_CONTENT_LENGTH,
-        description="Message content supporting formatted text (max 20,000 characters)",
+        description="Message content supporting formatted text (max 20,000 characters; optional if media_ids attached)",
     )
     audience_type: FeedAudienceType = Field(
         default=FeedAudienceType.ALL,
@@ -92,6 +107,11 @@ class FeedPostCreate(BaseModel):
     status: FeedPostStatus = Field(
         default=FeedPostStatus.PUBLISHED, description="'DRAFT' or 'PUBLISHED'"
     )
+    media_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        max_length=MAX_FEED_MEDIA_PER_ITEM,
+        description="Uploaded Feed media IDs (attachments / voice notes) to bind to this post",
+    )
 
 
 class FeedPostUpdate(BaseModel):
@@ -102,13 +122,21 @@ class FeedPostUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=MAX_FEED_POST_TITLE_LENGTH)
     content: str | None = Field(
         default=None,
-        min_length=1,
         max_length=MAX_FEED_POST_CONTENT_LENGTH,
     )
     audience_type: FeedAudienceType | None = None
     department_ids: list[uuid.UUID] | None = None
     recipient_ids: list[uuid.UUID] | None = None
     status: FeedPostStatus | None = None
+    add_media_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        max_length=MAX_FEED_MEDIA_PER_ITEM,
+        description="Additional staged Feed media IDs to attach to this post",
+    )
+    remove_media_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Existing Feed media IDs to detach and remove from this post",
+    )
 
 
 class FeedReactionCounts(BaseModel):
@@ -216,6 +244,8 @@ class FeedPostRead(BaseModel):
     updated_at: datetime
     targeted_departments: list[FeedDepartmentRead] = Field(default_factory=list)
     recipients: list[FeedRecipientRead] = Field(default_factory=list)
+    attachments: list[FeedMediaRead] = Field(default_factory=list)
+    voice_notes: list[FeedMediaRead] = Field(default_factory=list)
     is_author: bool = False
     can_edit: bool = False
     can_delete: bool = False
@@ -268,10 +298,14 @@ class DirectMessageCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: str = Field(
-        ...,
-        min_length=1,
+        default="",
         max_length=MAX_DIRECT_MESSAGE_LENGTH,
-        description="Message content (max 5,000 characters)",
+        description="Message content (max 5,000 characters; optional if media_ids attached)",
+    )
+    media_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        max_length=MAX_FEED_MEDIA_PER_ITEM,
+        description="Uploaded Feed media IDs (attachments / voice notes) to attach to this message",
     )
 
 
@@ -281,8 +315,7 @@ class DirectMessageUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: str = Field(
-        ...,
-        min_length=1,
+        default="",
         max_length=MAX_DIRECT_MESSAGE_LENGTH,
         description="Updated message content (max 5,000 characters)",
     )
@@ -316,6 +349,8 @@ class DirectMessageRead(BaseModel):
     sender_display_name: str | None = None
     sender_email: str | None = None
     content: str
+    attachments: list[FeedMediaRead] = Field(default_factory=list)
+    voice_notes: list[FeedMediaRead] = Field(default_factory=list)
     is_sender: bool = False
     is_edited: bool = False
     created_at: datetime

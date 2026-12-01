@@ -46,6 +46,20 @@ class FeedReactionType(str, Enum):
     SUPPORT = "SUPPORT"
 
 
+class FeedMediaKind(str, Enum):
+    """Classification of uploaded Feed media assets."""
+
+    ATTACHMENT = "ATTACHMENT"
+    VOICE_NOTE = "VOICE_NOTE"
+
+
+class FeedMediaScope(str, Enum):
+    """Target domain of a Feed media upload (prevents cross-scope reuse)."""
+
+    POST = "POST"
+    DIRECT_MESSAGE = "DIRECT_MESSAGE"
+
+
 class FeedPost(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
     """
     Feed announcement / broadcast post record.
@@ -102,6 +116,13 @@ class FeedPost(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
         back_populates="post",
         cascade="all, delete-orphan",
         lazy="selectin",
+    )
+    media_items: Mapped[list["FeedMedia"]] = relationship(
+        "FeedMedia",
+        back_populates="post",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="FeedMedia.created_at",
     )
 
     __table_args__ = (
@@ -386,6 +407,13 @@ class FeedDirectMessage(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMix
     # Relationships
     conversation: Mapped["FeedConversation"] = relationship("FeedConversation", back_populates="messages")
     sender: Mapped["User"] = relationship("User", foreign_keys=[sender_id], lazy="selectin")
+    media_items: Mapped[list["FeedMedia"]] = relationship(
+        "FeedMedia",
+        back_populates="message",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="FeedMedia.created_at",
+    )
 
     __table_args__ = (
         Index("ix_feed_direct_messages_conv_created", "conversation_id", "created_at"),
@@ -394,4 +422,63 @@ class FeedDirectMessage(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMix
 
     def __repr__(self) -> str:
         return f"<FeedDirectMessage id={self.id} conversation_id={self.conversation_id} sender_id={self.sender_id}>"
+
+
+class FeedMedia(Base, UUIDPrimaryKeyMixin, SoftDeleteMixin):
+    """
+    Private file attachment or recorded voice note attached to either a Feed
+    Announcement (`post_id`) or a Direct Message (`message_id`), or temporarily
+    staged (`post_id IS NULL AND message_id IS NULL`) by its uploader prior to
+    publishing/sending.
+    """
+
+    __tablename__ = "feed_media"
+
+    uploaded_by: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scope: Mapped[str] = mapped_column(
+        String(20), default=FeedMediaScope.POST.value, nullable=False, index=True
+    )
+    post_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("feed_posts.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("feed_direct_messages.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    media_kind: Mapped[str] = mapped_column(
+        String(20), default=FeedMediaKind.ATTACHMENT.value, nullable=False, index=True
+    )
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    stored_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_ref: Mapped[str] = mapped_column(String(1000), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+    # Relationships
+    uploader: Mapped["User"] = relationship("User", foreign_keys=[uploaded_by], lazy="selectin")
+    post: Mapped["FeedPost | None"] = relationship("FeedPost", back_populates="media_items")
+    message: Mapped["FeedDirectMessage | None"] = relationship(
+        "FeedDirectMessage", back_populates="media_items"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "NOT (post_id IS NOT NULL AND message_id IS NOT NULL)",
+            name="ck_feed_media_single_parent",
+        ),
+        Index("ix_feed_media_post_created", "post_id", "created_at"),
+        Index("ix_feed_media_message_created", "message_id", "created_at"),
+        Index("ix_feed_media_uploader_scope", "uploaded_by", "scope"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<FeedMedia id={self.id} scope={self.scope} kind={self.media_kind} "
+            f"file_name={self.file_name!r}>"
+        )
 
