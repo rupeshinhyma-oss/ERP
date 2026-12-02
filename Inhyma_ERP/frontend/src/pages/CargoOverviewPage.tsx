@@ -29,6 +29,7 @@ import {
   isAbortError,
 } from "@/lib/api";
 import { Auth } from "@/lib/auth";
+import { useAuth } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
 import type { PaginationMeta } from "@/types";
 import type {
@@ -47,6 +48,7 @@ export interface CargoOverviewPageProps {
 
 const GRANULAR_CARGO_PERMS = [
   "cargo_overview.view",
+  "cargo_overview.export",
   "cargo_overview.finance.view",
   "cargo_overview.gallery.view",
   "cargo_overview.gallery.upload",
@@ -57,37 +59,41 @@ const GRANULAR_CARGO_PERMS = [
 ] as const;
 
 function useCargoPermissions() {
-  const profile = Auth.getProfile();
-  if (!profile || Auth.isSuperAdmin()) {
-    return {
-      canViewFinance: true,
-      canViewGallery: true,
-      canUploadGallery: true,
-      canDeleteGallery: true,
-      canViewCargoStatus: true,
-      canEditCargoStatus: true,
-      canViewProductSummary: true,
-    };
-  }
-  const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
-  const hasAnyGranular = GRANULAR_CARGO_PERMS.some(
-    (code) => code !== "cargo_overview.view" && perms.includes(code)
-  );
-  // Canonical umbrella read-only view fallback: cargo_overview.view enables read-only
-  // section viewing when no finer section permissions are assigned, never write/delete.
-  const fallbackReadOnlyView = !hasAnyGranular && Auth.hasPermission("cargo_overview.view");
-  const hasManage = Auth.hasPermission("cargo_overview.manage");
+  const { profile, isSuperAdmin } = useAuth();
+  return useMemo(() => {
+    if (!profile || isSuperAdmin) {
+      return {
+        canExport: true,
+        canViewFinance: true,
+        canViewGallery: true,
+        canUploadGallery: true,
+        canDeleteGallery: true,
+        canViewCargoStatus: true,
+        canEditCargoStatus: true,
+        canViewProductSummary: true,
+      };
+    }
+    const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
+    const has = (code: string) => perms.includes(code);
+    const hasManage = has("cargo_overview.manage");
 
-  return {
-    canViewFinance: Auth.hasPermission("cargo_overview.finance.view") || fallbackReadOnlyView || hasManage,
-    canViewGallery: Auth.hasPermission("cargo_overview.gallery.view") || fallbackReadOnlyView || hasManage,
-    canUploadGallery: Auth.hasPermission("cargo_overview.gallery.upload") || hasManage,
-    canDeleteGallery: Auth.hasPermission("cargo_overview.gallery.delete") || hasManage,
-    canViewCargoStatus: Auth.hasPermission("cargo_overview.cargo_status.view") || fallbackReadOnlyView || hasManage,
-    canEditCargoStatus: Auth.hasPermission("cargo_overview.cargo_status.edit") || hasManage,
-    canViewProductSummary:
-      Auth.hasPermission("cargo_overview.product_summary.view") || fallbackReadOnlyView || hasManage,
-  };
+    const canUploadGallery = has("cargo_overview.gallery.upload") || hasManage;
+    const canDeleteGallery = has("cargo_overview.gallery.delete") || hasManage;
+    const canEditCargoStatus = has("cargo_overview.cargo_status.edit") || hasManage;
+
+    return {
+      canExport: has("cargo_overview.export") || hasManage,
+      canViewFinance: has("cargo_overview.finance.view") || hasManage,
+      canViewGallery:
+        has("cargo_overview.gallery.view") || canUploadGallery || canDeleteGallery || hasManage,
+      canUploadGallery,
+      canDeleteGallery,
+      canViewCargoStatus:
+        has("cargo_overview.cargo_status.view") || canEditCargoStatus || hasManage,
+      canEditCargoStatus,
+      canViewProductSummary: has("cargo_overview.product_summary.view") || hasManage,
+    };
+  }, [profile, isSuperAdmin]);
 }
 
 function formatCargoAmount(val: number | undefined | null, currency: CargoCurrency = "INR"): string {
@@ -1172,10 +1178,10 @@ export function CargoOverviewPage({ initialData }: CargoOverviewPageProps = {}) 
         escapeCsv(formatDisplayDate(row.expected_arrival_date)),
         escapeCsv(row.forwarder_name || "-"),
         escapeCsv(row.clearing_agent_name || "-"),
-        escapeCsv(`${row.docs_uploaded_count}/${row.docs_total_count}`),
-        escapeCsv(`${row.checklist_yes_count}/${row.checklist_total_count}`),
-        escapeCsv(row.overall_stage === "cleared" ? "Cleared" : "Pending"),
-        escapeCsv(row.cargo_remarks || ""),
+        escapeCsv(perms.canViewGallery ? `${row.docs_uploaded_count}/${row.docs_total_count}` : "-"),
+        escapeCsv(perms.canViewCargoStatus ? `${row.checklist_yes_count}/${row.checklist_total_count}` : "-"),
+        escapeCsv(perms.canViewFinance ? (row.overall_stage === "cleared" ? "Cleared" : "Pending") : "-"),
+        escapeCsv(perms.canViewCargoStatus ? row.cargo_remarks || "" : ""),
       ].join(","),
     );
 
@@ -1189,7 +1195,7 @@ export function CargoOverviewPage({ initialData }: CargoOverviewPageProps = {}) 
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-  }, [filteredItems]);
+  }, [filteredItems, perms.canViewCargoStatus, perms.canViewFinance, perms.canViewGallery]);
 
   const openDetailView = (key: string) => {
     setMenuState(null);
@@ -1815,36 +1821,38 @@ export function CargoOverviewPage({ initialData }: CargoOverviewPageProps = {}) 
               </svg>
             </button>
 
-            <button
-              type="button"
-              className="btn btn-imp-exp"
-              data-testid="cargo-btn-export"
-              onClick={handleExportCsv}
-              title="Export Cargo Overview to CSV"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                height: "35px",
-              }}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {perms.canExport && (
+              <button
+                type="button"
+                className="btn btn-imp-exp"
+                data-testid="cargo-btn-export"
+                onClick={handleExportCsv}
+                title="Export Cargo Overview to CSV"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  height: "35px",
+                }}
               >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span>Export</span>
-            </button>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Export</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -2455,29 +2463,34 @@ export function CargoOverviewPage({ initialData }: CargoOverviewPageProps = {}) 
                       </td>
 
                       <td style={{ padding: "10px 12px", minWidth: 140 }}>
-                        <textarea
-                          rows={1}
-                          aria-label={`Cargo Remark for ${row.display_title}`}
-                          defaultValue={row.cargo_remarks ?? ""}
-                          disabled={!perms.canEditCargoStatus}
-                          placeholder="Remark..."
-                          onBlur={(e) => {
-                            if (perms.canEditCargoStatus) {
+                        {perms.canEditCargoStatus ? (
+                          <textarea
+                            rows={1}
+                            aria-label={`Cargo Remark for ${row.display_title}`}
+                            defaultValue={row.cargo_remarks ?? ""}
+                            placeholder="Remark..."
+                            onBlur={(e) => {
                               void handleSaveInlineRemark(row.consignment_key, e.target.value);
-                            }
-                          }}
-                          style={{
-                            width: "100%",
-                            minWidth: 120,
-                            padding: "4px 8px",
-                            borderRadius: 6,
-                            border: "1px solid #cbd5e1",
-                            fontSize: 12,
-                            resize: "vertical",
-                            background: perms.canEditCargoStatus ? "#ffffff" : "#f8fafc",
-                            boxSizing: "border-box",
-                          }}
-                        />
+                            }}
+                            style={{
+                              width: "100%",
+                              minWidth: 120,
+                              padding: "4px 8px",
+                              borderRadius: 6,
+                              border: "1px solid #cbd5e1",
+                              fontSize: 12,
+                              resize: "vertical",
+                              background: "#ffffff",
+                              boxSizing: "border-box",
+                            }}
+                          />
+                        ) : perms.canViewCargoStatus ? (
+                          <span style={{ color: "#334155", fontSize: 12 }}>
+                            {row.cargo_remarks || "—"}
+                          </span>
+                        ) : (
+                          <span style={{ color: "#94a3b8" }}>—</span>
+                        )}
                       </td>
 
                       <td style={{ padding: "10px 12px", textAlign: "center" }}>

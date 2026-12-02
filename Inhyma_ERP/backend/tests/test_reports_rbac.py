@@ -63,6 +63,7 @@ def test_reports_bootstrap_permissions_and_order():
     }
     assert by_mod["financial_planning"] == {
         "financial_planning.view",
+        "financial_planning.cleared.view",
         "financial_planning.export",
         "financial_planning.update_terms",
         "financial_planning.record_payment",
@@ -218,6 +219,11 @@ async def test_general_reports_granular_rbac(reports_env):
     assert (await client.get("/api/v1/technical-tasks/call-log-report")).status_code == 403
     assert (await client.get("/api/v1/technical-tasks/monthly-summary")).status_code == 403
 
+    # general_reports.view alone opens the page route but must NOT unlock either tab endpoint
+    set_perms("general_reports.view")
+    assert (await client.get("/api/v1/technical-tasks/call-log-report")).status_code == 403
+    assert (await client.get("/api/v1/technical-tasks/monthly-summary")).status_code == 403
+
     set_perms("general_reports.call_logs.view")
     assert (await client.get("/api/v1/technical-tasks/call-log-report")).status_code == 200
     assert (await client.get("/api/v1/technical-tasks/monthly-summary")).status_code == 403
@@ -226,10 +232,9 @@ async def test_general_reports_granular_rbac(reports_env):
     assert (await client.get("/api/v1/technical-tasks/call-log-report")).status_code == 403
     assert (await client.get("/api/v1/technical-tasks/monthly-summary")).status_code == 200
 
-    for perm in ("general_reports.view", "general_reports.manage"):
-        set_perms(perm)
-        assert (await client.get("/api/v1/technical-tasks/call-log-report")).status_code == 200
-        assert (await client.get("/api/v1/technical-tasks/monthly-summary")).status_code == 200
+    set_perms("general_reports.manage")
+    assert (await client.get("/api/v1/technical-tasks/call-log-report")).status_code == 200
+    assert (await client.get("/api/v1/technical-tasks/monthly-summary")).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -244,13 +249,25 @@ async def test_financial_planning_granular_rbac(reports_env):
     assert (await client.post(f"/api/v1/financial-planning/entries/{key}/record-payment", json={"amount": 100})).status_code == 403
     assert (await client.patch(f"/api/v1/financial-planning/entries/{key}/attachment", json={"attachment_type": "invoice", "file_url": "/u/a.pdf", "file_name": "a.pdf"})).status_code == 403
 
-    # View only: read succeeds, all writes rejected 403
+    # View only: returns Pending entries directly, excludes Cleared entries, rejects all writes 403
     set_perms("financial_planning.view")
-    assert (await client.get("/api/v1/financial-planning")).status_code == 200
+    fp_view_only = await client.get("/api/v1/financial-planning")
+    assert fp_view_only.status_code == 200
+    pending_items = fp_view_only.json()["data"]["items"]
+    assert any(item["id"] == key for item in pending_items)
+    assert all(item["status"] != "Cleared" for item in pending_items)
     assert (await client.patch(f"/api/v1/financial-planning/entries/{key}/terms", json={"payment_terms": "Net 15"})).status_code == 403
     assert (await client.post(f"/api/v1/financial-planning/entries/{key}/record-payment", json={"amount": 100})).status_code == 403
     assert (await client.patch(f"/api/v1/financial-planning/entries/{key}/attachment", json={"attachment_type": "invoice", "file_url": "/u/a.pdf", "file_name": "a.pdf"})).status_code == 403
     assert (await client.post("/api/v1/financial-planning/upload", files={"file": ("t.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")})).status_code == 403
+
+    # Cleared tab permission only: Pending entries filtered out, Cleared only
+    set_perms("financial_planning.cleared.view")
+    fp_cleared = await client.get("/api/v1/financial-planning")
+    assert fp_cleared.status_code == 200
+    cleared_items = fp_cleared.json()["data"]["items"]
+    assert all(item["status"] == "Cleared" for item in cleared_items)
+    assert key not in [item["id"] for item in cleared_items]
 
     # Update terms only
     set_perms("financial_planning.view", "financial_planning.update_terms")

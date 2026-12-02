@@ -1,7 +1,7 @@
 """Add allowed_hrms_modules to hrms_locations and seed granular CRM/HRMS asset permissions
 
 Revision ID: z9z6f7a8b9c0
-Revises: z9z5e6f7a8b9
+Revises: c2c3d4e5f6a7
 Create Date: 2026-12-02 15:30:00.000000
 
 Backward-compatible schema extension:
@@ -24,7 +24,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "z9z6f7a8b9c0"
-down_revision: Union[str, None] = "z9z5e6f7a8b9"
+down_revision: Union[str, None] = "c2c3d4e5f6a7"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

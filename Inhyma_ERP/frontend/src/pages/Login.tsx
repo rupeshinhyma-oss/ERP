@@ -216,22 +216,18 @@ export function LoginPage() {
         if (loginTimer) clearTimeout(loginTimer);
       }
 
-      // 2. Ask ERP_Main who this person is and which ERPs they may use.
-      //    If the ERP already opened THIS login's central session (session_mode "central"), just read it: its id is
-      //    inside the tokens, so signing out later ends exactly this login.  Otherwise (ERP_Main was unreachable for
-      //    the ERP, or the local password did not match) fall back to proving identity with the password, as before.
-      //    Every password login is its own session: a session id of another login is never reused.
-      let central: Awaited<ReturnType<typeof establishCentralEcosystemSession>> = null;
-      if (tokens?.session_mode === "central" && tokens.session_id) {
-        central = await establishCentralEcosystemSession({
-          email,
-          source_erp: ERP_KEY,
-          existing_session_id: tokens.session_id,
-        });
-      }
-      if (!central) {
-        central = await establishCentralEcosystemSession({ email, password, source_erp: ERP_KEY });
-      }
+      // 2. Ask ERP_Main to bind the browser HttpOnly session cookie + landing decision.
+      //    Always prove identity with `password` on password login (passing `existing_session_id`
+      //    only when the ERP already opened a central session so it reuses that same session id
+      //    without triggering an avoidable 401 on an uncookied POST /establish).
+      const central = await establishCentralEcosystemSession({
+        email,
+        password,
+        source_erp: ERP_KEY,
+        ...(tokens?.session_mode === "central" && tokens.session_id
+          ? { existing_session_id: tokens.session_id }
+          : {}),
+      });
 
       if (central) {
         const route = routeForCentralSession(ERP_KEY, central);

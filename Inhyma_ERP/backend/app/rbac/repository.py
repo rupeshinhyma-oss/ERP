@@ -63,9 +63,6 @@ DEPRECATED_PERMISSION_CODES: frozenset[str] = frozenset(
         "planning.import",
         "planning.bulk_action",
         "planning.action",
-        # Orphan non-seeded live DB codes with zero code references
-        "cargo_overview.export",
-        "financial_planning.cleared.view",
     }
 )
 

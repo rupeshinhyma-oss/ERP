@@ -623,6 +623,9 @@ class CargoOverviewService:
         stage: str = "all",
         warehouse: str | None = None,
         search: str | None = None,
+        include_gallery: bool = True,
+        include_cargo_status: bool = True,
+        include_finance: bool = True,
     ) -> bytes:
         data = await self.list_overviews(stage=stage, warehouse=warehouse, search=search)
         buf = io.StringIO()
@@ -657,9 +660,9 @@ class CargoOverviewService:
                 row.expected_arrival_date.isoformat() if row.expected_arrival_date else "",
                 row.forwarder_name or "",
                 row.clearing_agent_name or "",
-                f"{row.docs_uploaded_count}/{row.docs_total_count}",
-                f"{row.checklist_yes_count}/{row.checklist_total_count}",
-                row.overall_stage.title(),
-                row.cargo_remarks or "",
+                f"{row.docs_uploaded_count}/{row.docs_total_count}" if include_gallery else "-",
+                f"{row.checklist_yes_count}/{row.checklist_total_count}" if include_cargo_status else "-",
+                row.overall_stage.title() if include_finance else "-",
+                (row.cargo_remarks or "") if include_cargo_status else "",
             ])
         return buf.getvalue().encode("utf-8-sig")

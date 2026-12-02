@@ -167,9 +167,7 @@ WHERE LOWER(r.name) = 'admin'
 -- ----------------------------------------------------------------------------
 WITH deprecated_codes(code) AS (
     VALUES
-        ('cargo_overview.export'),
         ('discount_payment.action.view'),
-        ('financial_planning.cleared.view'),
         ('inquiry.approve'),
         ('inquiry.create'),
         ('inquiry.delete'),
@@ -212,9 +210,7 @@ ORDER BY r.name, p.code;
 
 WITH deprecated_codes(code) AS (
     VALUES
-        ('cargo_overview.export'),
         ('discount_payment.action.view'),
-        ('financial_planning.cleared.view'),
         ('inquiry.approve'),
         ('inquiry.create'),
         ('inquiry.delete'),
@@ -260,9 +256,7 @@ ORDER BY u.username, p.code;
 -- ----------------------------------------------------------------------------
 WITH deprecated_codes(code) AS (
     VALUES
-        ('cargo_overview.export'),
         ('discount_payment.action.view'),
-        ('financial_planning.cleared.view'),
         ('inquiry.approve'),
         ('inquiry.create'),
         ('inquiry.delete'),

@@ -21,12 +21,26 @@ from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/cargo-overview", tags=["Reports - Cargo Overview"])
 
-_VIEW_PERMS = (
+_GRANULAR_CARGO_PERMS = (
     "cargo_overview.view",
+    "cargo_overview.export",
     "cargo_overview.finance.view",
     "cargo_overview.gallery.view",
+    "cargo_overview.gallery.upload",
+    "cargo_overview.gallery.delete",
     "cargo_overview.cargo_status.view",
+    "cargo_overview.cargo_status.edit",
     "cargo_overview.product_summary.view",
+)
+
+_VIEW_PERMS = (
+    *_GRANULAR_CARGO_PERMS,
+    "cargo_overview.manage",
+)
+
+_EXPORT_PERMS = (
+    "cargo_overview.export",
+    "cargo_overview.manage",
 )
 
 _EDIT_CARGO_PERMS = (
@@ -43,6 +57,52 @@ _DELETE_DOC_PERMS = (
     "cargo_overview.gallery.delete",
     "cargo_overview.manage",
 )
+
+
+def _section_access(user: CurrentUser) -> dict[str, bool]:
+    """Compute effective section visibility flags for the authenticated caller."""
+    perms = set(user.permissions or ())
+    is_full = (
+        bool(getattr(user, "is_super_admin", False))
+        or "*" in perms
+        or "cargo_overview.manage" in perms
+    )
+    if is_full:
+        return {
+            "finance": True,
+            "gallery": True,
+            "cargo_status": True,
+            "product_summary": True,
+        }
+    return {
+        "finance": "cargo_overview.finance.view" in perms,
+        "gallery": any(
+            p in perms
+            for p in (
+                "cargo_overview.gallery.view",
+                "cargo_overview.gallery.upload",
+                "cargo_overview.gallery.delete",
+            )
+        ),
+        "cargo_status": ("cargo_overview.cargo_status.view" in perms)
+        or ("cargo_overview.cargo_status.edit" in perms),
+        "product_summary": "cargo_overview.product_summary.view" in perms,
+    }
+
+
+def _redact_item_dict(item: dict[str, Any], access: dict[str, bool]) -> None:
+    """Strip unpermitted section payloads from serialized CargoOverviewRow dicts."""
+    if not access["finance"]:
+        item["finance_rows"] = []
+    if not access["gallery"]:
+        item["documents"] = []
+        item["docs_uploaded_count"] = 0
+    if not access["cargo_status"]:
+        item["checklist"] = []
+        item["checklist_yes_count"] = 0
+        item["cargo_remarks"] = None
+    if not access["product_summary"]:
+        item["products"] = []
 
 
 def _rid(request: Request) -> str:
@@ -70,12 +130,17 @@ async def list_cargo_overviews(
     stage: CargoStageLiteral = Query(default="all", description="Filter by stage: pending | cleared | all"),
     warehouse: str | None = Query(default=None),
     search: str | None = Query(default=None),
-    _current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
     service: CargoOverviewService = Depends(get_cargo_overview_service),
 ) -> dict[str, Any]:
     res = await service.list_overviews(stage=stage, warehouse=warehouse, search=search)
+    payload = res.model_dump(mode="json")
+    access = _section_access(current_user)
+    if not all(access.values()):
+        for item in payload.get("items", []):
+            _redact_item_dict(item, access)
     return build_success_response(
-        data=res.model_dump(mode="json"),
+        data=payload,
         message="Cargo overviews fetched successfully.",
         request_id=_rid(request),
     )
@@ -86,10 +151,18 @@ async def export_cargo_overviews(
     stage: CargoStageLiteral = Query(default="all"),
     warehouse: str | None = Query(default=None),
     search: str | None = Query(default=None),
-    _current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_EXPORT_PERMS)),
     service: CargoOverviewService = Depends(get_cargo_overview_service),
 ) -> Response:
-    csv_bytes = await service.export_csv(stage=stage, warehouse=warehouse, search=search)
+    access = _section_access(current_user)
+    csv_bytes = await service.export_csv(
+        stage=stage,
+        warehouse=warehouse,
+        search=search,
+        include_gallery=access["gallery"],
+        include_cargo_status=access["cargo_status"],
+        include_finance=access["finance"],
+    )
     filename = f"Cargo_Overview_{date.today().isoformat()}.csv"
     return Response(
         content=csv_bytes,
@@ -102,12 +175,16 @@ async def export_cargo_overviews(
 async def get_cargo_overview_detail(
     request: Request,
     key: str = Query(..., description="Consignment key"),
-    _current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
     service: CargoOverviewService = Depends(get_cargo_overview_service),
 ) -> dict[str, Any]:
     row = await service.get_overview(consignment_key=key)
+    payload = row.model_dump(mode="json")
+    access = _section_access(current_user)
+    if not all(access.values()):
+        _redact_item_dict(payload, access)
     return build_success_response(
-        data=row.model_dump(mode="json"),
+        data=payload,
         message="Cargo overview detail fetched successfully.",
         request_id=_rid(request),
     )

@@ -3,6 +3,10 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 46. Sale Process — Red Warning Highlight & `Not Purchased` Badge for Unpurchased Items (`SaleProcessForm.tsx`) (2026-12-02)
+- **Not Purchased Row & Cell Highlighting (`SaleProcessForm.tsx`):** For any item in **Planned Line Items** where `is_from_local_purchase` is `false` (no Confirmed/Inwarded Local Purchase found; RMB price `0.00`), the row is highlighted in light red (`#fef2f2` with `#fecaca` border), the `UNIT PRICE (RMB) INCLUDING VAT` cell is tinted red (`#fee2e2` / `#fef2f2`), and a red **`Not Purchased`** badge is shown next to the product name.
+- **Header Warning Banner & Edit-Mode Preservation:** Added a red summary warning pill (`⚠️ X Not Locally Purchased`) above the Planned Line Items table and updated `populateFromOrder` to preserve `is_from_local_purchase` (`it.is_from_local_purchase ?? Boolean(Number(it.unit_price_rmb_with_vat) > 0 && it.supplier_name)`), keeping the red warning visible even if an RMB price is manually entered.
+
 ### 45. Buyers Table — `Category & Sub-Category` 2-Line Wrap, Bold `↳` Arrow & Hover Popover (`Buyers.tsx`) (2026-12-01)
 - **2-Line Wrapping & Single-Item Popover (`renderChips`):** Extended `renderChips` in `Buyers.tsx` to support `maxLines` and `showSinglePopover`, widened `Category & Sub-Category` (`colIdx === 4`) to `width: 260px` (`minWidth: 230px`, `maxWidth: 300px`), and enabled 2-line wrapping (`215px` for categories, `200px` for sub-categories) while preserving `🏷️`, `📁`, and `📍` icons as requested.
 - **Bold `↳` Connector:** Updated the sub-category `↳` arrow to `color: "#475569"`, `fontSize: "13px"`, `fontWeight: 800`, aligned to top (`alignItems: "flex-start"`).

@@ -437,7 +437,7 @@ def create_application() -> FastAPI:
             "saleorder.update", "proforma.view",
         },
         "financial_planning": {
-            "financial_planning.view", "financial_planning.manage",
+            "financial_planning.view", "financial_planning.cleared.view", "financial_planning.manage",
             "purchase.view", "saleorder.view",
             "saleorder.accounts", "saleorder.approve",
         },

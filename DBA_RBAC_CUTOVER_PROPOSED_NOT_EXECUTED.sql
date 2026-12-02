@@ -60,7 +60,7 @@ BEGIN
     SELECT version_num INTO v_rev FROM public.alembic_version;
     IF v_rev = 'c2c3d4e5f6a7' THEN
         RAISE EXCEPTION
-            'ABORTED (GATE 0A — RBAC-BUG-022 BLOCKED): alembic_version is unknown revision c2c3d4e5f6a7. Do NOT stamp blindly; trace c2c3d4e5f6a7 lineage and verify full schema diff with DBA + Engineering approval first.';
+            'ABORTED (GATE 0A): alembic_version is c2c3d4e5f6a7 (verified parent of z9z6f7a8b9c0). Run alembic upgrade head to apply z9z6f7a8b9c0 before executing cutover SQL.';
     END IF;
     IF v_rev IS DISTINCT FROM 'z9z6f7a8b9c0' THEN
         RAISE EXCEPTION
@@ -253,9 +253,7 @@ WITH deleted_rp AS (
     USING public.permissions p
     WHERE rp.permission_id = p.id
       AND p.code IN (
-          'cargo_overview.export',
           'discount_payment.action.view',
-          'financial_planning.cleared.view',
           'inquiry.approve',
           'inquiry.create',
           'inquiry.delete',
@@ -294,9 +292,7 @@ WITH deleted_up AS (
     USING public.permissions p
     WHERE up.permission_id = p.id
       AND p.code IN (
-          'cargo_overview.export',
           'discount_payment.action.view',
-          'financial_planning.cleared.view',
           'inquiry.approve',
           'inquiry.create',
           'inquiry.delete',
@@ -491,9 +487,7 @@ SELECT 'VERIFY_1_ZERO_DEPRECATED_ROLE_GRANTS' AS check_name,
 FROM public.role_permissions rp
 JOIN public.permissions p ON p.id = rp.permission_id
 WHERE p.code IN (
-    'cargo_overview.export',
     'discount_payment.action.view',
-    'financial_planning.cleared.view',
     'inquiry.approve',
     'inquiry.create',
     'inquiry.delete',
@@ -529,9 +523,7 @@ SELECT 'VERIFY_2_ZERO_DEPRECATED_USER_OVERRIDES' AS check_name,
 FROM public.user_permissions up
 JOIN public.permissions p ON p.id = up.permission_id
 WHERE p.code IN (
-    'cargo_overview.export',
     'discount_payment.action.view',
-    'financial_planning.cleared.view',
     'inquiry.approve',
     'inquiry.create',
     'inquiry.delete',

@@ -2540,6 +2540,10 @@ Manage complete vendor team directory:
 
      - `🗑️ Delete Order`: Soft-deletes order.
 
+   - **Sale Process Form (`SaleProcessForm.tsx`) — Not Locally Purchased Warning:**
+     - [ ] Load a consignment or add a product with no Confirmed/Inwarded Local Purchase &rarr; verify price remains `0.00`, the row is highlighted in red (`#fef2f2`), the `Not Purchased` red badge appears next to the product name, the `UNIT PRICE (RMB) INCLUDING VAT` cell is tinted red, and the red summary warning banner (`⚠️ X Not Locally Purchased`) appears above the Planned Line Items table.
+     - [ ] Manually enter an RMB price on a `Not Purchased` row &rarr; verify the red warning highlight and `Not Purchased` badge remain visible.
+
 
 
 ### 13.1.2. Sale Process Detail & Trade Document Modal (`SaleProcessDetailModal.tsx`)

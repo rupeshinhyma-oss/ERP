@@ -12,7 +12,7 @@ import { AppShell } from "@/components/AppShell";
 import { Breadcrumb } from "@/components/Breadcrumb";
 import { Pagination } from "@/components/Pagination";
 import { errorMessage } from "@/lib/api";
-import { Auth } from "@/lib/auth";
+import { useAuth } from "@/lib/hooks";
 import { fetchCallLogReport, fetchMonthlySummary } from "@/lib/technicalTasksApi";
 import type { TechnicalCallLogReportRow, TechnicalMonthlySummary } from "@/types/technicalTasks";
 
@@ -91,30 +91,30 @@ const GeneralReportsSkeletonRows: React.FC<{ count?: number }> = ({ count = 8 })
 
 export function GeneralReportsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { profile, isSuperAdmin } = useAuth();
   const reportAccess = useMemo(() => {
-    const profile = Auth.getProfile();
-    if (!profile || Auth.isSuperAdmin()) {
+    if (!profile || isSuperAdmin) {
       return { canCallLogs: true, canMonthlySummary: true };
     }
     const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
     const has = (code: string) => perms.includes(code);
-    const hasGranularTab =
-      has("general_reports.call_logs.view") || has("general_reports.monthly_summary.view");
-    const canManage = has("general_reports.manage") || has("technicaltask.manage");
+    const hasAnyGeneralPerm =
+      has("general_reports.view") ||
+      has("general_reports.call_logs.view") ||
+      has("general_reports.monthly_summary.view") ||
+      has("general_reports.manage");
+    const canManage = has("general_reports.manage") || (!hasAnyGeneralPerm && has("technicaltask.manage"));
     return {
       canCallLogs:
         canManage ||
         has("general_reports.call_logs.view") ||
-        (!hasGranularTab && has("general_reports.view")) ||
-        has("technicaltask.call_logs.view") ||
-        has("technicaltask.view"),
+        (!hasAnyGeneralPerm && (has("technicaltask.call_logs.view") || has("technicaltask.view"))),
       canMonthlySummary:
         canManage ||
         has("general_reports.monthly_summary.view") ||
-        (!hasGranularTab && has("general_reports.view")) ||
-        has("technicaltask.view"),
+        (!hasAnyGeneralPerm && has("technicaltask.view")),
     };
-  }, []);
+  }, [profile, isSuperAdmin]);
 
   const requestedTab = searchParams.get("tab") || "call-logs";
   const currentTab =
@@ -887,6 +887,23 @@ export function GeneralReportsPage() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+        {currentTab === "none" && (
+          <div
+            data-testid="general-reports-no-tabs"
+            style={{
+              background: "#fff",
+              border: "1px solid #e2e8f0",
+              borderRadius: 8,
+              padding: "36px 24px",
+              textAlign: "center",
+              color: "#475569",
+              fontSize: 14,
+            }}
+          >
+            No General Reports tabs are enabled for your role. Contact your administrator to grant{" "}
+            <strong>Tab: Technical Call Log Report</strong> or <strong>Tab: Open vs Closed Monthly Summary</strong>.
           </div>
         )}
       </main>

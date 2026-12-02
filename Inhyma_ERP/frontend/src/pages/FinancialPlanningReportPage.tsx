@@ -30,6 +30,7 @@ import { TableSkeletonRows } from "@/components/Skeleton";
 import { Modal } from "@/components/ui";
 import { apiGet, apiPatch, apiPost, apiPostMultipart, errorMessage, isAbortError } from "@/lib/api";
 import { Auth } from "@/lib/auth";
+import { useAuth } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
 import type { PaginationMeta } from "@/types";
 
@@ -246,11 +247,13 @@ export function FinancialPlanningReportPage({
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const isPropControlled = initialRecords !== undefined;
+  const { profile, isSuperAdmin } = useAuth();
 
   const fpAccess = useMemo(() => {
-    const profile = Auth.getProfile();
-    if (!profile || Auth.isSuperAdmin()) {
+    if (!profile || isSuperAdmin) {
       return {
+        canViewPending: true,
+        canViewCleared: true,
         canExport: true,
         canUpdateTerms: true,
         canRecordPayment: true,
@@ -261,11 +264,23 @@ export function FinancialPlanningReportPage({
     const has = (code: string) => perms.includes(code);
     const hasAnyGranularFp =
       has("financial_planning.view") ||
+      has("financial_planning.cleared.view") ||
       has("financial_planning.export") ||
       has("financial_planning.update_terms") ||
       has("financial_planning.record_payment") ||
       has("financial_planning.attach_invoice") ||
       has("financial_planning.manage");
+    const legacyRead =
+      !hasAnyGranularFp &&
+      (has("purchase.view") ||
+        has("importpurchase.view") ||
+        has("importpurchase.manage") ||
+        has("localpurchase.view") ||
+        has("localpurchase.manage") ||
+        has("saleorder.view") ||
+        has("saleorder.accounts") ||
+        has("saleorder.approve") ||
+        has("saleorder.manage"));
     const legacyWrite =
       !hasAnyGranularFp &&
       (has("importpurchase.update") ||
@@ -278,12 +293,14 @@ export function FinancialPlanningReportPage({
         has("saleorder.approve"));
     const canManage = has("financial_planning.manage");
     return {
+      canViewPending: canManage || has("financial_planning.view") || legacyRead,
+      canViewCleared: canManage || has("financial_planning.cleared.view") || legacyRead,
       canExport: canManage || has("financial_planning.export") || legacyWrite,
       canUpdateTerms: canManage || has("financial_planning.update_terms") || legacyWrite,
       canRecordPayment: canManage || has("financial_planning.record_payment") || legacyWrite,
       canAttachInvoice: canManage || has("financial_planning.attach_invoice") || legacyWrite,
     };
-  }, []);
+  }, [profile, isSuperAdmin]);
 
   const [records, setRecords] = useState<FinancialPlanningRecord[]>(() => initialRecords ?? []);
   const [serverPaymentTerms, setServerPaymentTerms] = useState<string[]>([]);
@@ -529,6 +546,10 @@ export function FinancialPlanningReportPage({
     const q = searchQuery.trim().toLowerCase();
 
     return records.filter((rec) => {
+      const isCleared = rec.status === "Cleared";
+      if (isCleared && !fpAccess.canViewCleared) return false;
+      if (!isCleared && !fpAccess.canViewPending) return false;
+
       const rowCurrency = normalizeCurrency(rec.currency);
       const displayParty = normalizePartyDisplayName(rec);
       const sourceText = resolveSourceDisplay(rec) || "";
@@ -575,7 +596,7 @@ export function FinancialPlanningReportPage({
 
       return true;
     });
-  }, [records, appliedFilters, searchQuery]);
+  }, [records, appliedFilters, searchQuery, fpAccess.canViewPending, fpAccess.canViewCleared]);
 
   // Dual-Currency KPI Aggregations: Rupees (INR default) + USD ($)
   const kpis = useMemo(() => {
@@ -631,12 +652,24 @@ export function FinancialPlanningReportPage({
     return { pendingCount: pending, clearedCount: cleared };
   }, [baseFilteredRecords]);
 
+  const effectiveTab: "pending" | "cleared" | "none" =
+    activeTab === "pending" && fpAccess.canViewPending
+      ? "pending"
+      : activeTab === "cleared" && fpAccess.canViewCleared
+        ? "cleared"
+        : fpAccess.canViewPending
+          ? "pending"
+          : fpAccess.canViewCleared
+            ? "cleared"
+            : "none";
+
   // Active Tab Slicing
   const tabRecords = useMemo(() => {
+    if (effectiveTab === "none") return [];
     return baseFilteredRecords.filter((rec) =>
-      activeTab === "cleared" ? rec.status === "Cleared" : rec.status !== "Cleared",
+      effectiveTab === "cleared" ? rec.status === "Cleared" : rec.status !== "Cleared",
     );
-  }, [baseFilteredRecords, activeTab]);
+  }, [baseFilteredRecords, effectiveTab]);
 
   // Sorting
   const handleSort = (key: SortKey) => {
@@ -1491,64 +1524,70 @@ export function FinancialPlanningReportPage({
           }}
         >
           {/* Stage Tabs: Pending | Cleared */}
-          <div
-            role="tablist"
-            aria-label="Financial Planning Status Tabs"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              borderBottom: "1px solid #e2e8f0",
-              marginBottom: "14px",
-              paddingTop: "6px",
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "pending"}
-              data-testid="fp-tab-pending"
-              onClick={() => {
-                setActiveTab("pending");
-                setCurrentPage(1);
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                borderBottom: activeTab === "pending" ? "2px solid #0061f2" : "2px solid transparent",
-                color: activeTab === "pending" ? "#0061f2" : "#64748b",
-                fontWeight: activeTab === "pending" ? 700 : 500,
-                fontSize: "13px",
-                padding: "10px 14px",
-                cursor: "pointer",
-              }}
-            >
-              Pending ({pendingCount})
-            </button>
+          {effectiveTab !== "none" ? (
+            <>
+              <div
+                role="tablist"
+                aria-label="Financial Planning Status Tabs"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  borderBottom: "1px solid #e2e8f0",
+                  marginBottom: "14px",
+                  paddingTop: "6px",
+                }}
+              >
+                {fpAccess.canViewPending && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === "pending"}
+                    data-testid="fp-tab-pending"
+                    onClick={() => {
+                      setActiveTab("pending");
+                      setCurrentPage(1);
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      borderBottom: effectiveTab === "pending" ? "2px solid #0061f2" : "2px solid transparent",
+                      color: effectiveTab === "pending" ? "#0061f2" : "#64748b",
+                      fontWeight: effectiveTab === "pending" ? 700 : 500,
+                      fontSize: "13px",
+                      padding: "10px 14px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Pending ({pendingCount})
+                  </button>
+                )}
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "cleared"}
-              data-testid="fp-tab-cleared"
-              onClick={() => {
-                setActiveTab("cleared");
-                setCurrentPage(1);
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                borderBottom: activeTab === "cleared" ? "2px solid #0061f2" : "2px solid transparent",
-                color: activeTab === "cleared" ? "#0061f2" : "#64748b",
-                fontWeight: activeTab === "cleared" ? 700 : 500,
-                fontSize: "13px",
-                padding: "10px 14px",
-                cursor: "pointer",
-              }}
-            >
-              Cleared ({clearedCount})
-            </button>
-          </div>
+                {fpAccess.canViewCleared && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === "cleared"}
+                    data-testid="fp-tab-cleared"
+                    onClick={() => {
+                      setActiveTab("cleared");
+                      setCurrentPage(1);
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      borderBottom: effectiveTab === "cleared" ? "2px solid #0061f2" : "2px solid transparent",
+                      color: effectiveTab === "cleared" ? "#0061f2" : "#64748b",
+                      fontWeight: effectiveTab === "cleared" ? 700 : 500,
+                      fontSize: "13px",
+                      padding: "10px 14px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cleared ({clearedCount})
+                  </button>
+                )}
+              </div>
 
           {/* Sub-Toolbar: 50 items/page + Search... */}
           <div
@@ -2054,6 +2093,20 @@ export function FinancialPlanningReportPage({
             pageSize={perPage}
             onPageChange={(nextPage) => setCurrentPage(nextPage)}
           />
+            </>
+          ) : (
+            <div
+              data-testid="fp-no-tab-access"
+              style={{
+                padding: "32px 16px",
+                textAlign: "center",
+                color: "#64748b",
+                fontSize: "13.5px",
+              }}
+            >
+              No Financial Planning stage tabs are enabled for your role. Ask an administrator to grant Pending or Cleared tab access.
+            </div>
+          )}
         </div>
 
         {/* Row Action Menu Portal (escapes table overflowX: auto clipping & td white-space: nowrap) */}

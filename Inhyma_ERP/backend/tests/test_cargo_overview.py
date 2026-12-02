@@ -50,6 +50,7 @@ REPORT_USER = CurrentUser(
     username="cargo_mgr",
     permissions={
         "cargo_overview.view",
+        "cargo_overview.export",
         "cargo_overview.cargo_status.edit",
         "cargo_overview.gallery.upload",
         "cargo_overview.gallery.delete",
@@ -260,6 +261,194 @@ async def test_cargo_overview_crud_checklist_gallery_and_export(cargo_env):
     export_resp = await client.get("/api/v1/cargo-overview/export")
     assert export_resp.status_code == 200
     assert "SBC-HH2026041412" in export_resp.text
+
+
+@pytest.mark.asyncio
+async def test_cargo_overview_granular_rbac_wiring(cargo_env):
+    client: AsyncClient = cargo_env["client"]
+    cargo_env["state"]["user"] = REPORT_USER
+
+    create_resp = await client.post(
+        "/api/v1/cargo-overview",
+        json={
+            "consignment_key": "RBAC-CARGO-01",
+            "display_title": "RBAC-CARGO-01",
+            "invoice_or_order_no": "RBAC-CARGO-01",
+            "supplier_name": "GRANULAR SUPPLIER",
+            "warehouse": "Mumbai Main",
+            "cargo_remarks": "Confidential cargo note",
+            "finance_lines": [
+                {
+                    "id": "fin-rbac",
+                    "role": "Supplier",
+                    "party_name": "GRANULAR SUPPLIER",
+                    "doc_no": "RBAC-CARGO-01",
+                    "currency": "USD",
+                    "total_amount": 2500.0,
+                    "paid_amount": 1000.0,
+                    "balance_amount": 1500.0,
+                    "stage": "pending",
+                }
+            ],
+            "products": [
+                {
+                    "sr_no": 1,
+                    "product_name": "Flow Wrap 450",
+                    "quantity": 5,
+                    "uom": "PCS",
+                    "batch_no": "B-01",
+                }
+            ],
+        },
+    )
+    assert create_resp.status_code == 201
+    up_resp = await client.post(
+        "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=proforma_invoice",
+        files={"file": ("pi_rbac.pdf", b"%PDF-1.4 rbac", "application/pdf")},
+    )
+    assert up_resp.status_code == 201
+    patch_resp = await client.patch(
+        "/api/v1/cargo-overview/checklist?key=RBAC-CARGO-01",
+        json={"checklist": {"draft_bl_received": True}},
+    )
+    assert patch_resp.status_code == 200
+
+    # 1. cargo_overview.view only: reads list/header, redacts sections, blocks export & writes
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="list_only",
+        permissions={"cargo_overview.view"},
+    )
+    list_only = (await client.get("/api/v1/cargo-overview")).json()["data"]["items"][0]
+    assert list_only["consignment_key"] == "RBAC-CARGO-01"
+    assert list_only["finance_rows"] == []
+    assert list_only["documents"] == []
+    assert list_only["docs_uploaded_count"] == 0
+    assert list_only["checklist"] == []
+    assert list_only["checklist_yes_count"] == 0
+    assert list_only["cargo_remarks"] is None
+    assert list_only["products"] == []
+
+    detail_only = (await client.get("/api/v1/cargo-overview/detail?key=RBAC-CARGO-01")).json()["data"]
+    assert detail_only["finance_rows"] == []
+    assert detail_only["documents"] == []
+    assert detail_only["checklist"] == []
+    assert detail_only["products"] == []
+    assert (await client.get("/api/v1/cargo-overview/export")).status_code == 403
+    assert (
+        await client.patch(
+            "/api/v1/cargo-overview/checklist?key=RBAC-CARGO-01",
+            json={"checklist": {"final_bl_received": True}},
+        )
+    ).status_code == 403
+    assert (
+        await client.post(
+            "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=sales_contract",
+            files={"file": ("sc.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    ).status_code == 403
+    assert (
+        await client.delete(
+            "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=proforma_invoice"
+        )
+    ).status_code == 403
+
+    # 2. Section-only permissions without cargo_overview.view still resolve detail/list and reveal only their section
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="finance_only",
+        permissions={"cargo_overview.finance.view"},
+    )
+    fin_detail = (await client.get("/api/v1/cargo-overview/detail?key=RBAC-CARGO-01")).json()["data"]
+    assert len(fin_detail["finance_rows"]) == 1
+    assert fin_detail["documents"] == []
+    assert fin_detail["checklist"] == []
+    assert fin_detail["products"] == []
+
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="products_only",
+        permissions={"cargo_overview.product_summary.view"},
+    )
+    prod_detail = (await client.get("/api/v1/cargo-overview/detail?key=RBAC-CARGO-01")).json()["data"]
+    assert len(prod_detail["products"]) == 1
+    assert prod_detail["finance_rows"] == []
+    assert prod_detail["documents"] == []
+    assert prod_detail["checklist"] == []
+
+    # 3. Gallery upload vs delete isolation
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="gallery_uploader",
+        permissions={"cargo_overview.gallery.upload"},
+    )
+    assert (
+        await client.post(
+            "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=sales_contract",
+            files={"file": ("sc.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    ).status_code == 201
+    assert (
+        await client.delete(
+            "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=sales_contract"
+        )
+    ).status_code == 403
+
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="gallery_deleter",
+        permissions={"cargo_overview.gallery.delete"},
+    )
+    assert (
+        await client.delete(
+            "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=sales_contract"
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/cargo-overview/documents?key=RBAC-CARGO-01&slot_key=sales_contract",
+            files={"file": ("sc.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+    ).status_code == 403
+
+    # 4. Cargo status view vs edit isolation
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="status_viewer",
+        permissions={"cargo_overview.cargo_status.view"},
+    )
+    st_detail = (await client.get("/api/v1/cargo-overview/detail?key=RBAC-CARGO-01")).json()["data"]
+    assert len(st_detail["checklist"]) == 12
+    assert st_detail["cargo_remarks"] == "Confidential cargo note"
+    assert (
+        await client.patch(
+            "/api/v1/cargo-overview/checklist?key=RBAC-CARGO-01",
+            json={"checklist": {"final_bl_received": True}},
+        )
+    ).status_code == 403
+
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="status_editor",
+        permissions={"cargo_overview.cargo_status.edit"},
+    )
+    assert (
+        await client.patch(
+            "/api/v1/cargo-overview/checklist?key=RBAC-CARGO-01",
+            json={"checklist": {"final_bl_received": True}},
+        )
+    ).status_code == 200
+
+    # 5. Export permission grants CSV while masking unpermitted sections
+    cargo_env["state"]["user"] = CurrentUser(
+        id=uuid.uuid4(),
+        username="exporter_only",
+        permissions={"cargo_overview.view", "cargo_overview.export"},
+    )
+    exp_resp = await client.get("/api/v1/cargo-overview/export")
+    assert exp_resp.status_code == 200
+    assert "RBAC-CARGO-01" in exp_resp.text
+    assert "Confidential cargo note" not in exp_resp.text
 
 
 @pytest.mark.asyncio

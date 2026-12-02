@@ -21,15 +21,23 @@ from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/financial-planning", tags=["Reports - Financial Planning"])
 
-_VIEW_PERMS = (
-    "financial_planning.view",
-    "financial_planning.manage",
+_LEGACY_READ_PERMS = (
     "purchase.view",
     "importpurchase.view",
     "importpurchase.manage",
+    "localpurchase.view",
+    "localpurchase.manage",
     "saleorder.view",
     "saleorder.accounts",
     "saleorder.approve",
+    "saleorder.manage",
+)
+
+_VIEW_PERMS = (
+    "financial_planning.view",
+    "financial_planning.cleared.view",
+    "financial_planning.manage",
+    *_LEGACY_READ_PERMS,
 )
 
 _LEGACY_WRITE_PERMS = (
@@ -79,9 +87,63 @@ def get_financial_planning_service(
 async def list_financial_planning_report(
     request: Request,
     service: FinancialPlanningService = Depends(get_financial_planning_service),
-    _current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
 ) -> dict[str, Any]:
     data = await service.list_report()
+    perms = set(current_user.permissions or ())
+    is_admin_or_legacy = (
+        getattr(current_user, "is_super_admin", False)
+        or "*" in perms
+        or "financial_planning.manage" in perms
+        or any(p in perms for p in _LEGACY_READ_PERMS)
+    )
+    if not is_admin_or_legacy:
+        can_pending = "financial_planning.view" in perms
+        can_cleared = "financial_planning.cleared.view" in perms
+        all_items = data.get("items", [])
+        visible_items = [
+            row
+            for row in all_items
+            if (row.get("status") == "Cleared" and can_cleared)
+            or (row.get("status") != "Cleared" and can_pending)
+        ]
+        if len(visible_items) != len(all_items):
+            data["items"] = visible_items
+            inr_all = inr_paid = inr_bal = 0.0
+            inr_cnt = 0
+            usd_all = usd_paid = usd_bal = 0.0
+            usd_cnt = 0
+            pending_cnt = cleared_cnt = 0
+            for row in visible_items:
+                total = float(row.get("total_amount") or 0.0)
+                paid = float(row.get("paid_amount") or 0.0)
+                bal = float(row.get("balance_amount") or 0.0)
+                if str(row.get("currency") or "").upper() == "USD":
+                    usd_all += total
+                    usd_paid += paid
+                    usd_bal += bal
+                    usd_cnt += 1
+                else:
+                    inr_all += total
+                    inr_paid += paid
+                    inr_bal += bal
+                    inr_cnt += 1
+                if row.get("status") == "Cleared":
+                    cleared_cnt += 1
+                else:
+                    pending_cnt += 1
+            data["kpis"] = {
+                "inr_all": round(inr_all, 2),
+                "inr_paid": round(inr_paid, 2),
+                "inr_balance": round(inr_bal, 2),
+                "inr_count": inr_cnt,
+                "usd_all": round(usd_all, 2),
+                "usd_paid": round(usd_paid, 2),
+                "usd_balance": round(usd_bal, 2),
+                "usd_count": usd_cnt,
+                "pending_count": pending_cnt,
+                "cleared_count": cleared_cnt,
+            }
     return build_success_response(data=data, request_id=_rid(request))
 
 
