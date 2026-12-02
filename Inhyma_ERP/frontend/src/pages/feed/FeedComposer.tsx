@@ -51,8 +51,12 @@ export function FeedComposer({
   const [submitting, setSubmitting] = useState(false);
 
   const revokeAllPreviewUrls = () => {
-    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    const urls = Array.from(previewUrlsRef.current);
     previewUrlsRef.current.clear();
+    if (urls.length === 0) return;
+    setTimeout(() => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    }, 250);
   };
 
   useEffect(() => {

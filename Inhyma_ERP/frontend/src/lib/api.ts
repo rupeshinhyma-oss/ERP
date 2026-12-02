@@ -596,13 +596,14 @@ export async function apiPostMultipart<T>(
 }
 
 /**
- * Download a binary / raw file stream (e.g. CSV template or exported PDF/report).
- * Automatically injects authentication tokens and handles token refresh on 401.
+ * Download a binary / raw file stream (e.g. CSV template, exported PDF/report, or Feed media).
+ * Automatically injects authentication tokens, handles single-flight 401 refresh, retries
+ * transient network/5xx failures, and verifies Content-Length completeness when provided.
  */
 export async function apiDownloadBlob(
   path: string,
   options: { signal?: AbortSignal } = {}
-): Promise<{ blob: Blob; filename: string | null }> {
+): Promise<{ blob: Blob; filename: string | null; contentType?: string | null }> {
   const doFetch = async (): Promise<Response> => {
     const token = Auth.getAccessToken();
     const headers: Record<string, string> = {};
@@ -621,32 +622,61 @@ export async function apiDownloadBlob(
     }
   };
 
-  let response = await doFetch();
+  const maxAttempts = MAX_RETRY_ATTEMPTS + 1;
+  let response: Response | null = null;
 
-  if (response.status === 401 && Auth.getRefreshToken()) {
-    const refreshed = await tryRefresh();
-    if (refreshed) {
-      response = await doFetch();
-    }
-  }
-
-  if (response.status === 401) {
-    handleSessionExpired();
-    throw new ApiError(defaultMessageForStatus(401), 401, []);
-  }
-
-  if (!response.ok) {
-    let msg = `Download failed with status ${response.status}.`;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const errBody = await response.json();
-      if (errBody?.message) msg = errBody.message;
-      else if (errBody?.detail) {
-        msg = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+      response = await doFetch();
+
+      if (response.status === 401 && Auth.getRefreshToken()) {
+        const refreshed = await tryRefresh();
+        if (refreshed) {
+          response = await doFetch();
+        }
       }
-    } catch {
-      // not a json error
+
+      if (response.status === 401) {
+        handleSessionExpired();
+        throw new ApiError(defaultMessageForStatus(401), 401, []);
+      }
+
+      if (!response.ok) {
+        let msg = `Download failed with status ${response.status}.`;
+        try {
+          const errBody = await response.json();
+          if (errBody?.message) msg = errBody.message;
+          else if (errBody?.detail) {
+            msg = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+          }
+        } catch {
+          // not a json error
+        }
+        throw new ApiError(msg, response.status, [], response.headers.get("Retry-After"));
+      }
+
+      break;
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      const isLastAttempt = attempt === maxAttempts - 1;
+      const status = err instanceof ApiError ? err.status : null;
+      const isRetryableFailure =
+        status !== null && (status === NETWORK_ERROR_STATUS || RETRYABLE_STATUSES.has(status));
+
+      if (isLastAttempt || !isRetryableFailure) {
+        throw err;
+      }
+
+      const delay =
+        err instanceof ApiError && err.retryAfterMs !== undefined
+          ? err.retryAfterMs
+          : computeRetryDelay(attempt);
+      await sleep(delay);
     }
-    throw new ApiError(msg, response.status, []);
+  }
+
+  if (!response) {
+    throw new ApiError(defaultMessageForStatus(NETWORK_ERROR_STATUS), NETWORK_ERROR_STATUS, []);
   }
 
   let filename: string | null = null;
@@ -658,8 +688,22 @@ export async function apiDownloadBlob(
     }
   }
 
+  const contentType = response.headers.get("Content-Type");
+  const expectedLengthHeader = response.headers.get("Content-Length");
   const blob = await response.blob();
-  return { blob, filename };
+
+  if (expectedLengthHeader) {
+    const expectedLength = Number(expectedLengthHeader);
+    if (Number.isFinite(expectedLength) && expectedLength > 0 && blob.size !== expectedLength) {
+      throw new ApiError(
+        "Downloaded media file was incomplete. Please try again.",
+        NETWORK_ERROR_STATUS,
+        []
+      );
+    }
+  }
+
+  return { blob, filename, contentType };
 }
 
 export function apiPatch<T>(

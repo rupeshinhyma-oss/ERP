@@ -566,3 +566,101 @@ async def test_voice_container_validation_identity_streaming_and_long_filenames(
         assert r_ok.status_code == 201, f"Expected 201 for {fname}: {r_ok.text}"
         assert r_ok.json()["data"]["file_type"] == expected_mime
 
+
+@pytest.mark.asyncio
+async def test_voice_binary_integrity_sha256_corruption_and_db_failure_cleanup(feed_media_env, monkeypatch):
+    """
+    Deep integrity & failure-mode regression tests:
+    1. Exact SHA-256 and byte-length preservation from upload -> private disk -> 200 & 206 downloads.
+    2. Valid binary MP4/WebM payload containing coincidental ASCII bytes (e.g. `<svg`) is not
+       false-positived, while spoofed HTML/SVG without audio magic bytes is still blocked (400).
+    3. Missing or truncated/corrupted storage files on disk return 404 instead of streaming corrupt bytes.
+    4. If database persistence fails after writing to private storage, the orphaned file is cleaned up.
+    """
+    import hashlib
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    client: AsyncClient = feed_media_env["client"]
+    set_actor = feed_media_env["set_actor"]
+    tmp_path: Path = feed_media_env["tmp_path"]
+    set_actor("manager")
+
+    # 1. Valid MP4/AAC binary (including coincidental `<svg` bytes inside mdat payload)
+    mp4_bytes = (
+        b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41"
+        b"\x00\x00\x00\x10moov\x00\x00\x00\x08mvhd"
+        b"\x00\x00\x04\x00mdat" + b"<svg_coincidental_aac_bits>" + bytes(range(256)) * 16
+    )
+    orig_sha = hashlib.sha256(mp4_bytes).hexdigest()
+
+    r_up = await client.post(
+        "/api/v1/feed/media/upload",
+        data={"scope": "POST", "media_kind": "VOICE_NOTE", "duration_seconds": "15"},
+        files={"file": ("voice_note_15s.m4a", mp4_bytes, "audio/mp4;codecs=mp4a.40.2")},
+    )
+    assert r_up.status_code == 201, r_up.text
+    meta = r_up.json()["data"]
+    assert meta["file_type"] == "audio/mp4"
+    assert meta["file_size"] == len(mp4_bytes)
+    assert meta["duration_seconds"] == 15
+
+    # Verify stored disk binary SHA-256 matches original upload byte-for-byte
+    feed_dir = tmp_path / "uploads" / "private" / "feed"
+    stored_files = [f for f in feed_dir.iterdir() if f.name.endswith("voice_note_15s.m4a")]
+    assert len(stored_files) == 1
+    disk_bytes = stored_files[0].read_bytes()
+    assert len(disk_bytes) == len(mp4_bytes)
+    assert hashlib.sha256(disk_bytes).hexdigest() == orig_sha
+
+    # Verify full 200 download SHA-256 matches original upload byte-for-byte
+    r_full = await client.get(meta["download_url"], headers={"Accept-Encoding": "gzip"})
+    assert r_full.status_code == 200
+    assert r_full.headers["content-type"].startswith("audio/mp4")
+    assert r_full.headers["content-encoding"] == "identity"
+    assert int(r_full.headers["content-length"]) == len(mp4_bytes)
+    assert hashlib.sha256(r_full.content).hexdigest() == orig_sha
+
+    # Verify 206 ranged reassembly matches SHA-256 byte-for-byte
+    mid = len(mp4_bytes) // 2
+    r_part1 = await client.get(meta["download_url"], headers={"Range": f"bytes=0-{mid - 1}"})
+    r_part2 = await client.get(meta["download_url"], headers={"Range": f"bytes={mid}-"})
+    assert r_part1.status_code == 206 and r_part2.status_code == 206
+    assert hashlib.sha256(r_part1.content + r_part2.content).hexdigest() == orig_sha
+
+    # 2. Spoofed HTML/SVG under .m4a without valid ftyp magic is still strictly rejected (400)
+    r_spoof = await client.post(
+        "/api/v1/feed/media/upload",
+        data={"scope": "POST", "media_kind": "VOICE_NOTE"},
+        files={"file": ("spoof.m4a", b"<svg onload=alert(1)>not audio data</svg>", "audio/mp4")},
+    )
+    assert r_spoof.status_code == 400
+
+    # 3. Truncated / corrupted storage file returns 404 instead of streaming corrupted bytes
+    stored_files[0].write_bytes(mp4_bytes[:64])
+    r_trunc = await client.get(meta["download_url"])
+    assert r_trunc.status_code == 404
+
+    # Missing storage file also returns 404 cleanly
+    stored_files[0].unlink()
+    r_missing = await client.get(meta["download_url"])
+    assert r_missing.status_code == 404
+
+    # 4. DB failure after storage write must clean up orphaned binary on disk
+    before_files = set(p.name for p in feed_dir.iterdir())
+    orig_commit = AsyncSession.commit
+
+    async def _boom_commit(self):
+        raise RuntimeError("Simulated DB commit failure")
+
+    monkeypatch.setattr(AsyncSession, "commit", _boom_commit)
+    with pytest.raises(RuntimeError, match="Simulated DB commit failure"):
+        await client.post(
+            "/api/v1/feed/media/upload",
+            data={"scope": "POST", "media_kind": "VOICE_NOTE", "duration_seconds": "5"},
+            files={"file": ("orphan_check.m4a", mp4_bytes, "audio/mp4")},
+        )
+    monkeypatch.setattr(AsyncSession, "commit", orig_commit)
+    after_files = set(p.name for p in feed_dir.iterdir())
+    assert after_files == before_files
+
+

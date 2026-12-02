@@ -600,9 +600,18 @@ class FeedService:
             file_size=len(content),
             duration_seconds=resolved_duration,
         )
-        self.session.add(media)
-        await self.session.flush()
-        await self.session.commit()
+        try:
+            self.session.add(media)
+            await self.session.flush()
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            await delete_stored_file(
+                storage_ref,
+                allowed_buckets={"feed-attachments"},
+                allowed_local_subfolders={"feed"},
+            )
+            raise
         return self._build_media_read(media)
 
     async def get_media_for_download(
@@ -673,8 +682,10 @@ class FeedService:
                 raise ForbiddenException("You do not have access to this uploaded file.")
 
         file_bytes = await read_private_file_bytes("feed-attachments", "feed", media.stored_name)
-        if file_bytes is None:
+        if file_bytes is None or len(file_bytes) == 0:
             raise NotFoundException("Media file not found in private storage.")
+        if media.file_size and len(file_bytes) != media.file_size:
+            raise NotFoundException("Stored media file is incomplete or corrupted.")
         return media, file_bytes
 
     async def delete_media(self, actor: CurrentUser, media_id: uuid.UUID) -> None:

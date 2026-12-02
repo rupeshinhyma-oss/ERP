@@ -194,15 +194,6 @@ def validate_feed_media_upload(
                 "Executable or script binary content is not permitted for Feed uploads."
             )
 
-    # Block HTML / SVG / active-script payloads disguised under allowed extensions
-    if ext not in _ZIP_CONTAINER_EXTENSIONS:
-        head_lower = head_stripped.lower()
-        for marker in _BLOCKED_XSS_MARKERS:
-            if marker in head_lower:
-                raise BadRequestException(
-                    "HTML, SVG, or script content is not permitted for Feed uploads."
-                )
-
     if is_voice:
         # MediaRecorder in browsers may label WebM/MP4 voice blobs as audio/* or video/webm or video/mp4
         if norm_declared and not (
@@ -212,12 +203,24 @@ def validate_feed_media_upload(
             raise BadRequestException(
                 f"Invalid voice note MIME type '{norm_declared}'. Only audio recordings are permitted."
             )
+        # Validate binary container signature before XSS text-marker heuristics so genuine compressed
+        # AAC/Opus audio payloads cannot false-positive on random binary byte sequences, while spoofed
+        # HTML/SVG/script files (which never carry valid audio magic bytes) are unconditionally rejected.
         if not _is_valid_audio_container(ext, content):
             raise BadRequestException(
                 f"Invalid or corrupted '.{ext}' voice recording. Please record or upload a valid audio file."
             )
         canonical_mime = VOICE_CANONICAL_MIME.get(ext, "audio/webm")
         return canonical_mime, allowed_exts, max_bytes
+
+    # Block HTML / SVG / active-script payloads disguised under allowed attachment extensions
+    if ext not in _ZIP_CONTAINER_EXTENSIONS:
+        head_lower = head_stripped.lower()
+        for marker in _BLOCKED_XSS_MARKERS:
+            if marker in head_lower:
+                raise BadRequestException(
+                    "HTML, SVG, or script content is not permitted for Feed uploads."
+                )
 
     canonical_mime = guess_content_type(f"file.{ext}", default="application/octet-stream")
     if canonical_mime in _BLOCKED_MIME_TYPES:

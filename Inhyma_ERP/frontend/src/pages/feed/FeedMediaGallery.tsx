@@ -87,11 +87,43 @@ function getBadgeStyle(item: FeedMediaItem): { label: string; bg: string; color:
   return { label: "FILE", bg: "rgba(100, 116, 139, 0.12)", color: "#475569" };
 }
 
+const INVALID_AUDIO_RESPONSE_MIMES = new Set([
+  "text/html",
+  "application/json",
+  "text/plain",
+  "application/xml",
+  "text/xml",
+  "application/xhtml+xml",
+]);
+
+function isInvalidAudioResponseMime(rawMime?: string | null): boolean {
+  const clean = (rawMime || "").split(";")[0].trim().toLowerCase();
+  return Boolean(clean && INVALID_AUDIO_RESPONSE_MIMES.has(clean));
+}
+
+function describePlaybackMediaError(code?: number | null): string {
+  switch (code) {
+    case 1:
+      return "Playback was interrupted. Click play or Retry to load again.";
+    case 2:
+      return "Audio loading failed unexpectedly. Click Retry to reload.";
+    case 3:
+      return "Unable to decode this voice note. Click Retry or download it.";
+    case 4:
+      return "This voice note format is not supported by your browser.";
+    default:
+      return "Unable to play this voice note in your browser.";
+  }
+}
+
 function resolveExpectedBlobMime(item: FeedMediaItem, fetchedType: string): string {
   const cleanFetched = (fetchedType || "").split(";")[0].trim().toLowerCase();
   if (cleanFetched && cleanFetched !== "application/octet-stream") {
     if (item.media_kind === "VOICE_NOTE" && cleanFetched === "video/webm") {
       return "audio/webm";
+    }
+    if (item.media_kind === "VOICE_NOTE" && cleanFetched === "video/mp4") {
+      return "audio/mp4";
     }
     return cleanFetched;
   }
@@ -111,24 +143,28 @@ function resolveExpectedBlobMime(item: FeedMediaItem, fetchedType: string): stri
 
 /**
  * Custom hook that resolves an authenticated Feed media URL to a local browser
- * object URL (`blob:...`) with automatic revocation on unmount.
+ * object URL (`blob:...`) with automatic revocation on unmount and validation
+ * that error responses (HTML/JSON/empty) are never silently passed to `<audio>`.
  */
 function useAuthenticatedBlobUrl(item: FeedMediaItem | null, enabled = true) {
   const [blobUrl, setBlobUrl] = useState<string | null>(item?.local_preview_url || null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const latestItemRef = useRef<FeedMediaItem | null>(item);
+  latestItemRef.current = item;
 
   useEffect(() => {
-    if (!item || !enabled) {
-      setBlobUrl(item?.local_preview_url || null);
+    const activeItem = latestItemRef.current;
+    if (!activeItem || !enabled) {
+      setBlobUrl(activeItem?.local_preview_url || null);
       setLoading(false);
       setError(null);
       return;
     }
 
-    if (item.local_preview_url) {
-      setBlobUrl(item.local_preview_url);
+    if (activeItem.local_preview_url) {
+      setBlobUrl(activeItem.local_preview_url);
       setLoading(false);
       setError(null);
       return;
@@ -145,14 +181,23 @@ function useAuthenticatedBlobUrl(item: FeedMediaItem | null, enabled = true) {
     setError(null);
 
     feedApi
-      .fetchMediaBlob(item.download_url, controller.signal)
-      .then(({ blob }) => {
+      .fetchMediaBlob(activeItem.download_url, controller.signal)
+      .then((res) => {
         if (controller.signal.aborted) return;
+        const blob = res?.blob;
+        const headerMime = (res as { contentType?: string | null })?.contentType || blob?.type || "";
         if (!blob || blob.size === 0) {
           setError("Media file is empty or unreadable.");
           return;
         }
-        const targetMime = resolveExpectedBlobMime(item, blob.type);
+        if (
+          activeItem.media_kind === "VOICE_NOTE" &&
+          (isInvalidAudioResponseMime(headerMime) || isInvalidAudioResponseMime(blob.type))
+        ) {
+          setError("Server returned an invalid audio response. Please try again.");
+          return;
+        }
+        const targetMime = resolveExpectedBlobMime(activeItem, blob.type || headerMime);
         const normalizedBlob =
           targetMime && blob.type !== targetMime
             ? new Blob([blob], { type: targetMime })
@@ -176,7 +221,7 @@ function useAuthenticatedBlobUrl(item: FeedMediaItem | null, enabled = true) {
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [item?.id, item?.download_url, item?.local_preview_url, item?.file_type, item?.file_name, item?.media_kind, enabled, retryTick]);
+  }, [item?.id, item?.download_url, item?.local_preview_url, enabled, retryTick]);
 
   const retry = useCallback(() => setRetryTick((t) => t + 1), []);
 
@@ -202,40 +247,90 @@ const FeedVoiceNotePlayer: React.FC<VoicePlayerProps> = ({
 }) => {
   const { blobUrl, loading, error, retry } = useAuthenticatedBlobUrl(item, true);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
-  const probedInfinityRef = useRef<boolean>(false);
+  const hasEndedRef = useRef<boolean>(false);
+  const probeCleanupRef = useRef<(() => void) | null>(null);
   const durationLabel = formatVoiceDuration(item.duration_seconds);
+
+  const cancelDurationProbe = useCallback(() => {
+    if (probeCleanupRef.current) {
+      probeCleanupRef.current();
+      probeCleanupRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     setPlaybackError(null);
-    probedInfinityRef.current = false;
-  }, [blobUrl]);
+    hasEndedRef.current = false;
+    cancelDurationProbe();
+    return () => {
+      cancelDurationProbe();
+    };
+  }, [blobUrl, cancelDurationProbe]);
 
   const handleLoadedMetadata = (e: React.SyntheticEvent<HTMLAudioElement>) => {
     const el = e.currentTarget;
-    if (el.duration === Infinity && !probedInfinityRef.current && el.paused) {
-      probedInfinityRef.current = true;
-      const resetPosition = () => {
-        el.removeEventListener("timeupdate", resetPosition);
-        el.removeEventListener("seeked", resetPosition);
+    if (el.duration !== Infinity || !el.paused || probeCleanupRef.current) {
+      return;
+    }
+    // Paused-only seek probe for legacy durationless WebM clips; cancelled immediately
+    // on play so it can never yank currentTime back to 0 during playback.
+    let active = true;
+    const cleanup = () => {
+      active = false;
+      el.removeEventListener("seeked", onSeeked);
+      el.removeEventListener("play", cleanup);
+      if (probeCleanupRef.current === cleanup) {
+        probeCleanupRef.current = null;
+      }
+    };
+    const onSeeked = () => {
+      if (!active) return;
+      const stillPaused = el.paused;
+      cleanup();
+      if (stillPaused) {
         try {
           el.currentTime = 0;
         } catch {
           // Ignore seek reset errors
         }
-      };
-      el.addEventListener("timeupdate", resetPosition);
-      el.addEventListener("seeked", resetPosition);
+      }
+    };
+    probeCleanupRef.current = cleanup;
+    el.addEventListener("seeked", onSeeked, { once: true });
+    el.addEventListener("play", cleanup, { once: true });
+    try {
+      el.currentTime = 1e101;
+    } catch {
+      cleanup();
+    }
+  };
+
+  const handlePlay = (e: React.SyntheticEvent<HTMLAudioElement>) => {
+    const el = e.currentTarget;
+    cancelDurationProbe();
+    setPlaybackError(null);
+    if (
+      hasEndedRef.current ||
+      el.ended ||
+      (Number.isFinite(el.duration) && el.duration > 0 && el.currentTime >= el.duration - 0.05)
+    ) {
+      hasEndedRef.current = false;
       try {
-        el.currentTime = 1e101;
+        el.currentTime = 0;
       } catch {
-        // Ignore seek probe errors
+        // Ignore seek reset error on replay
       }
     }
   };
 
+  const handleEnded = () => {
+    hasEndedRef.current = true;
+  };
+
   const handleRetry = () => {
     setPlaybackError(null);
-    probedInfinityRef.current = false;
+    hasEndedRef.current = false;
+    cancelDurationProbe();
     retry();
   };
 
@@ -307,10 +402,12 @@ const FeedVoiceNotePlayer: React.FC<VoicePlayerProps> = ({
           <audio
             src={blobUrl}
             controls
-            preload="metadata"
+            preload="auto"
             onLoadedMetadata={handleLoadedMetadata}
-            onError={() =>
-              setPlaybackError("Unable to play this voice note in your browser.")
+            onPlay={handlePlay}
+            onEnded={handleEnded}
+            onError={(e) =>
+              setPlaybackError(describePlaybackMediaError(e.currentTarget.error?.code))
             }
             className="feed-voice-audio-el"
             data-testid={`feed-voice-audio-${item.id}`}
