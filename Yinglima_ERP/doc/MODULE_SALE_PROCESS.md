@@ -99,6 +99,9 @@ Step 3: Planning Consignment Column (Filtered to ONLY columns in the chosen shee
      - Removed the clickable emoji toggle button (`🚜 Machine` / `⚙️ Spare`) to prevent unintended state flips.
      - Regular machine items display in standard clean rows without buttons.
      - Spare parts are cleanly highlighted with a gentle **light-orange** background (`#fff7ed` / `#fffaf5`) and a non-clickable light-orange pill (`Spare Part`).
+   - **Not Locally Purchased Warning Highlighting (`!item.is_from_local_purchase`):**
+     - Line items that have no Confirmed/Inwarded Local Purchase (`is_from_local_purchase === false`, RMB price `0.00`) are highlighted in **light red** (`#fef2f2` row background, `#fecaca` border, `#fee2e2` / `#fef2f2` RMB price cell) with a red **`Not Purchased`** badge next to the product name.
+     - A red summary warning banner above the Planned Line Items table displays the count of unpurchased items (`⚠️ X Not Locally Purchased: highlighted in red; price is 0.00 because no Confirmed/Inwarded Local Purchase was found.`), and remains visible even if the user manually enters an RMB price.
 
 6. **Responsive Layout & Zero-Overflow Hardening (100% Zoom Protection):**
    - Row 1 grid tracks and combobox containers enforce min-width: 0, overflow: hidden, and single-line ellipsis text truncation.
