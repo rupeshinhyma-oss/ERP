@@ -35,6 +35,16 @@ services:
         generateValue: true
       - key: SERVICE_CREDENTIAL_PEPPER
         generateValue: true
+      - key: GLOBAL_AUTH_JWT_SECRET_KEY
+        generateValue: true
+      - key: FEDERATION_CLIENT_SECRET_PEPPER
+        generateValue: true
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        generateValue: true
+      - key: ERP_MAIN_TO_YINGLIMA_SERVICE_CREDENTIAL
+        sync: false
+      - key: ERP_MAIN_TO_INHYMA_SERVICE_CREDENTIAL
+        sync: false
       - key: YINGLIMA_API_URL
         sync: false
       - key: INHYMA_API_URL
