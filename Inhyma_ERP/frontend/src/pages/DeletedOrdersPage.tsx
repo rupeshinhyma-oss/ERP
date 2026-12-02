@@ -5,7 +5,7 @@ import { SideDrawer } from "@/components/SideDrawer";
 import { Pagination } from "@/components/Pagination";
 import type { PaginationMeta } from "@/types";
 import { DeletedOrdersApi, apiGet, type DeletedOrderItem } from "@/lib/api";
-import { Auth } from "@/lib/auth";
+import { useAuth } from "@/lib/hooks";
 import { generateSalesOrderPdf } from "@/lib/salesOrderPdf";
 import "@/styles/deletedOrders.css";
 
@@ -202,29 +202,32 @@ const DeletedOrdersSkeletonRows: React.FC<{ count?: number }> = ({ count = 8 }) 
 );
 
 export function DeletedOrdersPage({ defaultFilterOpen = false }: { defaultFilterOpen?: boolean } = {}) {
+  const { profile, isSuperAdmin } = useAuth();
   const deletedOrderAccess = useMemo(() => {
-    const profile = Auth.getProfile();
-    if (!profile || Auth.isSuperAdmin()) {
+    if (!profile || isSuperAdmin) {
       return { canViewPdf: true, canRestore: true };
     }
     const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
     const has = (code: string) => perms.includes(code);
+    const hasGranularDeleted =
+      has("deleted_orders.view") ||
+      has("deleted_orders.download") ||
+      has("deleted_orders.restore") ||
+      has("deleted_orders.manage");
     const canManage = has("deleted_orders.manage");
     return {
       canViewPdf:
         canManage ||
         has("deleted_orders.download") ||
-        has("saleorder.view") ||
-        has("saleorder.approve") ||
-        has("saleorder.manage"),
+        (!hasGranularDeleted &&
+          (has("saleorder.view") || has("saleorder.approve") || has("saleorder.manage"))),
       canRestore:
         canManage ||
         has("deleted_orders.restore") ||
-        has("saleorder.approve") ||
-        has("saleorder.delete") ||
-        has("saleorder.manage"),
+        (!hasGranularDeleted &&
+          (has("saleorder.approve") || has("saleorder.delete") || has("saleorder.manage"))),
     };
-  }, []);
+  }, [profile, isSuperAdmin]);
 
   const [items, setItems] = useState<DeletedOrderItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);

@@ -236,7 +236,6 @@ async def call_log_report(
     current_user: CurrentUser = Depends(
         require_any_permission(
             "general_reports.call_logs.view",
-            "general_reports.view",
             "general_reports.manage",
             "technicaltask.view",
             "technicaltask.call_logs.view",
@@ -268,7 +267,6 @@ async def monthly_summary(
     current_user: CurrentUser = Depends(
         require_any_permission(
             "general_reports.monthly_summary.view",
-            "general_reports.view",
             "general_reports.manage",
             "technicaltask.view",
             "technicaltask.manage",

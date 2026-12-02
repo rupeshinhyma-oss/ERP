@@ -3,6 +3,30 @@
 **System:** Inhyma_ERP (India Distribution)  
 **Scope:** Functional updates, schema migrations, UI hardening, and bug fixes.
 
+## [Release 2026-12-02] — Cargo Overview 9-Permission RBAC Matrix & Section/Export Isolation (`c2c3d4e5f6a7`)
+
+- **Added `cargo_overview.export` & End-to-End Wiring Verification (`c2c3d4e5f6a7`, `seed.py`, `cargo_overview/routes.py`, `cargo_overview/service.py`, `CargoOverviewPage.tsx`, `permissionLabels.ts`, `nav.ts`, `App.tsx`, `test_cargo_overview.py`, `ReportsRbac.test.tsx`):**
+  - Added `cargo_overview.export` (*Export*) under module `cargo_overview` (`9` total Cargo Overview permissions; `458` unique bootstrap permissions across `463` entries in `seed.py`), gating both the header `Export` button (`cargo-btn-export`) and `GET /api/v1/cargo-overview/export`.
+  - Updated `GET /api/v1/cargo-overview`, `GET /api/v1/cargo-overview/detail`, and `GET /api/v1/cargo-overview/export` (`cargo_overview/routes.py` & `service.py`) so section-only permissions can access list/detail routes while strictly redacting unpermitted payloads (`finance_rows`, `documents`/`docs_uploaded_count`, `checklist`/`checklist_yes_count`/`cargo_remarks`, and `products`) and masking unpermitted CSV columns.
+  - Switched `CargoOverviewPage.tsx` (`useCargoPermissions()`) to reactive `useAuth()`, added implied section visibility for `.gallery.upload`/`.delete` and `.cargo_status.edit`, strictly gated List View `Cargo Remark` rendering behind `.cargo_status.view`/`.cargo_status.edit`, and secured `/reports/cargo-overview/detail/:key` and `/cargo-overview/detail/:key` with `anyPermissions` in `App.tsx` & `nav.ts`.
+
+## [Release 2026-12-01] — Instant Route Transitions & Zero Repeated `401` Console Errors on `ERP_Main` Ecosystem Session Checks
+
+- **Financial Planning Report `Cleared` Tab Granular Permission & `View` Default `Pending` Access (`a0a1b2c3d4e5`, `b1b2c3d4e5f6`, `seed.py`, `financial_planning/routes.py`, `permissionLabels.ts`, `nav.ts`, `App.tsx`, `FinancialPlanningReportPage.tsx`, `test_reports_rbac.py`, `ReportsRbac.test.tsx`):**
+  - Added `financial_planning.cleared.view` (*Tab: Cleared*) under module `financial_planning` (and retired `financial_planning.pending.view` in `b1b2c3d4e5f6` & `DEPRECATED_PERMISSION_CODES`, bringing `BOOTSTRAP_PERMISSIONS` to `457` unique active codes / `462` total entries; total `financial_planning` permissions: `7`).
+  - Updated `GET /api/v1/financial-planning` (`financial_planning/routes.py`) and `FinancialPlanningReportPage.tsx` (`fpAccess.canViewPending`, `fpAccess.canViewCleared`, `effectiveTab`) so granting `financial_planning.view` immediately displays the `Pending` tab, Pending rows, and Pending KPIs, while the `Cleared` tab and Cleared rows require `financial_planning.cleared.view` or `financial_planning.manage` (preserving legacy non-granular read compatibility).
+
+- **Strict `General Reports` Tab Permission Gating & Reactive `useAuth()` Report Pages (`GeneralReportsPage.tsx`, `DeletedOrdersPage.tsx`, `FinancialPlanningReportPage.tsx`, `technical_tasks/routes.py`, `nav.ts`, `App.tsx`, `test_reports_rbac.py`, `ReportsRbac.test.tsx`):**
+  - Removed the `general_reports.view` fallback from both `GET /technical-tasks/call-log-report`, `GET /technical-tasks/monthly-summary`, and `GeneralReportsPage.tsx` tab checks so granting only `general_reports.view` (without checking `general_reports.call_logs.view`, `general_reports.monthly_summary.view`, or `general_reports.manage`) opens `/reports/general` with zero tabs shown and zero report API calls.
+  - Switched `GeneralReportsPage.tsx`, `DeletedOrdersPage.tsx`, and `FinancialPlanningReportPage.tsx` to reactive `useAuth()` (`[profile, isSuperAdmin]`) for live `PERMISSIONS_UPDATED` updates and aligned `nav.ts` & `App.tsx` view route guards for `deleted_orders` and `financial_planning`.
+
+- **Stop Repeated `401 (Unauthorized)` Calls to `ERP_Main` (`ecosystemSession.ts`, `EcosystemSwitcher.tsx`, `Login.tsx`, `ecosystemSession.test.ts`):**
+  - Added `isLocalOnlySessionId()` (`ihm-sess-*`, `ylm-sess-*`, `loc-*`) and `unauthorizedCentralSids` (`ihm_unauth_central_sids` + in-memory `establishedCentralCache`) in `ecosystemSession.ts` so local standalone sessions or uncookied central sessions that receive `401`/`403` from `POST /global/ecosystem-session/establish` or `GET /global/ecosystem-session/{id}` never keep firing repeated `401` polls on route mounts (`EcosystemSwitcher.tsx`), window focus, or 30s intervals while failing open and keeping backend revocation checks active via `X-ERP-Key`.
+  - Updated `Login.tsx` to include `password` alongside `existing_session_id` in the single `establishCentralEcosystemSession(...)` call on password sign-in so `ERP_Main` sets the HttpOnly `ihm_eco_sid` cookie immediately without an initial doomed password-less `401` `POST /establish` call.
+
+- **Eager Direct Page Imports (`Inhyma_ERP/frontend/src/App.tsx`):**
+  - Replaced `React.lazy(...)` route imports and `<Suspense fallback={...Loading…}>` wrapper around `<Routes>` with direct eager module imports while preserving all `HrmsRouteGuard` permission/anyPermissions route checks and `ErrorBoundary` wrapping. Clicking any sidebar module renders its `<AppShell>` and page skeleton immediately without blanking the viewport with a full-screen `"Loading…"` message.
+
 ## [Release 2026-11-30] — Deleted Orders, General Reports & Financial Planning Report Granular RBAC (`z9y3c4d5e6f7`), Stock Transactions 3-Permission RBAC (`z9x2b3c4d5e6`) & Re-Order 3-Permission RBAC + `report.view` Removal (`z9w1a2b3c4d5`)
 
 - **Deleted Orders (`deleted_orders`), General Reports (`general_reports`) & Financial Planning Report (`financial_planning`) Granular RBAC Matrix Ordered Under `REPORTS` (`z9y3c4d5e6f7`, `seed.py`, `permissionLabels.ts`, `sales/routes.py`, `technical_tasks/routes.py`, `financial_planning/routes.py`, `nav.ts`, `App.tsx`, `DeletedOrdersPage.tsx`, `GeneralReportsPage.tsx`, `FinancialPlanningReportPage.tsx`, `test_reports_rbac.py`, `ReportsRbac.test.tsx`):**

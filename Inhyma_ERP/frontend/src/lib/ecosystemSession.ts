@@ -24,6 +24,89 @@ const COOKIE_NAME = "ihm_ecosystem_session";
 const LOCAL_STORAGE_KEY = "ihm_ecosystem_session";
 const LOGOUT_COOKIE_NAME = "ihm_ecosystem_logged_out";
 const BROADCAST_CHANNEL_NAME = "ihm_ecosystem_auth";
+const UNAUTH_CENTRAL_SIDS_KEY = "ihm_unauth_central_sids";
+
+const unauthorizedCentralSids = new Set<string>();
+const establishedCentralCache = new Map<string, EcosystemSessionData>();
+
+export function isLocalOnlySessionId(sessionId?: string | null): boolean {
+  if (!sessionId) return true;
+  const s = sessionId.trim();
+  return (
+    !s ||
+    s.startsWith("ihm-sess-") ||
+    s.startsWith("ylm-sess-") ||
+    s.startsWith("loc-") ||
+    s.startsWith("local-")
+  );
+}
+
+/** Alias kept for contract compatibility with Wave 6 tests/callers. */
+export function isLocalStandaloneSessionId(sessionId: string | null | undefined): boolean {
+  return isLocalOnlySessionId(sessionId);
+}
+
+function readUnauthCentralSidsFromStorage(): Set<string> {
+  const out = new Set<string>(unauthorizedCentralSids);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(UNAUTH_CENTRAL_SIDS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === "string" && item) out.add(item);
+          }
+        }
+      }
+    }
+  } catch {
+    /* ignore storage failures */
+  }
+  return out;
+}
+
+export function isCentralSessionUnauthorized(sessionId?: string | null): boolean {
+  if (!sessionId) return false;
+  return readUnauthCentralSidsFromStorage().has(sessionId);
+}
+
+export function markCentralSessionUnauthorized(sessionId?: string | null): void {
+  if (!sessionId || isLocalOnlySessionId(sessionId)) return;
+  unauthorizedCentralSids.add(sessionId);
+  establishedCentralCache.delete(sessionId);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const merged = Array.from(readUnauthCentralSidsFromStorage()).slice(-20);
+      sessionStorage.setItem(UNAUTH_CENTRAL_SIDS_KEY, JSON.stringify(merged));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearCentralSessionUnauthorized(sessionId?: string | null): void {
+  if (!sessionId) return;
+  unauthorizedCentralSids.delete(sessionId);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const next = Array.from(readUnauthCentralSidsFromStorage()).filter((s) => s !== sessionId);
+      if (next.length > 0) {
+        sessionStorage.setItem(UNAUTH_CENTRAL_SIDS_KEY, JSON.stringify(next));
+      } else {
+        sessionStorage.removeItem(UNAUTH_CENTRAL_SIDS_KEY);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tests only: clear module-level central session caches. */
+export function resetEcosystemSessionCachesForTests(): void {
+  unauthorizedCentralSids.clear();
+  establishedCentralCache.clear();
+}
 
 const isLoopbackHost = (hostname: string): boolean => {
   const h = (hostname || "").trim().toLowerCase();
@@ -214,6 +297,7 @@ export function setEcosystemCookie(session: EcosystemSessionData): void {
     setCookieEverywhere(COOKIE_NAME, serialized, 604800);
     const { exchange_code: _omitStoredCode, ...storedSession } = session;
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(storedSession));
+    clearCentralSessionUnauthorized(session.session_id);
   } catch (err) {
     console.warn("Could not write ecosystem session cookie:", err);
   }
@@ -301,13 +385,18 @@ export async function establishCentralEcosystemSession(params: {
   if (!apiUrl) return null;
   // BUG-019: Never fire a doomed 401 POST /establish for direct-login sessions
   // that have neither a central existing_session_id nor a password.
-  const hasCentralSid = Boolean(
-    params.existing_session_id &&
-      !params.existing_session_id.startsWith("ihm-sess-") &&
-      !params.existing_session_id.startsWith("ylm-sess-"),
-  );
+  const hasCentralSid = !isLocalOnlySessionId(params.existing_session_id);
   if (!hasCentralSid && !params.password) {
     return null;
+  }
+  if (!params.password && params.existing_session_id) {
+    if (isCentralSessionUnauthorized(params.existing_session_id)) {
+      return null;
+    }
+    const cached = establishedCentralCache.get(params.existing_session_id);
+    if (cached) {
+      return cached;
+    }
   }
   const dedupeKey = hasCentralSid ? `sid:${params.existing_session_id}` : "";
   if (dedupeKey && inflightEstablish.has(dedupeKey)) {
@@ -322,11 +411,18 @@ export async function establishCentralEcosystemSession(params: {
         body: JSON.stringify(params),
       });
 
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if ((res.status === 401 || res.status === 403) && !params.password && params.existing_session_id) {
+          markCentralSessionUnauthorized(params.existing_session_id);
+        }
+        return null;
+      }
       const body = await res.json();
       const session: EcosystemSessionData = body.data || body;
 
       if (session?.session_id) {
+        clearCentralSessionUnauthorized(session.session_id);
+        establishedCentralCache.set(session.session_id, session);
         setEcosystemCookie(session);
         broadcastEcosystemEvent({ type: "LOGIN", session });
         return session;
@@ -343,28 +439,14 @@ export async function establishCentralEcosystemSession(params: {
   return run;
 }
 
-const deadCentralSessionIds = new Set<string>();
-
-export function isLocalStandaloneSessionId(sessionId: string | null | undefined): boolean {
-  if (!sessionId) return true;
-  const s = sessionId.trim();
-  return (
-    !s ||
-    s.startsWith("ihm-sess-") ||
-    s.startsWith("ylm-sess-") ||
-    s.startsWith("loc-") ||
-    s.startsWith("local-")
-  );
-}
-
 /**
  * Validates whether an ecosystem session is currently active or revoked.
  */
 export async function verifyCentralEcosystemSession(sessionId: string): Promise<{ active: boolean; revoked?: boolean; session?: EcosystemSessionData }> {
   const apiUrl = getCentralAuthApi();
-  // Local standalone sessions (ihm-sess-*, loc-*, local-*) are strictly internal to this ERP
-  // and must NEVER be queried against ERP_Main or considered revoked (AUD-024).
-  if (isLocalStandaloneSessionId(sessionId) || deadCentralSessionIds.has(sessionId) || !apiUrl) {
+  // Local standalone sessions (ihm-sess-*, ylm-sess-*, loc-*, local-*) and uncookied/terminal
+  // sessions must NOT be hammered against ERP_Main with repeated 401/404 requests.
+  if (isLocalOnlySessionId(sessionId) || isCentralSessionUnauthorized(sessionId) || !apiUrl) {
     return { active: true, revoked: false };
   }
 
@@ -379,12 +461,10 @@ export async function verifyCentralEcosystemSession(sessionId: string): Promise<
       signal: controller?.signal,
     });
 
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
-      // Stop polling ERP_Main for an unrecognized/terminal session ID (eliminates 401/404 storms)
-      deadCentralSessionIds.add(sessionId);
-      return { active: true, revoked: false };
-    }
     if (!res.ok) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        markCentralSessionUnauthorized(sessionId);
+      }
       // Offline, network hiccup, or non-200 from central server must never kill an active session
       return { active: true, revoked: false };
     }
@@ -427,7 +507,7 @@ export async function globalEcosystemLogout(sessionId?: string): Promise<void> {
   broadcastEcosystemEvent({ type: "LOGOUT", session_id: idToRevoke });
 
   const apiUrl = getCentralAuthApi();
-  if (idToRevoke && !isLocalStandaloneSessionId(idToRevoke) && apiUrl) {
+  if (idToRevoke && !isLocalOnlySessionId(idToRevoke) && !isCentralSessionUnauthorized(idToRevoke) && apiUrl) {
     try {
       await fetch(`${apiUrl}/${idToRevoke}/revoke`, {
         method: "POST",
@@ -495,10 +575,10 @@ export function initEcosystemSessionWatcher(
     }
 
     // 2. Only verify central ecosystem session if one was established (not local standalone)
-    if (currentSessionId && !isLocalStandaloneSessionId(currentSessionId)) {
-      const res = await verifyCentralEcosystemSession(currentSessionId);
+    if (!isLocalOnlySessionId(currentSessionId) && !isCentralSessionUnauthorized(currentSessionId)) {
+      const res = await verifyCentralEcosystemSession(currentSessionId as string);
       if (res.revoked === true) {
-        clearEcosystemCookie(currentSessionId);
+        clearEcosystemCookie(currentSessionId || undefined);
         onSessionRevoked();
       }
     }

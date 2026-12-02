@@ -8,7 +8,12 @@
 import { useEffect, useRef, useState } from "react";
 import { getEcosystemErps, planSwitch, warmPeerServices, type CentralSessionLike, type Landing } from "@/lib/ssoBridge";
 import { getCachedBrandName, subscribeBrandName } from "@/lib/brand";
-import { establishCentralEcosystemSession, getEcosystemCookie } from "@/lib/ecosystemSession";
+import {
+  establishCentralEcosystemSession,
+  getEcosystemCookie,
+  isCentralSessionUnauthorized,
+  isLocalOnlySessionId,
+} from "@/lib/ecosystemSession";
 import { Auth } from "@/lib/auth";
 
 interface EcosystemSwitcherProps {
@@ -35,15 +40,19 @@ export function EcosystemSwitcher({ currentKey = "inhyma", organizationName }: E
     setCookie(getEcosystemCookie());
   }, [open]);
 
-  // Proactively refresh ecosystem session ONLY when an actual central SSO session exists
-  // (BUG-019: direct-login local sessions `ihm-sess-*` have no central session and must not trigger 401s).
+  // Proactively refresh ecosystem session ONLY once per authorized central SSO session
+  // (skip local standalone `ihm-sess-*` / `loc-*` and sessions lacking an ERP_Main browser cookie).
   useEffect(() => {
     const profile = Auth.getProfile();
     const sessionId = Auth.getSessionId() || getEcosystemCookie()?.session_id;
     const email = profile?.email || getEcosystemCookie()?.email;
-    const hasCentralSession = Boolean(sessionId && !sessionId.startsWith("ihm-sess-"));
 
-    if (email && hasCentralSession && sessionId) {
+    if (
+      email &&
+      sessionId &&
+      !isLocalOnlySessionId(sessionId) &&
+      !isCentralSessionUnauthorized(sessionId)
+    ) {
       establishCentralEcosystemSession({
         email,
         source_erp: currentKey,

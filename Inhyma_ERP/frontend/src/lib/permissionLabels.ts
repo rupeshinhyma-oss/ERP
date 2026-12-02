@@ -117,6 +117,7 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "task.delete": "Delete Tasks",
   "hrms.location_assignments.manage": "Manage Location Assignments",
   "cargo_overview.view": "View Cargo Overview List & Header",
+  "cargo_overview.export": "Export",
   "cargo_overview.finance.view": "View Section 1: Finance Planning",
   "cargo_overview.gallery.view": "View Section 2: Consignment Gallery",
   "cargo_overview.gallery.upload": "Upload Documents (Consignment Gallery)",
@@ -344,6 +345,7 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "general_reports.manage": "Manage All",
   // Financial Planning Report
   "financial_planning.view": "View",
+  "financial_planning.cleared.view": "Tab: Cleared",
   "financial_planning.export": "Export",
   "financial_planning.update_terms": "Action: Update Payment Terms",
   "financial_planning.record_payment": "Action: Record Payment",
@@ -365,6 +367,7 @@ export function friendlyPermissionLabel(code: string): string {
  */
 export const DEPRECATED_PERMISSION_CODES = new Set<string>([
   "report.view",
+  "financial_planning.pending.view",
   "task.organization_view",
   "technician_operations.create",
   "discount_payment.action.view",
