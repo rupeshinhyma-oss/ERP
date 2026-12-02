@@ -147,7 +147,7 @@ describe("TasksPage RBAC & Role-Based View Scope Simplification", () => {
     expect(screen.getByText("+ New Task")).toBeDefined();
   });
 
-  it("Department Manager (task.department_view / managed dept): shows My Tasks and Department, NO Organization, All Tasks, or Department filter", async () => {
+  it("Department Manager (task.department_view / managed dept): shows All Tasks across departments and My Tasks", async () => {
     mockIsSuperAdmin.mockReturnValue(false);
     mockHasPermission.mockImplementation(
       (perm?: string | null) =>
@@ -169,25 +169,19 @@ describe("TasksPage RBAC & Role-Based View Scope Simplification", () => {
     });
 
     expect(screen.getByTestId("scope-my-btn")).toBeDefined();
-    expect(screen.getByTestId("scope-dept-btn")).toBeDefined();
-    expect(screen.queryByTestId("scope-all-btn")).toBeNull();
+    expect(screen.getByTestId("scope-all-btn")).toBeDefined();
     expect(screen.getByTestId("tasks-tab-my")).toBeDefined();
-    expect(screen.getByTestId("tasks-tab-department")).toBeDefined();
-    expect(screen.queryByTestId("tasks-tab-all")).toBeNull();
-    expect(screen.queryByText(/Organization/i)).toBeNull();
+    expect(screen.getByTestId("tasks-tab-all")).toBeDefined();
+    expect(screen.getByTestId("tasks-dept-filter")).toBeDefined();
     expect(screen.queryByText(/Permission Scope/i)).toBeNull();
 
-    // My Tasks: NO Department filter and NO Assignee filter in DOM
-    expect(screen.queryByTestId("tasks-dept-filter")).toBeNull();
-    expect(screen.queryByTestId("tasks-assignee-filter")).toBeNull();
-
-    // Switching to Department scope queries backend with view: "department" and STILL has NO Department dropdown
-    fireEvent.click(screen.getByTestId("scope-dept-btn"));
+    // Switching to My Tasks removes Department & Assignee filters
+    fireEvent.click(screen.getByTestId("scope-my-btn"));
     await waitFor(() => {
-      expect(tasksApi.getTasks).toHaveBeenCalledWith(expect.objectContaining({ view: "department" }));
+      expect(tasksApi.getTasks).toHaveBeenCalledWith(expect.objectContaining({ view: "my" }));
     });
     expect(screen.queryByTestId("tasks-dept-filter")).toBeNull();
-    expect(screen.getByTestId("tasks-assignee-filter")).toBeDefined();
+    expect(screen.queryByTestId("tasks-assignee-filter")).toBeNull();
   });
 
   it("Admin (Super Admin): defaults to All Tasks with Department filter, and switching to My Tasks removes Department filter from DOM", async () => {

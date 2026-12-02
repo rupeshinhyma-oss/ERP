@@ -213,24 +213,28 @@ class CrmLeadService:
         - ("manager", scoped_user_ids): Scoped to department/team members + direct reports + self.
         - ("salesperson", {actor.id}): Scoped strictly to leads assigned to or created by self.
         """
-        # 1. Company-wide admin check
-        if (
-            actor.is_super_admin
-            or actor.username == "admin"
-            or "*" in actor.permissions
-            or "super_admin" in actor.permissions
-        ):
+        # 1. Company-wide admin check (super_admin ONLY; retire legacy "admin" role backdoor)
+        raw_actor_perms = set(actor.permissions or ())
+        if actor.is_super_admin or "*" in raw_actor_perms:
             return "admin", None
 
-        # Check DB role for admin / super_admin
+        from datetime import date as _date
+        today = _date.today()
+        assignment_in_effect = and_(
+            UserRole.status == RoleAssignmentStatus.ACTIVE,
+            or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+            or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+        )
+
+        # Check DB role for super_admin only
         admin_role_stmt = (
             select(Role.id)
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == actor.id,
-                UserRole.status == RoleAssignmentStatus.ACTIVE,
-                Role.name.in_(["super_admin", "admin"]),
+                Role.name == "super_admin",
                 Role.deleted_at.is_(None),
+                assignment_in_effect,
             )
         )
         if (await self.session.execute(admin_role_stmt)).scalar() is not None:
@@ -251,30 +255,39 @@ class CrmLeadService:
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == actor.id,
-                UserRole.status == RoleAssignmentStatus.ACTIVE,
                 Role.deleted_at.is_(None),
+                assignment_in_effect,
             )
         )
         roles = list((await self.session.execute(user_roles_stmt)).scalars().all())
         role_names = [r.name.lower() for r in roles]
 
-        has_explicit_manager_role = bool(
-            "department_manager" in role_names
-            or any("manager" in r for r in role_names)
-        )
+        has_crm_manage = "crm.leads.manage" in raw_actor_perms and "deny:crm.leads.manage" not in raw_actor_perms
+        has_sales_manager_role = any(r in ("sales manager", "sales_manager", "department_manager") for r in role_names)
         is_manager = bool(
-            has_explicit_manager_role
+            has_sales_manager_role
+            or has_crm_manage
             or len(direct_reports) > 0
             or len(led_dept_ids) > 0
         )
 
         if is_manager:
             managed_dept_ids: set[uuid.UUID] = set(led_dept_ids)
-            if has_explicit_manager_role and not managed_dept_ids:
+            if (has_sales_manager_role or has_crm_manage) and not managed_dept_ids:
                 for r in roles:
                     if r.name.lower() not in ("user", "super_admin", "admin", "department_manager", "employee"):
                         managed_dept_ids.add(r.id)
-            elif has_explicit_manager_role:
+                # Standalone "Sales Manager" (or explicit crm.leads.manage) also covers the Sales department team
+                if has_sales_manager_role or has_crm_manage:
+                    sales_roles_res = await self.session.execute(
+                        select(Role.id).where(
+                            func.lower(Role.name).in_(["sales", "sales team", "salesperson", "sales_team"]),
+                            Role.deleted_at.is_(None),
+                        )
+                    )
+                    for srid in sales_roles_res.scalars().all():
+                        managed_dept_ids.add(srid)
+            elif has_sales_manager_role:
                 for r in roles:
                     if "manager" in r.name.lower() and r.name.lower() != "department_manager":
                         managed_dept_ids.add(r.id)
@@ -284,7 +297,7 @@ class CrmLeadService:
             if managed_dept_ids:
                 dept_users_stmt = select(UserRole.user_id).where(
                     UserRole.role_id.in_(list(managed_dept_ids)),
-                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    assignment_in_effect,
                 )
                 dept_uids = (await self.session.execute(dept_users_stmt)).scalars().all()
                 scoped_user_ids.update(dept_uids)

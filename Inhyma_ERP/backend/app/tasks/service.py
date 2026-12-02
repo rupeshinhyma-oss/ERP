@@ -294,16 +294,33 @@ class TaskService:
         if not actor_id:
             raise ForbiddenException(f"You do not have permission to {action} this task.")
 
-        # Creator can update or delete own task
+        user_perms = set(getattr(current_user, "permissions", []) or [])
+
+        # Strict delete protection (RBAC-BUG-015): creating, assigning, escalating, or being
+        # a Department Manager NEVER grants delete access without explicit task.delete / task.manage.
+        if normalized_action == "delete":
+            if "task.delete" not in user_perms or "deny:task.delete" in user_perms:
+                raise ForbiddenException("You do not have the 'task.delete' permission required to delete tasks.")
+
+        # Read-only viewers (e.g., task.view without task.create/task.update/task.manage) cannot mutate tasks
+        if (
+            normalized_action != "delete"
+            and "task.create" not in user_perms
+            and "task.update" not in user_perms
+            and "task.manage" not in user_perms
+        ):
+            raise ForbiddenException(f"Read-only accounts do not have permission to {action} this task.")
+
+        # Creator can update own task (and delete ONLY if holding task.delete above)
         if task.created_by == actor_id:
             return
 
         # Active assignees can update status/fields/subtasks/dependencies, but CANNOT delete or reassign
         is_assignee = self._is_active_task_assignee(task, actor_id)
-        if is_assignee and action != "delete":
+        if is_assignee and normalized_action != "delete":
             return
 
-        # Active Department Manager check
+        # Active Department Manager of the task's OWN managed department can update (NOT delete without task.delete)
         if await self._is_active_dept_manager_for_task(task, actor_id):
             return
 
@@ -492,6 +509,12 @@ class TaskService:
         if not actor_id:
             return False
 
+        user_perms = set(getattr(current_user, "permissions", []) or [])
+
+        # Department Managers can view tasks across ALL departments (read-only; RBAC-BUG-002)
+        if hasattr(self.repository, "is_user_department_manager") and await self.repository.is_user_department_manager(actor_id, user_perms):
+            return True
+
         # Creator or Approver can always view
         if task.created_by == actor_id or getattr(task, "approver_id", None) == actor_id:
             return True
@@ -501,6 +524,16 @@ class TaskService:
                          any(getattr(w, "user_id", None) == actor_id for w in (getattr(task, "watchers", []) or []))
         if is_participant:
             return True
+
+        # Direct Manager visibility based on actual reporting assignment (User.manager_id / EmployeeReportingRelationship)
+        target_user_ids = {task.created_by} if task.created_by else set()
+        for a in getattr(task, "assignees", []):
+            if getattr(a, "user_id", None):
+                target_user_ids.add(a.user_id)
+        if target_user_ids and hasattr(self.repository, "get_direct_report_user_ids"):
+            direct_reports = await self.repository.get_direct_report_user_ids(actor_id)
+            if target_user_ids & direct_reports:
+                return True
 
         # Department-level visibility (Department Managers only — active leadership or `task.department_view`)
         dept_scope_ids = await self._resolve_user_department_scope_ids(current_user)
@@ -3181,10 +3214,13 @@ class TaskService:
         payload: TaskBulkActionRequest,
         current_user: Any,
     ) -> TaskBulkActionResponse:
+        user_perms = set(getattr(current_user, "permissions", []) or [])
         if payload.action == "ASSIGN":
-            user_perms = set(getattr(current_user, "permissions", []) or [])
-            if not self._is_task_admin_manager(current_user) and "task.assign" not in user_perms:
+            if not self._is_task_admin_manager(current_user) and ("task.assign" not in user_perms or "deny:task.assign" in user_perms):
                 raise ForbiddenException("You do not have permission to change task assignees.")
+        if payload.action == "DELETE":
+            if not self._is_task_admin_manager(current_user) and ("task.delete" not in user_perms or "deny:task.delete" in user_perms):
+                raise ForbiddenException("You do not have the 'task.delete' permission required to bulk-delete tasks.")
 
         authorized_task_ids = []
         failed_ids = []
@@ -4621,7 +4657,15 @@ class TaskService:
         - Department Manager (active leadership or `task.department_view`): Only own/managed department(s) (`is_managed=True`).
         - Employee: Empty list (My Tasks only; no department-wide scope).
         """
-        if self._can_view_all_tasks(current_user):
+        actor_id = getattr(current_user, "id", None)
+        user_perms = set(getattr(current_user, "permissions", []) or [])
+        is_dept_mgr = bool(
+            actor_id
+            and hasattr(self.repository, "is_user_department_manager")
+            and await self.repository.is_user_department_manager(actor_id, user_perms)
+        )
+        if self._can_view_all_tasks(current_user) or is_dept_mgr:
+            own_managed = await self._resolve_user_department_scope_ids(current_user) if is_dept_mgr and not self._can_view_all_tasks(current_user) else None
             stmt = (
                 select(Role)
                 .where(Role.name.notin_(["super_admin", "user"]), Role.deleted_at.is_(None))
@@ -4630,7 +4674,12 @@ class TaskService:
             res = await self.repository.session.execute(stmt)
             roles = res.scalars().all()
             return [
-                TaskDepartmentRead(id=r.id, name=r.name, code=r.code, is_managed=True)
+                TaskDepartmentRead(
+                    id=r.id,
+                    name=r.name,
+                    code=r.code,
+                    is_managed=(True if own_managed is None else (r.id in own_managed)),
+                )
                 for r in roles
             ]
 

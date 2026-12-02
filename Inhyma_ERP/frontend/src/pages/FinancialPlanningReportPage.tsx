@@ -2,7 +2,7 @@
  * Financial Planning Report Page.
  *
  * Route: /reports/financial-planning (aliases: /financial-planning-report, /financial-planning-report/list, /finance-planning-report/list)
- * Sidebar Section: REPORTS (permission: report.view)
+ * Sidebar Section: REPORTS (permission: financial_planning.view)
  *
  * Live 3-Module Stage Wiring (GET /api/v1/financial-planning):
  * 1. Import Purchase (`import_purchases`):

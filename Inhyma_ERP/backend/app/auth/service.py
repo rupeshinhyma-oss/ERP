@@ -48,11 +48,14 @@ class LoginContext:
 class AdminPermissionSet(set):
     """
     Permission set for administrator accounts.
-    Allows all permission checks to evaluate to True by default,
-    while still behaving like a standard set when iterated, sorted, or printed.
+    Allows positive permission checks to evaluate to True by default,
+    while never fabricating negative/deny markers (``deny:``, ``block:``, ``!``, ``-``)
+    that are not actually present in the set.
     """
 
     def __contains__(self, item: object) -> bool:
+        if isinstance(item, str) and item.startswith(("deny:", "block:", "!", "-")):
+            return super().__contains__(item)
         return True
 
 
@@ -495,7 +498,7 @@ class AuthService:
         await self.user_repository.update(user)
 
     async def _is_user_super_admin(self, user_id: uuid.UUID) -> bool:
-        """Check if user has super_admin or admin role."""
+        """Check if user holds an active, non-expired super_admin role assignment."""
         from datetime import date
         from sqlalchemy import and_, or_, select
         from app.rbac.models import Role, RoleAssignmentStatus, UserRole
@@ -511,7 +514,7 @@ class AuthService:
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == user_id,
-                Role.name.in_(["super_admin", "admin"]),
+                Role.name == "super_admin",
                 Role.deleted_at.is_(None),
                 assignment_in_effect,
             )
@@ -577,7 +580,6 @@ class AuthService:
 
         is_super = (
             user.username == settings.BOOTSTRAP_ADMIN_USERNAME
-            or user.username == "admin"
             or "*" in live_permissions
             or await self._is_user_super_admin(user.id)
         )

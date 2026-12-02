@@ -60,7 +60,18 @@ async def get_current_user_context(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ) -> tuple[uuid.UUID, bool]:
     ctx.require_module_access("assets")
-    return ctx.user_id, ctx.is_admin or ctx.is_hr
+    return ctx.user_id, ctx.can_administer_assets()
+
+
+def _require_asset_admin_write(ctx: HrmsUserContext, action: str = "update") -> None:
+    """Enforce module access, write access (blocks read-only HR), and asset administration rights."""
+    ctx.require_module_access("assets")
+    ctx.require_write_access("assets", action=action)
+    if not ctx.can_administer_assets():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission denied. Asset administration rights are required to {action} assets.",
+        )
 
 
 # ===========================================================================
@@ -70,14 +81,14 @@ async def get_current_user_context(
 @router.get("/summary", response_model=None)
 async def get_assets_summary(
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Retrieve aggregate counts directly from the PostgreSQL database."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
+    ctx.require_module_access("assets")
+    if not ctx.can_administer_assets():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin or HR can view company-wide asset summary statistics.",
+            detail="Permission denied. Only Admin or authorized asset administrators can view company-wide asset summary statistics.",
         )
     summary = await service.get_summary()
     return build_success_response(
@@ -104,16 +115,18 @@ async def list_assets(
     """Retrieve asset records with optional filtering and pagination."""
     ctx.require_module_access("assets")
     eff_location = location_id or branch_id
+    ctx.require_location_access(eff_location)
 
     target_assigned = assigned_to_user_id
     allowed_employee_ids: Optional[set[uuid.UUID]] = None
-    if not (ctx.is_admin or ctx.is_hr):
-        if not ctx.is_manager:
-            target_assigned = ctx.user_id
-        else:
-            if target_assigned:
-                ctx.require_employee_access(target_assigned)
-            allowed_employee_ids = _allowed_employee_scope(ctx)
+    if not ctx.can_administer_assets():
+        # Employees granted hrms.assets.own_view see strictly their own assigned assets
+        if target_assigned is not None and target_assigned != ctx.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied. You can only view your own assigned assets.",
+            )
+        target_assigned = ctx.user_id
 
     assets = await service.list_assets(
         search=search,
@@ -139,8 +152,6 @@ async def list_assets(
 # ===========================================================================
 
 def _allowed_employee_scope(ctx: HrmsUserContext) -> set[uuid.UUID]:
-    if ctx.is_manager:
-        return {ctx.user_id} | set(ctx.managed_employee_ids)
     return {ctx.user_id}
 
 
@@ -150,30 +161,22 @@ async def _get_authorized_asset(
     ctx: HrmsUserContext,
 ) -> AssetRead:
     """
-    Shared authorization helper for GET /assets/{asset_id} and its sub-resources
-    (/assignments, /history, /maintenance):
-    - Enforces HRMS assets module access.
-    - Returns 404 for missing or soft-deleted assets via service.get_asset().
-    - Permits Admin and HR full access.
-    - Permits only the currently assigned employee or their authorized manager;
-      rejects unrelated employees (including on unassigned stock assets) with HTTP 403.
+    Shared authorization helper for GET /assets/{asset_id} and its sub-resources:
+    - Enforces HRMS assets module & location access.
+    - Permits Admin and explicitly authorized asset administrators (`hrms.assets`) full access.
+    - Permits employees with `hrms.assets.own_view` strictly their own currently assigned asset.
     """
     ctx.require_module_access("assets")
     asset = await service.get_asset(asset_id)
-    if ctx.is_admin or ctx.is_hr:
+    if ctx.can_administer_assets():
         return asset
 
+    ctx.require_location_access(getattr(asset, "location_id", None))
     assigned_uid = asset.assigned_to_user_id
-    is_owner = assigned_uid is not None and assigned_uid == ctx.user_id
-    is_authorized_manager = (
-        assigned_uid is not None
-        and ctx.is_manager
-        and assigned_uid in ctx.managed_employee_ids
-    )
-    if not (is_owner or is_authorized_manager):
+    if assigned_uid is None or assigned_uid != ctx.user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view another employee's asset record.",
+            detail="You do not have permission to view another employee's or unassigned company asset record.",
         )
 
     allowed_ids = _allowed_employee_scope(ctx)
@@ -203,13 +206,9 @@ async def create_asset(
     service: HrmsAssetService = Depends(get_asset_service),
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
-    ctx.require_module_access("assets")
-    ctx.require_write_access("assets", action="create")
-    if not (ctx.is_admin or ctx.is_hr):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied. Only Admin or HR can create assets.")
     """Create a new asset."""
-    user_id = ctx.user_id
-    created = await service.create_asset(payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="create")
+    created = await service.create_asset(payload, actor_id=ctx.user_id)
     return build_success_response(
         data=created.model_dump(mode="json"),
         message="Asset created successfully.",
@@ -221,16 +220,11 @@ async def update_asset_patch(
     asset_id: uuid.UUID,
     payload: AssetUpdate,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Update asset metadata and condition/status via PATCH."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin or HR can modify asset metadata or status.",
-        )
-    updated = await service.update_asset(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="update")
+    updated = await service.update_asset(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=updated.model_dump(mode="json"),
         message="Asset updated successfully.",
@@ -242,16 +236,11 @@ async def update_asset_put(
     asset_id: uuid.UUID,
     payload: AssetUpdate,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Update asset metadata via PUT."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin or HR can modify asset metadata or status.",
-        )
-    updated = await service.update_asset(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="update")
+    updated = await service.update_asset(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=updated.model_dump(mode="json"),
         message="Asset updated successfully.",
@@ -263,16 +252,11 @@ async def update_asset_status_endpoint(
     asset_id: uuid.UUID,
     payload: AssetStatusUpdate,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Change asset status directly (e.g. Under Maintenance, Damaged, Lost, Retired)."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin or HR can modify asset metadata or status.",
-        )
-    updated = await service.update_asset_status(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="update")
+    updated = await service.update_asset_status(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=updated.model_dump(mode="json"),
         message=f"Asset status updated to {payload.status.upper()} successfully.",
@@ -284,13 +268,11 @@ async def assign_asset(
     asset_id: uuid.UUID,
     payload: AssetAssign,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Assign asset to a real employee from the users table. Enforces one active assignment."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied. Only Admin or HR can assign assets.")
-    assigned = await service.assign_asset(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="update")
+    assigned = await service.assign_asset(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=assigned.model_dump(mode="json"),
         message="Asset assigned to employee successfully.",
@@ -302,13 +284,11 @@ async def return_asset(
     asset_id: uuid.UUID,
     payload: AssetReturn,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Return an assigned asset back to AVAILABLE status."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied. Only Admin or HR can process asset returns.")
-    returned = await service.return_asset(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="update")
+    returned = await service.return_asset(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=returned.model_dump(mode="json"),
         message="Asset returned successfully.",
@@ -324,7 +304,7 @@ async def get_asset_assignments(
     """Fetch assignment records for an asset with ownership/role scoping."""
     await _get_authorized_asset(asset_id, service, ctx)
     assignments = await service.list_assignments(asset_id)
-    if not (ctx.is_admin or ctx.is_hr):
+    if not ctx.can_administer_assets():
         allowed_ids = _allowed_employee_scope(ctx)
         assignments = [a for a in assignments if a.employee_id in allowed_ids]
     return build_success_response(
@@ -342,7 +322,7 @@ async def get_asset_history(
     """Fetch event and audit history for an asset with ownership/role scoping."""
     await _get_authorized_asset(asset_id, service, ctx)
     history = await service.get_asset_history(asset_id)
-    if not (ctx.is_admin or ctx.is_hr):
+    if not ctx.can_administer_assets():
         allowed_ids = _allowed_employee_scope(ctx)
         history = [h for h in history if h.user_id in allowed_ids]
     return build_success_response(
@@ -356,13 +336,11 @@ async def create_asset_maintenance(
     asset_id: uuid.UUID,
     payload: AssetMaintenanceCreate,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Log a maintenance / servicing record for an asset."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied. Only Admin or HR can log asset maintenance.")
-    maint = await service.create_maintenance(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="create")
+    maint = await service.create_maintenance(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=maint.model_dump(mode="json"),
         message="Asset maintenance record created successfully.",
@@ -389,13 +367,11 @@ async def move_asset_branch(
     asset_id: uuid.UUID,
     payload: AssetMove,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Transfer an asset to a new office branch / location."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied. Only Admin or HR can transfer assets.")
-    moved = await service.move_branch(asset_id, payload, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="update")
+    moved = await service.move_branch(asset_id, payload, actor_id=ctx.user_id)
     return build_success_response(
         data=moved.model_dump(mode="json"),
         message="Asset branch transferred successfully.",
@@ -406,13 +382,11 @@ async def move_asset_branch(
 async def delete_asset(
     asset_id: uuid.UUID,
     service: HrmsAssetService = Depends(get_asset_service),
-    ctx: tuple[uuid.UUID, bool] = Depends(get_current_user_context),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     """Soft-delete / Retire an asset."""
-    user_id, is_admin_or_hr = ctx
-    if not is_admin_or_hr:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied. Only Admin or HR can retire assets.")
-    await service.delete_asset(asset_id, actor_id=user_id)
+    _require_asset_admin_write(ctx, action="delete")
+    await service.delete_asset(asset_id, actor_id=ctx.user_id)
     return build_success_response(
         data={"id": str(asset_id), "retired": True},
         message="Asset retired successfully.",

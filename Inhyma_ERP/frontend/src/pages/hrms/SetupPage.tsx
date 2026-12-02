@@ -115,6 +115,7 @@ interface HrmsLocation {
   longitude: number;
   radius_meters: number;
   is_active: boolean;
+  allowed_hrms_modules?: string[] | null;
   employees_assigned: number;
   created_at: string;
   updated_at: string;
@@ -1129,13 +1130,22 @@ export function SetupPage() {
   const [editingOffice, setEditingOffice] = useState<HrmsLocation | null>(null);
 
   // Office Form State
-  const [officeForm, setOfficeForm] = useState({
+  const [officeForm, setOfficeForm] = useState<{
+    name: string;
+    address: string;
+    latitude: number;
+    longitude: number;
+    radius_meters: number;
+    is_active: boolean;
+    allowed_hrms_modules: string[] | null;
+  }>({
     name: "",
     address: "",
     latitude: DEFAULT_THANE_LAT,
     longitude: DEFAULT_THANE_LNG,
     radius_meters: 150,
     is_active: true,
+    allowed_hrms_modules: null,
   });
 
   // Places Search State
@@ -1189,6 +1199,7 @@ export function SetupPage() {
       longitude: DEFAULT_THANE_LNG,
       radius_meters: 150,
       is_active: true,
+      allowed_hrms_modules: null,
     });
     setOfficeModalOpen(true);
   };
@@ -1205,6 +1216,7 @@ export function SetupPage() {
       longitude: loc.longitude,
       radius_meters: loc.radius_meters,
       is_active: loc.is_active,
+      allowed_hrms_modules: loc.allowed_hrms_modules ?? null,
     });
     setOfficeModalOpen(true);
   };
@@ -3913,6 +3925,74 @@ export function SetupPage() {
                     <div>
                       Lng: <strong>{officeForm.longitude.toFixed(6)}</strong>
                     </div>
+                  </div>
+
+                  {/* Location-Based Eligible HRMS Modules */}
+                  <div className="hrms-form-group" style={{ marginTop: 10 }}>
+                    <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span>Eligible HRMS Modules at This Location</span>
+                      <label style={{ fontSize: 12, fontWeight: 500, display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={officeForm.allowed_hrms_modules === null}
+                          onChange={(e) =>
+                            setOfficeForm((prev) => ({
+                              ...prev,
+                              allowed_hrms_modules: e.target.checked
+                                ? null
+                                : ["attendance", "leave", "expenses", "payroll"],
+                            }))
+                          }
+                        />
+                        Use Default (No Location Restriction)
+                      </label>
+                    </label>
+                    {officeForm.allowed_hrms_modules !== null && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+                        {[
+                          { key: "attendance", label: "Attendance" },
+                          { key: "leave", label: "Leave" },
+                          { key: "expenses", label: "Expenses" },
+                          { key: "payroll", label: "Payroll" },
+                          { key: "site_visits", label: "Site Visit" },
+                          { key: "assets", label: "Assets" },
+                          { key: "setup", label: "Setup" },
+                        ].map((m) => {
+                          const selected = officeForm.allowed_hrms_modules?.includes(m.key) ?? false;
+                          return (
+                            <label
+                              key={m.key}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                                fontSize: 12,
+                                padding: "4px 8px",
+                                borderRadius: 6,
+                                border: selected ? "1px solid #2563eb" : "1px solid #cbd5e1",
+                                background: selected ? "#eff6ff" : "#ffffff",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                onChange={(e) => {
+                                  const curr = new Set(officeForm.allowed_hrms_modules || []);
+                                  if (e.target.checked) curr.add(m.key);
+                                  else curr.delete(m.key);
+                                  setOfficeForm((prev) => ({
+                                    ...prev,
+                                    allowed_hrms_modules: Array.from(curr),
+                                  }));
+                                }}
+                              />
+                              {m.label}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* Part 5 — Verified Summary Card inside Modal */}

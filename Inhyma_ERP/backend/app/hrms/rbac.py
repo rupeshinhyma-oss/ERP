@@ -21,7 +21,7 @@ from typing import Optional, Set
 IST = timezone(timedelta(hours=5, minutes=30))
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_auth_service
@@ -29,6 +29,75 @@ from app.auth.service import AuthService
 from app.database.session import get_db_session
 from app.rbac.models import Role, RoleAssignmentStatus, UserRole
 from app.users.models import EmploymentStatus, User, UserStatus
+
+CANONICAL_HRMS_MODULES: tuple[str, ...] = (
+    "attendance",
+    "leave",
+    "expenses",
+    "site_visits",
+    "payroll",
+    "assets",
+    "setup",
+)
+
+
+def _normalize_hrms_module(module_name: str) -> str:
+    mod = (module_name or "").strip().lower().replace("-", "_")
+    if mod == "site_visit":
+        return "site_visits"
+    if mod == "asset":
+        return "assets"
+    if mod == "expense":
+        return "expenses"
+    if mod == "payroll_setup":
+        return "setup"
+    return mod
+
+
+async def _load_employee_location_scope(
+    db: AsyncSession, user_id: uuid.UUID
+) -> tuple[set[uuid.UUID], set[str] | None]:
+    """
+    Resolve an employee's active assigned locations and effective location-allowed HRMS modules.
+
+    Returns ``(assigned_location_ids, location_allowed_modules)``:
+    - If employee has NO active assigned locations: ``(set(), None)`` — default role/permission
+      rules apply (NEVER unrestricted access).
+    - If employee has active assigned locations and ALL of them explicitly declare
+      ``allowed_hrms_modules`` (non-null lists): returns the union of allowed module keys.
+    - If ANY active assigned location has ``allowed_hrms_modules is None`` (legacy location
+      with no module restrictions configured): returns ``None`` for backward compatibility.
+    """
+    from app.hrms.models import HrmsEmployeeLocation, HrmsLocation
+
+    stmt = (
+        select(HrmsLocation.id, HrmsLocation.allowed_hrms_modules)
+        .join(HrmsEmployeeLocation, HrmsEmployeeLocation.location_id == HrmsLocation.id)
+        .where(
+            HrmsEmployeeLocation.user_id == user_id,
+            HrmsLocation.deleted_at.is_(None),
+            HrmsLocation.is_active.is_(True),
+        )
+    )
+    rows = (await db.execute(stmt)).all()
+    if not rows:
+        return set(), None
+
+    loc_ids: set[uuid.UUID] = set()
+    union_modules: set[str] = set()
+    has_unrestricted_legacy_location = False
+
+    for loc_id, allowed_mods in rows:
+        loc_ids.add(loc_id)
+        if allowed_mods is None:
+            has_unrestricted_legacy_location = True
+        elif isinstance(allowed_mods, list):
+            for m in allowed_mods:
+                union_modules.add(_normalize_hrms_module(str(m)))
+
+    if has_unrestricted_legacy_location:
+        return loc_ids, None
+    return loc_ids, union_modules
 
 
 @dataclass
@@ -45,21 +114,51 @@ class HrmsUserContext:
     roles: list[str] = field(default_factory=list)
     permissions: Set[str] = field(default_factory=set)
     managed_employee_ids: Set[uuid.UUID] = field(default_factory=set)
+    assigned_location_ids: Set[uuid.UUID] = field(default_factory=set)
+    location_allowed_modules: Optional[Set[str]] = None
+
+    def is_module_allowed_by_location(self, module_name: str) -> bool:
+        """
+        Verify whether ``module_name`` is eligible for the employee's assigned location(s).
+        - Super Admin / explicitly authorized HRMS Administrators (``hrms.manage``) retain access.
+        - Employees without an assigned location (``location_allowed_modules is None``) are governed
+          solely by their default role & effective permissions (never unrestricted).
+        - Employees assigned to location(s) with explicit ``allowed_hrms_modules`` can ONLY access
+          modules present in that allowlist (permission alone cannot bypass location restriction).
+        """
+        if self.is_admin or (
+            "hrms.manage" in self.permissions and "deny:hrms.manage" not in self.permissions
+        ):
+            return True
+        if self.location_allowed_modules is None:
+            return True
+        mod = _normalize_hrms_module(module_name)
+        return mod in self.location_allowed_modules
+
+    def require_location_access(self, location_id: Optional[uuid.UUID]) -> None:
+        """
+        Prevent non-admin / non-HR employees from filtering or accessing records belonging to
+        unauthorized office locations. Never trust a frontend-supplied location_id.
+        """
+        if location_id is None or self.is_admin or self.is_hr:
+            return
+        if location_id not in self.assigned_location_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied. You are not authorized to access records for this office location.",
+            )
 
     def can_access_module(self, module_name: str) -> bool:
-        """Verify whether user is allowed to access this HRMS module."""
-        if self.is_admin:
-            return True
+        """
+        Verify whether user is allowed to access this HRMS module:
+        1. Explicit DENY always wins over inherited GRANTs and location assignment.
+        2. Admin / Super Admin retains full access.
+        3. Location eligibility MUST pass (permission alone cannot bypass location restriction).
+        4. Effective permission MUST pass (location assignment alone never grants a permission).
+        """
+        mod = _normalize_hrms_module(module_name)
 
-        mod = module_name.lower().replace("-", "_")
-        if mod == "site_visit":
-            mod = "site_visits"
-        elif mod == "asset":
-            mod = "assets"
-        elif mod == "expense":
-            mod = "expenses"
-
-        # Explicit deny / blocked tag (module-specific or global HRMS view deny)
+        # 1. Explicit deny / blocked tag (module-specific or global HRMS view deny)
         blocked_perms = {
             f"deny:hrms.{mod}",
             f"block:hrms.{mod}",
@@ -70,33 +169,91 @@ class HrmsUserContext:
             "deny:hrms",
             "block:hrms",
         }
-        if any(b in self.permissions for b in blocked_perms):
-            return False
-
-        # HR Role module check:
-        # HR has permissions seeded in role_permissions (hrms.attendance, hrms.leave, hrms.assets, hrms.expenses, hrms.site_visits, hrms.payroll).
-        # If Admin explicitly revoked a module permission from HR, it is subtracted from self.permissions.
-        if self.is_hr:
-            if mod in ("setup", "payroll_setup"):
-                mod_perms = {"hrms.setup", "hrms.setup.view", "hrms.manage", "hrms.view"}
-            elif mod == "payroll":
-                mod_perms = {"hrms.payroll", "hrms.payroll.view", "hrms.payroll.configure", "hrms.payroll.approve"}
-            else:
-                mod_perms = {f"hrms.{mod}", f"hrms.{mod}.view", f"hrms.{mod}s"}
-            if not any(p in self.permissions for p in mod_perms):
+        if mod == "assets":
+            # Denying hrms.assets blocks admin assets; if both assets & own_view are denied block completely
+            if any(b in self.permissions for b in ("deny:hrms.view", "block:hrms.view", "deny:hrms", "block:hrms")):
                 return False
-            return True
-
-        # Department Manager and Normal Employee can access self-service / department modules:
-        # Attendance, Leave, Assets, Expenses, Site Visits, Payroll (payslips)
-        if mod in ("attendance", "leave", "assets", "expenses", "site_visits", "payroll"):
-            return True
-
-        # Setup / Global Configuration is strictly Admin / HR with setup/manage
-        if mod in ("setup", "payroll_setup"):
+            if ("deny:hrms.assets" in self.permissions or "block:hrms.assets" in self.permissions) and (
+                "hrms.assets.own_view" not in self.permissions or "deny:hrms.assets.own_view" in self.permissions
+            ):
+                return False
+        elif any(b in self.permissions for b in blocked_perms):
             return False
+
+        # 2. Super Admin / Admin retains approved access
+        if self.is_admin:
+            return True
+
+        # 3. Location-based eligibility check (intersection rule)
+        if not self.is_module_allowed_by_location(mod):
+            return False
+
+        # 4. Module-specific permission rules (location alone NEVER grants a permission)
+        has_hrms_manage = "hrms.manage" in self.permissions and "deny:hrms.manage" not in self.permissions
+
+        if mod == "setup":
+            if has_hrms_manage:
+                return True
+            if "hrms.setup" in self.permissions and "deny:hrms.setup" not in self.permissions:
+                return True
+            return False
+
+        if mod == "site_visits":
+            # Strictly requires explicit authorization (never unconditional employee self-service)
+            if has_hrms_manage:
+                return True
+            return (
+                "hrms.site_visits" in self.permissions
+                and "deny:hrms.site_visits" not in self.permissions
+            )
+
+        if mod == "assets":
+            # Restricted to Admin/authorized asset administrators OR employees granted hrms.assets.own_view
+            if has_hrms_manage:
+                return True
+            has_admin_assets = "hrms.assets" in self.permissions and "deny:hrms.assets" not in self.permissions
+            has_own_assets = (
+                "hrms.assets.own_view" in self.permissions
+                and "deny:hrms.assets.own_view" not in self.permissions
+            )
+            return has_admin_assets or has_own_assets
+
+        # Self-service baseline modules: attendance, leave, expenses, payroll (own payslips only)
+        if mod in ("attendance", "leave", "expenses", "payroll"):
+            if self.is_hr:
+                if mod == "payroll":
+                    mod_perms = {"hrms.payroll", "hrms.payroll.configure", "hrms.payroll.approve", "hrms.manage"}
+                else:
+                    mod_perms = {f"hrms.{mod}", "hrms.manage"}
+                return any(p in self.permissions for p in mod_perms)
+            return True
 
         return False
+
+    def can_administer_assets(self) -> bool:
+        """
+        True only for Admin, HR with hrms.assets/hrms.manage, or explicitly authorized
+        users granted ``hrms.assets`` (distinct from employee-only ``hrms.assets.own_view``).
+        """
+        if self.is_admin:
+            return True
+        if not self.can_access_module("assets"):
+            return False
+        if "deny:hrms.assets" in self.permissions or "block:hrms.assets" in self.permissions:
+            return False
+        return "hrms.assets" in self.permissions or (
+            "hrms.manage" in self.permissions and "deny:hrms.manage" not in self.permissions
+        )
+
+    def can_access_company_payroll(self) -> bool:
+        """True for Admin, HR with payroll access, or explicitly authorized payroll configurators/approvers."""
+        if self.is_admin:
+            return True
+        if not self.can_access_module("payroll"):
+            return False
+        if self.is_hr:
+            return True
+        return self.can_configure_salary() or self.can_approve_payroll()
 
     def require_module_access(self, module_name: str) -> None:
         """Raise 403 Forbidden if user cannot access the module."""
@@ -129,9 +286,24 @@ class HrmsUserContext:
         if any(r.lower() in ("read_only", "readonly", "viewer", "auditor", "hrms_viewer") for r in self.roles):
             return False
 
-        # Users explicitly scoped to hrms.view without write permissions are read-only
+        # Users explicitly scoped to hrms.view without write permissions are read-only,
+        # unless they hold an explicit module-specific write/admin permission for this module.
+        module_write_perms: dict[str, tuple[str, ...]] = {
+            "setup": ("hrms.setup", "hrms.location_assignments.manage"),
+            "payroll": ("hrms.payroll.configure", "hrms.payroll.approve"),
+            "assets": ("hrms.assets",),
+            "site_visits": ("hrms.site_visits",),
+        }
+        allowed_write_markers = (
+            "hrms.create",
+            "hrms.update",
+            "hrms.manage",
+            "hrms.approve",
+            "*",
+            *module_write_perms.get(mod, ()),
+        )
         if "hrms.view" in self.permissions and not any(
-            p in self.permissions for p in ("hrms.create", "hrms.update", "hrms.manage", "hrms.approve", "*")
+            p in self.permissions and f"deny:{p}" not in self.permissions for p in allowed_write_markers
         ):
             return False
 
@@ -164,9 +336,15 @@ class HrmsUserContext:
             )
 
     def can_configure_salary(self) -> bool:
-        """Only Admin or HR with granted salary configuration permission."""
+        """
+        Admin or any explicitly authorized user granted ``hrms.payroll.configure``
+        (or ``hrms.manage``), subject to explicit DENY, write access, and location rules.
+        Preserves separation between configurator and approver.
+        """
         if self.is_admin:
             return True
+        if not self.is_module_allowed_by_location("payroll"):
+            return False
         if (
             "deny:hrms.payroll" in self.permissions
             or "block:hrms.payroll" in self.permissions
@@ -174,16 +352,23 @@ class HrmsUserContext:
             or "block:hrms.payroll.configure" in self.permissions
         ):
             return False
-        if self.is_hr and (
-            "hrms.payroll.configure" in self.permissions or "hrms.manage" in self.permissions
-        ):
-            return True
-        return False
+        if not self.can_write_hrms("payroll", action="update"):
+            return False
+        return (
+            "hrms.payroll.configure" in self.permissions
+            or ("hrms.manage" in self.permissions and "deny:hrms.manage" not in self.permissions)
+        )
 
     def can_approve_payroll(self) -> bool:
-        """Only Admin or HR with granted payroll approval permission."""
+        """
+        Admin or any explicitly authorized user granted ``hrms.payroll.approve``
+        (or ``hrms.manage``), subject to explicit DENY, write access, and location rules.
+        Preserves separation between configurator and approver.
+        """
         if self.is_admin:
             return True
+        if not self.is_module_allowed_by_location("payroll"):
+            return False
         if (
             "deny:hrms.payroll" in self.permissions
             or "block:hrms.payroll" in self.permissions
@@ -191,11 +376,12 @@ class HrmsUserContext:
             or "block:hrms.payroll.approve" in self.permissions
         ):
             return False
-        if self.is_hr and (
-            "hrms.payroll.approve" in self.permissions or "hrms.manage" in self.permissions
-        ):
-            return True
-        return False
+        if not self.can_write_hrms("payroll", action="approve"):
+            return False
+        return (
+            "hrms.payroll.approve" in self.permissions
+            or ("hrms.manage" in self.permissions and "deny:hrms.manage" not in self.permissions)
+        )
 
     def can_manage_location_assignments(self) -> bool:
         """
@@ -204,7 +390,10 @@ class HrmsUserContext:
         """
         if self.is_admin:
             return True
-        if "deny:hrms.location_assignments.manage" in self.permissions:
+        if (
+            "deny:hrms.location_assignments.manage" in self.permissions
+            or "block:hrms.location_assignments.manage" in self.permissions
+        ):
             return False
         return "hrms.location_assignments.manage" in self.permissions
 
@@ -300,6 +489,26 @@ async def verify_approval_authorization(
     if ctx.is_admin:
         return
 
+    # 1b. Explicit DENY, module/location access, and read-only enforcement MUST run
+    #     BEFORE any direct-manager or department-manager early return (RBAC-BUG-013).
+    mod_norm = _normalize_hrms_module(module_name)
+    if not ctx.can_access_module(mod_norm):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission denied. You do not have access to the {mod_norm.replace('_', ' ').title()} module.",
+        )
+    approval_denies = {
+        "deny:hrms.approve",
+        "block:hrms.approve",
+        f"deny:hrms.{mod_norm}.approve",
+        f"block:hrms.{mod_norm}.approve",
+    }
+    if any(d in ctx.permissions for d in approval_denies) or not ctx.can_write_hrms(mod_norm, action="approve"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission denied. Approval privileges are explicitly denied or read-only for your account.",
+        )
+
     # 2. Check Manager-First chain:
     #    - If caller IS emp.manager_id (assigned direct manager) -> authorized immediately.
     #    - If emp.manager_id is assigned and AVAILABLE, ONLY emp.manager_id (or Admin) can act
@@ -389,34 +598,39 @@ async def get_hrms_user_context(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Fetch active roles
+    # Fetch active, non-expired role assignments (enforce effective_from / effective_to)
+    today = date.today()
+    assignment_in_effect = and_(
+        UserRole.status == RoleAssignmentStatus.ACTIVE,
+        or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+        or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+    )
     roles_stmt = (
         select(Role.name)
         .join(UserRole, UserRole.role_id == Role.id)
         .where(
             UserRole.user_id == user.id,
-            UserRole.status == RoleAssignmentStatus.ACTIVE,
             Role.deleted_at.is_(None),
+            assignment_in_effect,
         )
     )
     roles = list((await db.execute(roles_stmt)).scalars().all())
     perms = set(current_user.permissions or [])
 
-    is_super_admin = bool(current_user.is_super_admin or getattr(user, "is_super_admin", False))
-
-    is_admin = bool(
-        is_super_admin
-        or "*" in perms
-        or "admin" in perms
+    is_super_admin = bool(
+        current_user.is_super_admin
+        or getattr(user, "is_super_admin", False)
         or "super_admin" in roles
-        or "admin" in roles
     )
+
+    # Retire legacy "admin" role super-admin backdoor (RBAC-BUG-005)
+    is_admin = bool(is_super_admin or "*" in perms)
 
     is_hr = bool(
         is_admin
         or "HR" in roles
         or any(r.upper() == "HR" or r.lower() == "human_resources" for r in roles)
-        or "hrms.manage" in perms
+        or ("hrms.manage" in perms and "deny:hrms.manage" not in perms)
     )
 
     # Primary Department resolution:
@@ -431,30 +645,49 @@ async def get_hrms_user_context(
 
     # Compute managed employees for department managers and team leaders
     managed_ids: set[uuid.UUID] = {user.id}
-    # Direct reports
+    # Direct reports (User.manager_id)
     reports_stmt = select(User.id).where(User.manager_id == user.id, User.deleted_at.is_(None))
     for uid in (await db.execute(reports_stmt)).scalars().all():
         managed_ids.add(uid)
 
-    # Distinguish genuine Department Managers (role-based) from employees who merely have direct reports:
-    # An employee with 1+ direct reports can manage ONLY their direct reports, NEVER the whole department!
+    # Active DepartmentLeadershipAssignment rows (authoritative dept manager link;
+    # NEVER escalate arbitrary role names containing substring "manager" like "Sales Manager" — RBAC-BUG-014)
+    from app.org_structure.models import DepartmentLeadershipAssignment, OrgRecordStatus
+
+    leadership_stmt = select(DepartmentLeadershipAssignment.department_id).where(
+        DepartmentLeadershipAssignment.employee_id == user.id,
+        DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+        or_(
+            DepartmentLeadershipAssignment.effective_from.is_(None),
+            DepartmentLeadershipAssignment.effective_from <= today,
+        ),
+        or_(
+            DepartmentLeadershipAssignment.effective_to.is_(None),
+            DepartmentLeadershipAssignment.effective_to >= today,
+        ),
+    )
+    led_dept_ids = list((await db.execute(leadership_stmt)).scalars().all())
+
     is_dept_manager = bool(
-        "department_manager" in roles
-        or any("manager" in r.lower() for r in roles)
+        "department_manager" in [r.lower() for r in roles]
+        or len(led_dept_ids) > 0
     )
     is_manager = bool(is_dept_manager or len(managed_ids) > 1)
 
-    # ONLY expand to department peers when caller holds an explicit Department Manager role
-    if is_dept_manager and dept and dept.lower() != "general":
+    # Expand to department peers ONLY for explicitly led departments (or department_manager's dept)
+    dept_role_ids: list[uuid.UUID] = list(led_dept_ids)
+    if not dept_role_ids and "department_manager" in [r.lower() for r in roles] and dept and dept.lower() != "general":
         dept_roles_stmt = select(Role.id).where(func.lower(Role.name) == dept.lower(), Role.deleted_at.is_(None))
         dept_role_ids = list((await db.execute(dept_roles_stmt)).scalars().all())
-        if dept_role_ids:
-            dept_users_stmt = select(UserRole.user_id).where(
-                UserRole.role_id.in_(dept_role_ids),
-                UserRole.status == RoleAssignmentStatus.ACTIVE,
-            )
-            for uid in (await db.execute(dept_users_stmt)).scalars().all():
-                managed_ids.add(uid)
+    if dept_role_ids:
+        dept_users_stmt = select(UserRole.user_id).where(
+            UserRole.role_id.in_(dept_role_ids),
+            assignment_in_effect,
+        )
+        for uid in (await db.execute(dept_users_stmt)).scalars().all():
+            managed_ids.add(uid)
+
+    assigned_loc_ids, loc_allowed_mods = await _load_employee_location_scope(db, user.id)
 
     return HrmsUserContext(
         user_id=user.id,
@@ -469,7 +702,53 @@ async def get_hrms_user_context(
         roles=roles,
         permissions=perms,
         managed_employee_ids=managed_ids,
+        assigned_location_ids=assigned_loc_ids,
+        location_allowed_modules=loc_allowed_mods,
     )
+
+
+async def resolve_hrms_visibility_for_profile(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    username: str,
+    roles: list[str],
+    permissions: set[str],
+    is_super_admin: bool,
+) -> tuple[list[str], list[str]]:
+    """
+    Compute server-authoritative ``(hrms_effective_modules, hrms_assigned_location_ids)``
+    for ``/auth/login`` and ``/auth/profile`` using the exact same rules as ``HrmsUserContext``.
+    """
+    raw_perms = set(permissions or ())
+    is_admin = bool(is_super_admin or "super_admin" in roles or "*" in raw_perms)
+    is_hr = bool(
+        is_admin
+        or "HR" in roles
+        or any(r.upper() == "HR" or r.lower() == "human_resources" for r in roles)
+        or ("hrms.manage" in raw_perms and "deny:hrms.manage" not in raw_perms)
+    )
+    assigned_loc_ids, loc_allowed_mods = await _load_employee_location_scope(db, user_id)
+    ctx = HrmsUserContext(
+        user_id=user_id,
+        username=username,
+        email="",
+        display_name="",
+        is_super_admin=is_super_admin,
+        is_admin=is_admin,
+        is_hr=is_hr,
+        is_manager=False,
+        department=None,
+        roles=roles,
+        permissions=raw_perms,
+        assigned_location_ids=assigned_loc_ids,
+        location_allowed_modules=loc_allowed_mods,
+    )
+    effective_mods = [m for m in CANONICAL_HRMS_MODULES if ctx.can_access_module(m)]
+    # Also surface "setup" in navigation when user explicitly holds hrms.location_assignments.manage
+    if "setup" not in effective_mods and ctx.can_manage_location_assignments() and ctx.is_module_allowed_by_location("setup"):
+        effective_mods.append("setup")
+    return effective_mods, sorted(str(lid) for lid in assigned_loc_ids)
 
 
 async def resolve_hrms_employee(

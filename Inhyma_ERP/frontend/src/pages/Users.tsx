@@ -2358,7 +2358,7 @@ export function UsersPage() {
                     type="button"
                     className="btn btn-small"
                     style={{ background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", fontWeight: 600 }}
-                    onClick={() => applyOverridesUpdate(new Set(allPermissions.map((p) => p.code)))}
+                    onClick={() => applyOverridesUpdate(new Set(filterActivePermissions(allPermissions).map((p) => p.code)))}
                   >
                     🟢 Grant All
                   </button>
@@ -2383,13 +2383,12 @@ export function UsersPage() {
                 </div>
               </div>
 
-              {/* Permission Groups */}
+              {/* Permission Groups (unified canonical catalog matching Department Permissions — RBAC-BUG-009) */}
               {(() => {
-                const assignablePermissions = allPermissions.filter(
-                  (p) => p.module !== "feed" && !p.code.startsWith("feed.")
-                );
+                const assignablePermissions = filterActivePermissions(allPermissions);
                 const groups = groupPermissionsByModule(assignablePermissions);
                 const roleGranted = new Set(overridesBreakdown.role_permissions || []);
+                const explicitDenied = new Set(overridesBreakdown.user_denies || []);
                 const orderedSections = filterNavPermissionSections(groups, overridesSearch);
 
                 if (orderedSections.length === 0) {
@@ -2455,6 +2454,7 @@ export function UsersPage() {
                         {items.map((p) => {
                           const checked = overridesChecked.has(p.code);
                           const isRoleGranted = roleGranted.has(p.code);
+                          const isExplicitlyDenied = !checked && (isRoleGranted || explicitDenied.has(p.code));
                           return (
                             <label
                               key={p.code}
@@ -2463,14 +2463,14 @@ export function UsersPage() {
                                   ? isRoleGranted
                                     ? "1px solid #bfdbfe"
                                     : "1px solid #86efac"
-                                  : isRoleGranted
+                                  : isExplicitlyDenied
                                     ? "1px solid #fca5a5"
                                     : "1px solid #e2e8f0",
                                 background: checked
                                   ? isRoleGranted
                                     ? "#eff6ff"
                                     : "#f0fdf4"
-                                  : isRoleGranted
+                                  : isExplicitlyDenied
                                     ? "#fef2f2"
                                     : "#ffffff",
                               }}
@@ -2495,7 +2495,7 @@ export function UsersPage() {
                                       + EXTRA GRANTED
                                     </span>
                                   )}
-                                  {!checked && isRoleGranted && (
+                                  {isExplicitlyDenied && (
                                     <span className="chip-deny" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
                                       ✕ DIRECT DENIED
                                     </span>
@@ -2525,16 +2525,21 @@ export function UsersPage() {
             {/* Sticky Drawer Footer */}
             {(() => {
               const roleGranted = new Set(overridesBreakdown.role_permissions || []);
+              const explicitDeniesSet = new Set(overridesBreakdown.user_denies || []);
               let extraGrants = 0;
               let roleInherited = 0;
-              let directDenies = 0;
+              const deniedSet = new Set<string>();
               for (const code of overridesChecked) {
                 if (roleGranted.has(code)) roleInherited++;
                 else extraGrants++;
               }
               for (const code of roleGranted) {
-                if (!overridesChecked.has(code)) directDenies++;
+                if (!overridesChecked.has(code)) deniedSet.add(code);
               }
+              for (const code of explicitDeniesSet) {
+                if (!overridesChecked.has(code)) deniedSet.add(code);
+              }
+              const directDenies = deniedSet.size;
 
               return (
                 <div

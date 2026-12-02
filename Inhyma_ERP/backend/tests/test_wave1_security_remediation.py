@@ -65,7 +65,7 @@ def _report_viewer() -> CurrentUser:
         username="viewer",
         display_name="Report Viewer",
         is_super_admin=False,
-        permissions={"report.view", "purchase.view"},
+        permissions={"financial_planning.view", "cargo_overview.view", "purchase.view"},
     )
 
 

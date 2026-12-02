@@ -787,6 +787,8 @@ export function CrmLeadsPage() {
 
   const canViewLeads = Auth.hasPermission("crm.leads.view");
   const canManageLeads = Auth.hasPermission("crm.leads.manage");
+  const canCreateLeads = Auth.hasPermission("crm.leads.create") || canManageLeads;
+  const canImportLeads = Auth.hasPermission("crm.leads.import") || canManageLeads;
   const isSuperAdmin = Auth.isSuperAdmin();
   const userProfile = Auth.getProfile();
   // Permission-based manager detection (LM-DEF-024): never rely on role-name substrings
@@ -2421,46 +2423,50 @@ export function CrmLeadsPage() {
                 Salesperson Workload
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleOpenCreateModal}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                padding: "0.45rem 0.95rem",
-                fontSize: "0.8125rem",
-                fontWeight: 600,
-                borderRadius: "0.375rem",
-                backgroundColor: "#059669",
-                color: "#fff",
-                border: "none",
-                cursor: "pointer",
-              }}
-            >
-              + Add Lead
-            </button>
-            <button
-              type="button"
-              data-testid="crm-import-leads-btn"
-              onClick={() => setImportModalOpen(true)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                padding: "0.45rem 0.95rem",
-                fontSize: "0.8125rem",
-                fontWeight: 600,
-                borderRadius: "0.375rem",
-                backgroundColor: "#2563eb",
-                color: "#fff",
-                border: "none",
-                cursor: "pointer",
-              }}
-            >
-              <IconUpload style={{ width: "14px", height: "14px" }} />
-              Import Leads
-            </button>
+            {canCreateLeads && (
+              <button
+                type="button"
+                onClick={handleOpenCreateModal}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.35rem",
+                  padding: "0.45rem 0.95rem",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  borderRadius: "0.375rem",
+                  backgroundColor: "#059669",
+                  color: "#fff",
+                  border: "none",
+                  cursor: "pointer",
+                }}
+              >
+                + Add Lead
+              </button>
+            )}
+            {canImportLeads && (
+              <button
+                type="button"
+                data-testid="crm-import-leads-btn"
+                onClick={() => setImportModalOpen(true)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.35rem",
+                  padding: "0.45rem 0.95rem",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  borderRadius: "0.375rem",
+                  backgroundColor: "#2563eb",
+                  color: "#fff",
+                  border: "none",
+                  cursor: "pointer",
+                }}
+              >
+                <IconUpload style={{ width: "14px", height: "14px" }} />
+                Import Leads
+              </button>
+            )}
           </div>
         </div>
 
@@ -2907,24 +2913,26 @@ export function CrmLeadsPage() {
                               ? "All leads within your authorized scope are currently assigned."
                               : "No leads matched your search and filter criteria."}
                           </p>
-                          <div style={{ marginTop: "1rem" }}>
-                            <button
-                              type="button"
-                              onClick={handleOpenCreateModal}
-                              style={{
-                                padding: "0.45rem 0.95rem",
-                                fontSize: "0.8125rem",
-                                fontWeight: 600,
-                                borderRadius: "0.375rem",
-                                backgroundColor: "#059669",
-                                color: "#fff",
-                                border: "none",
-                                cursor: "pointer",
-                              }}
-                            >
-                              + Create Lead
-                            </button>
-                          </div>
+                          {canCreateLeads && (
+                            <div style={{ marginTop: "1rem" }}>
+                              <button
+                                type="button"
+                                onClick={handleOpenCreateModal}
+                                style={{
+                                  padding: "0.45rem 0.95rem",
+                                  fontSize: "0.8125rem",
+                                  fontWeight: 600,
+                                  borderRadius: "0.375rem",
+                                  backgroundColor: "#059669",
+                                  color: "#fff",
+                                  border: "none",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                + Create Lead
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>

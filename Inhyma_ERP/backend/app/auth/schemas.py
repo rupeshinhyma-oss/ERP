@@ -66,6 +66,8 @@ class ProfileResponse(BaseModel):
     created_at: datetime
     roles: list[str] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+    hrms_effective_modules: list[str] = Field(default_factory=list)
+    hrms_assigned_location_ids: list[str] = Field(default_factory=list)
 
 
 class TokenResponse(BaseModel):

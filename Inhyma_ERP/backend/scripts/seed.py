@@ -70,19 +70,14 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("hrms.location_assignments.manage", "hrms", "hrms-setup", "manage", "ALL", "Assign primary and additional office locations to employees for multi-location attendance."),
     ("hrms.attendance", "hrms", "attendance", "view", "ALL", "Access HRMS Attendance module."),
     ("hrms.leave", "hrms", "leave", "view", "ALL", "Access HRMS Leave module."),
-    ("hrms.assets", "hrms", "assets", "view", "ALL", "Access HRMS Asset Management module."),
+    ("hrms.assets", "hrms", "assets", "manage", "ALL", "Administer HRMS Asset Management module (company-wide asset inventory & assignments)."),
+    ("hrms.assets.own_view", "hrms", "assets", "view", "OWN", "View own assigned company assets (read-only)."),
     ("hrms.expenses", "hrms", "expenses", "view", "ALL", "Access HRMS Expense Management module."),
-    ("hrms.site_visits", "hrms", "site_visits", "view", "ALL", "Access HRMS Site Visit module."),
+    ("hrms.site_visits", "hrms", "site_visits", "view", "ALL", "Access HRMS Site Visit and GPS tracking module."),
     ("hrms.payroll", "hrms", "payroll", "view", "ALL", "Access HRMS Payroll module."),
     ("hrms.payroll.configure", "hrms", "payroll", "manage", "ALL", "Configure salary structures and payroll setup."),
     ("hrms.payroll.approve", "hrms", "payroll", "approve", "ALL", "Approve and lock monthly payroll."),
     ("hrms.setup", "hrms", "setup", "manage", "ALL", "Access HRMS Setup and global configuration."),
-    # CRM Module
-    ("crm.pipelines.view", "crm", "crm-pipelines", "view", "ALL", "View CRM pipelines and stage configuration"),
-    ("crm.pipelines.manage", "crm", "crm-pipelines", "manage", "ALL", "Create, update, reorder and manage CRM pipelines and stages"),
-    ("crm.leads.import", "crm", "crm-leads", "import", "ALL", "Import CRM leads via CSV files"),
-    ("crm.leads.view", "crm", "crm-leads", "view", "ALL", "View CRM leads and import batches"),
-    ("crm.leads.manage", "crm", "crm-leads", "manage", "ALL", "Full administrative control over CRM leads"),
     # Employee was merged into User (Organization/Employee/IAM upgrade,
     # merge phase) -- there is no separate employee.* permission family
     # anymore. Managing "the employee directory" now means managing users
@@ -535,14 +530,16 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("discount_payment.adjust", "discount_payment", "discount-payments", "adjust", "ALL", "Show Action column & Adjust Discount to record partial/full discount settlements."),
     ("discount_payment.payments.view", "discount_payment", "discount-payments", "payments.view", "ALL", "Show Action column & List Payments to inspect installment settlement history."),
     ("discount_payment.manage", "discount_payment", "discount-payments", "manage", "ALL", "Full administrative control over Discount Payments, including View, Pending/Completed tabs, Adjust Discount, and List Payments."),
-    # CRM & Lead Management
+    # CRM & Lead Management (single canonical block — deduplicated per RBAC-BUG-020)
     ("crm.pipelines.view", "crm", "crm-pipelines", "view", "ALL", "View CRM pipelines and stage configuration."),
     ("crm.pipelines.manage", "crm", "crm-pipelines", "manage", "ALL", "Create, update, reorder and manage CRM pipelines and stages."),
     ("crm.distribution.view", "crm", "crm-distribution", "view", "ALL", "View CRM salesperson distribution and territory assignments."),
     ("crm.distribution.manage", "crm", "crm-distribution", "manage", "ALL", "Configure salesperson lead assignment eligibility, territories, and priorities."),
+    ("crm.leads.view", "crm", "crm-leads", "view", "ALL", "View CRM leads and import batches (read-only)."),
+    ("crm.leads.create", "crm", "crm-leads", "create", "ALL", "Create CRM leads within authorized scope."),
+    ("crm.leads.update", "crm", "crm-leads", "update", "ALL", "Update CRM leads, follow-ups, activities, and quotations within authorized scope."),
     ("crm.leads.import", "crm", "crm-leads", "import", "ALL", "Import CRM leads via CSV files."),
-    ("crm.leads.view", "crm", "crm-leads", "view", "ALL", "View CRM leads and import batches."),
-    ("crm.leads.manage", "crm", "crm-leads", "manage", "ALL", "Full administrative control over CRM leads."),
+    ("crm.leads.manage", "crm", "crm-leads", "manage", "ALL", "Full administrative control over CRM leads, reassignments, and team oversight."),
     # Feed & Broadcast Messaging
     ("feed.view", "feed", "feed", "view", "ALL", "View accessible announcements and broadcast messages."),
     ("feed.interact", "feed", "feed", "interact", "ALL", "React to and comment on visible feed announcements and reply in own direct message conversations."),
@@ -606,8 +603,6 @@ TECHNICIAN_ROLE_NAME = "technician"
 # more privileged is granted explicitly by an administrator via the Roles &
 # Permissions screen.
 USER_ROLE_PERMISSION_CODES: list[str] = [
-    "user.view",
-    "position.view",
     "reporting.view",
     "country.view",
     "state.view",
@@ -630,6 +625,7 @@ USER_ROLE_PERMISSION_CODES: list[str] = [
     "company.view",
     "buyer.view",
     "task.view",
+    "task.create",
     "task.assign",
     "task.escalate",
     "feed.view",
@@ -733,14 +729,21 @@ async def seed() -> None:
                 # `feed.view` and `feed.interact` so employees can view, react, comment,
                 # and reply in their own 1:1 DMs without granting `feed.create`.
                 existing_user_codes = {link.permission.code for link in user_role.permission_links}
-                for default_feed_code in ("feed.view", "feed.interact"):
-                    if default_feed_code not in existing_user_codes:
-                        feed_perm = perms_by_code.get(default_feed_code) or await permission_repo.get_by_code(
-                            default_feed_code
+                for default_code in (
+                    "feed.view",
+                    "feed.interact",
+                    "task.view",
+                    "task.create",
+                    "task.assign",
+                    "task.escalate",
+                ):
+                    if default_code not in existing_user_codes:
+                        default_perm = perms_by_code.get(default_code) or await permission_repo.get_by_code(
+                            default_code
                         )
-                        if feed_perm:
-                            await role_repo.add_permission(user_role, feed_perm)
-                            logger.info("Granted %s to default user role.", default_feed_code)
+                        if default_perm:
+                            await role_repo.add_permission(user_role, default_perm)
+                            logger.info("Granted %s to default user role.", default_code)
 
             technician_role = await role_repo.get_by_name(TECHNICIAN_ROLE_NAME, include_deleted=True)
             if technician_role is None:

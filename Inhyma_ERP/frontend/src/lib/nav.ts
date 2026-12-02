@@ -63,7 +63,7 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "CRM",
     items: [
       { key: "crm-leads", label: "Lead Database", path: "/crm/leads", icon: "lead", permission: "crm.leads.view" },
-      { key: "crm-pipelines", label: "Pipeline Setup", path: "/crm/pipelines", icon: "pipeline", permission: "crm.pipelines.manage" },
+      { key: "crm-pipelines", label: "Pipeline Setup", path: "/crm/pipelines", icon: "pipeline", anyPermissions: ["crm.pipelines.view", "crm.pipelines.manage"] },
       { key: "crm-distribution", label: "Salesperson Configuration", path: "/crm/distribution", icon: "users", permission: "crm.distribution.view" },
     ],
   },

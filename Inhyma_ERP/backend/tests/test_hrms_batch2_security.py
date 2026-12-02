@@ -455,6 +455,7 @@ async def test_payroll_unauthorized_payslip_read_blocked():
     ctx.is_admin = False
     ctx.is_hr = False
     ctx.is_manager = False
+    ctx.can_access_company_payroll.return_value = False
     ctx.require_module_access = MagicMock()
 
     mock_service = AsyncMock()
@@ -483,6 +484,7 @@ async def test_payroll_unapproved_payslip_read_blocked_for_employee():
     ctx.is_admin = False
     ctx.is_hr = False
     ctx.is_manager = False
+    ctx.can_access_company_payroll.return_value = False
     ctx.require_module_access = MagicMock()
 
     mock_service = AsyncMock()

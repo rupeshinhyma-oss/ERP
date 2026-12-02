@@ -23,7 +23,10 @@ router = APIRouter(prefix="/cargo-overview", tags=["Reports - Cargo Overview"])
 
 _VIEW_PERMS = (
     "cargo_overview.view",
-    "report.view",
+    "cargo_overview.finance.view",
+    "cargo_overview.gallery.view",
+    "cargo_overview.cargo_status.view",
+    "cargo_overview.product_summary.view",
 )
 
 _EDIT_CARGO_PERMS = (

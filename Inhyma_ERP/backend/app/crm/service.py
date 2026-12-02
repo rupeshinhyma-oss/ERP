@@ -949,7 +949,7 @@ class CrmSalespersonDistributionService:
             .where(
                 UserRole.user_id == actor.id,
                 UserRole.status == RoleAssignmentStatus.ACTIVE,
-                Role.name.in_(["super_admin", "admin"]),
+                Role.name == "super_admin",
                 Role.deleted_at.is_(None),
             )
         )

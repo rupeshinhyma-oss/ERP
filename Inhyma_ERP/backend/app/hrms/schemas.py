@@ -16,6 +16,42 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 # Location (Geo Fencing) Schemas
 # ---------------------------------------------------------------------------
 
+CANONICAL_HRMS_LOCATION_MODULES: tuple[str, ...] = (
+    "attendance",
+    "leave",
+    "expenses",
+    "site_visits",
+    "payroll",
+    "assets",
+    "setup",
+)
+
+
+def _normalize_allowed_hrms_modules(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    alias_map = {
+        "site_visit": "site_visits",
+        "site-visit": "site_visits",
+        "site-visits": "site_visits",
+        "asset": "assets",
+        "expense": "expenses",
+    }
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        key = str(raw).strip().lower().replace("-", "_")
+        key = alias_map.get(key, key)
+        if key not in CANONICAL_HRMS_LOCATION_MODULES:
+            raise ValueError(
+                f"Unknown HRMS module {raw!r}. Allowed: {', '.join(CANONICAL_HRMS_LOCATION_MODULES)}."
+            )
+        if key not in seen:
+            seen.add(key)
+            normalized.append(key)
+    return normalized
+
+
 class LocationBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=150, description="Office location name")
     location_type: str = Field(default="OFFICE", max_length=50)
@@ -24,6 +60,15 @@ class LocationBase(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0, description="GPS longitude")
     radius_meters: float = Field(default=150.0, gt=0, le=10000, description="Geofence boundary radius in meters")
     is_active: bool = Field(default=True)
+    allowed_hrms_modules: list[str] | None = Field(
+        default=None,
+        description="Optional explicit allowlist of HRMS modules eligible for employees at this location (null = unrestricted legacy default).",
+    )
+
+    @model_validator(mode="after")
+    def _validate_modules(self) -> "LocationBase":
+        self.allowed_hrms_modules = _normalize_allowed_hrms_modules(self.allowed_hrms_modules)
+        return self
 
 
 class LocationCreate(LocationBase):
@@ -38,6 +83,13 @@ class LocationUpdate(BaseModel):
     longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
     radius_meters: float | None = Field(default=None, gt=0, le=10000)
     is_active: bool | None = None
+    allowed_hrms_modules: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_modules(self) -> "LocationUpdate":
+        if self.allowed_hrms_modules is not None:
+            self.allowed_hrms_modules = _normalize_allowed_hrms_modules(self.allowed_hrms_modules)
+        return self
 
 
 class LocationStatusUpdate(BaseModel):

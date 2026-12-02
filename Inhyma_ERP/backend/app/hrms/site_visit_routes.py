@@ -397,6 +397,7 @@ async def get_regularization_evidence(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("attendance")
+    ctx.require_module_access("site_visits")
     reg = await db.get(HrmsAttendanceRegularization, regularization_id)
     if not reg:
         raise HTTPException(

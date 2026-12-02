@@ -513,17 +513,36 @@ class UserService:
         user = await self.get_by_id_or_raise(user_id)  # 404s cleanly if the user doesn't exist
         role = await self.rbac_service.get_role_or_raise(role_id)  # 404s cleanly if the role doesn't exist
 
-        if role.name == SUPER_ADMIN_ROLE_NAME:
-            # The Admin (super_admin) role is reserved exclusively for the
-            # single hardcoded bootstrap admin account -- not even another
-            # existing Super Administrator may hand it to a different user.
+        role_name_lower = (role.name or "").strip().lower()
+        if role_name_lower in (SUPER_ADMIN_ROLE_NAME, "admin"):
+            # Both super_admin and legacy admin roles are strictly reserved for
+            # the bootstrap admin account and cannot be assigned to any other user.
             if not self._is_bootstrap_admin_username(user.username):
                 raise ForbiddenException(
-                    "The Admin role can only ever be held by the system's bootstrap "
-                    "admin account and cannot be assigned to any other user."
+                    "Administrative roles ('super_admin' / legacy 'admin') cannot be assigned to other users."
                 )
 
-        existing_links = await self.user_role_repository.list_for_user(user_id)
+        if assigned_by is not None:
+            actor_roles = await self.rbac_service.list_roles_for_user(assigned_by)
+            actor_is_super = any(r.name == SUPER_ADMIN_ROLE_NAME for r in actor_roles)
+            if not actor_is_super:
+                if assigned_by == user_id:
+                    raise ForbiddenException("You cannot assign additional roles to your own account.")
+                # Non-escalation guard: actor cannot assign a role containing permissions they do not hold
+                actor_perms = await self.rbac_service.role_repository.get_permission_codes_for_user(assigned_by)
+                role_with_perms = await self.rbac_service.role_repository.get_with_permissions(role_id)
+                role_perm_codes = {
+                    link.permission.code
+                    for link in (role_with_perms.permission_links if role_with_perms else [])
+                    if link.permission is not None
+                }
+                missing_perms = role_perm_codes - actor_perms
+                if missing_perms:
+                    raise ForbiddenException(
+                        "Privilege escalation denied: you cannot assign a role containing permissions you do not hold."
+                    )
+
+        existing_links = await self.user_role_repository.list_for_user(user_id, active_only=False)
         if any(link.role_id == role_id for link in existing_links):
             raise ConflictException("The user already has that role.")
 

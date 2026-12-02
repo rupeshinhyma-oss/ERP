@@ -45,6 +45,10 @@ class HrmsLocation(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, V
     longitude: Mapped[float] = mapped_column(Float, nullable=False)
     radius_meters: Mapped[float] = mapped_column(Float, default=150.0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    # Optional explicit allowlist of canonical HRMS module keys eligible at this location
+    # (e.g. ["attendance", "leave", "expenses", "payroll", "site_visits", "assets", "setup"]).
+    # NULL preserves backward compatibility (no extra location restriction beyond role/user permissions).
+    allowed_hrms_modules: Mapped[list[str] | None] = mapped_column(JSON, nullable=True, default=None)
 
 
 class HrmsEmployeeLocation(Base, UUIDPrimaryKeyMixin, TimestampMixin):

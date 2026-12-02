@@ -625,7 +625,11 @@ async def get_product(
             "crm.leads.view",
             "crm.view",
             "inquiry.view",
-            "report.view",
+            "reporting.view",
+            "reorder.view",
+            "stock_transactions.view",
+            "cargo_overview.view",
+            "financial_planning.view",
         )
     ),
 ) -> dict:

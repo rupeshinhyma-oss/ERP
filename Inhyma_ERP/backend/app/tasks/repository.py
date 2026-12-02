@@ -153,6 +153,68 @@ class TaskRepository(BaseRepository[Task]):
             return await self.get_user_assigned_department_ids(user_id)
         return set()
 
+    async def get_direct_report_user_ids(self, manager_id: uuid.UUID) -> set[uuid.UUID]:
+        """
+        Resolve actual direct reports for ``manager_id`` from both:
+        1. ``users.manager_id`` (primary reporting link used by RBAC / HRMS), and
+        2. Active ``employee_reporting_relationships`` rows.
+        """
+        from app.org_structure.models import EmployeeReportingRelationship, OrgRecordStatus
+        from app.users.models import User
+
+        today = date.today()
+        direct_stmt = select(User.id).where(
+            User.manager_id == manager_id,
+            User.deleted_at.is_(None),
+            User.id != manager_id,
+        )
+        ids = set((await self.session.execute(direct_stmt)).scalars().all())
+
+        rel_stmt = select(EmployeeReportingRelationship.employee_id).where(
+            EmployeeReportingRelationship.manager_employee_id == manager_id,
+            EmployeeReportingRelationship.status == OrgRecordStatus.ACTIVE,
+            or_(
+                EmployeeReportingRelationship.effective_from.is_(None),
+                EmployeeReportingRelationship.effective_from <= today,
+            ),
+            or_(
+                EmployeeReportingRelationship.effective_to.is_(None),
+                EmployeeReportingRelationship.effective_to >= today,
+            ),
+        )
+        ids.update((await self.session.execute(rel_stmt)).scalars().all())
+        ids.discard(manager_id)
+        return ids
+
+    async def is_user_department_manager(
+        self, user_id: uuid.UUID, user_permissions: set[str]
+    ) -> bool:
+        """
+        Return True if actor is an active Department Manager (via active
+        DepartmentLeadershipAssignment, active ``department_manager`` role,
+        or explicit ``task.department_view`` permission).
+        """
+        if "task.department_view" in user_permissions and "deny:task.department_view" not in user_permissions:
+            return True
+        managed = await self.get_user_managed_department_ids(user_id)
+        if managed:
+            return True
+        today = date.today()
+        role_stmt = (
+            select(Role.id)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == user_id,
+                Role.deleted_at.is_(None),
+                func.lower(Role.name) == "department_manager",
+                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+            )
+            .limit(1)
+        )
+        return (await self.session.execute(role_stmt)).scalar_one_or_none() is not None
+
     async def get_department_user_ids(self, dept_ids: set[uuid.UUID] | list[uuid.UUID]) -> set[uuid.UUID]:
         """Return all active member and leader user IDs for the given department role IDs."""
         dept_list = list(dept_ids)
@@ -386,12 +448,19 @@ class TaskRepository(BaseRepository[Task]):
         can_view_all = can_view_all_tasks(
             user_permissions, is_super_admin=is_super_admin
         )
-        dept_scope_ids = (
-            set()
+        is_dept_manager = (
+            False
             if can_view_all
-            else await self.get_user_department_scope_ids(current_user_id, user_permissions)
+            else await self.is_user_department_manager(current_user_id, user_permissions)
         )
-        is_dept_manager = bool(dept_scope_ids)
+        # Department Managers can view tasks across ALL departments (read-only; RBAC-BUG-002).
+        has_cross_dept_read = can_view_all or is_dept_manager
+        direct_report_ids: set[uuid.UUID] = (
+            set()
+            if has_cross_dept_read
+            else await self.get_direct_report_user_ids(current_user_id)
+        )
+        is_direct_manager = bool(direct_report_ids)
 
         def get_dept_task_condition(dept_ids: list[uuid.UUID]):
             dept_users_subq = select(UserRole.user_id).where(
@@ -414,6 +483,17 @@ class TaskRepository(BaseRepository[Task]):
             Task.created_by == current_user_id,
             Task.approver_id == current_user_id,
             Task.id.in_(select(TaskAssignee.task_id).where(TaskAssignee.user_id == current_user_id)),
+        )
+
+        direct_team_condition = (
+            or_(
+                Task.created_by.in_(list(direct_report_ids)),
+                Task.id.in_(
+                    select(TaskAssignee.task_id).where(TaskAssignee.user_id.in_(list(direct_report_ids)))
+                ),
+            )
+            if direct_report_ids
+            else None
         )
 
         prev_assigned_condition = and_(
@@ -447,8 +527,9 @@ class TaskRepository(BaseRepository[Task]):
         if department_ids:
             target_depts.extend(department_ids)
 
-        if can_view_all:
-            # 1. Admin & Admin-approved users: all tasks across all departments
+        if has_cross_dept_read:
+            # 1. Admin, task.all_view, task.manage, AND Department Managers:
+            #    cross-department READ visibility across all departments.
             if normalized_view == "my":
                 base_query = base_query.where(own_task_condition)
             elif normalized_view == "my_history":
@@ -457,40 +538,19 @@ class TaskRepository(BaseRepository[Task]):
                 base_query = base_query.where(any_reassigned_condition)
             if target_depts:
                 base_query = base_query.where(get_dept_task_condition(target_depts))
-        elif is_dept_manager:
-            # 2. Department Manager: restricted strictly to own/managed department(s)
+        elif is_direct_manager and direct_team_condition is not None:
+            # 2. Direct Manager (User.manager_id / EmployeeReportingRelationship):
+            #    own tasks + tasks created by or assigned to actual direct reports.
             if normalized_view == "organization":
                 raise ForbiddenException("You do not have permission to access organization-wide tasks.")
             if target_depts:
-                unauthorized = [d for d in target_depts if d not in dept_scope_ids]
-                if unauthorized:
-                    raise ForbiddenException("You do not have permission to view tasks for this department.")
+                raise ForbiddenException("You do not have permission to filter tasks across arbitrary departments.")
             if normalized_view == "my":
                 base_query = base_query.where(own_task_condition)
-                if target_depts:
-                    base_query = base_query.where(get_dept_task_condition(target_depts))
-            elif normalized_view == "my_history":
+            elif normalized_view in ("history", "my_history"):
                 base_query = base_query.where(prev_assigned_condition)
-                if target_depts:
-                    base_query = base_query.where(get_dept_task_condition(target_depts))
-            elif normalized_view == "history":
-                dept_hist = and_(
-                    get_dept_task_condition(target_depts if target_depts else list(dept_scope_ids)),
-                    any_reassigned_condition,
-                )
-                base_query = base_query.where(or_(prev_assigned_condition, dept_hist))
-            elif target_depts:
-                base_query = base_query.where(get_dept_task_condition(target_depts))
-            elif normalized_view == "department":
-                base_query = base_query.where(get_dept_task_condition(list(dept_scope_ids)))
             else:
-                # "all", "kanban", "calendar": own department tasks + own assigned/created tasks
-                base_query = base_query.where(
-                    or_(
-                        get_dept_task_condition(list(dept_scope_ids)),
-                        own_task_condition,
-                    )
-                )
+                base_query = base_query.where(or_(own_task_condition, direct_team_condition))
         else:
             # 3. Employee: strictly own active tasks (or own historical previous assignments in history view)
             if normalized_view in ("department", "organization"):

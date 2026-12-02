@@ -4,7 +4,7 @@
  * Routes:
  *   - /reports/cargo-overview (List View or Detail View via ?key=...)
  *   - /reports/cargo-overview/detail/:key (Direct Detail View)
- * Sidebar Section: REPORTS (permission: report.view / cargo_overview.view)
+ * Sidebar Section: REPORTS (permission: cargo_overview.view)
  *
  * Unifies Finance Planning, Consignment Document Gallery (22 slots),
  * Cargo Status Shipment Checklist (12 Yes/No milestones + remarks), and
@@ -70,18 +70,23 @@ function useCargoPermissions() {
     };
   }
   const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
-  const hasAnyGranular = GRANULAR_CARGO_PERMS.some((code) => perms.includes(code));
-  const fallbackReportView = !hasAnyGranular && Auth.hasPermission("report.view");
+  const hasAnyGranular = GRANULAR_CARGO_PERMS.some(
+    (code) => code !== "cargo_overview.view" && perms.includes(code)
+  );
+  // Canonical umbrella read-only view fallback: cargo_overview.view enables read-only
+  // section viewing when no finer section permissions are assigned, never write/delete.
+  const fallbackReadOnlyView = !hasAnyGranular && Auth.hasPermission("cargo_overview.view");
+  const hasManage = Auth.hasPermission("cargo_overview.manage");
 
   return {
-    canViewFinance: Auth.hasPermission("cargo_overview.finance.view") || fallbackReportView,
-    canViewGallery: Auth.hasPermission("cargo_overview.gallery.view") || fallbackReportView,
-    canUploadGallery: Auth.hasPermission("cargo_overview.gallery.upload") || fallbackReportView,
-    canDeleteGallery: Auth.hasPermission("cargo_overview.gallery.delete") || fallbackReportView,
-    canViewCargoStatus: Auth.hasPermission("cargo_overview.cargo_status.view") || fallbackReportView,
-    canEditCargoStatus: Auth.hasPermission("cargo_overview.cargo_status.edit") || fallbackReportView,
+    canViewFinance: Auth.hasPermission("cargo_overview.finance.view") || fallbackReadOnlyView || hasManage,
+    canViewGallery: Auth.hasPermission("cargo_overview.gallery.view") || fallbackReadOnlyView || hasManage,
+    canUploadGallery: Auth.hasPermission("cargo_overview.gallery.upload") || hasManage,
+    canDeleteGallery: Auth.hasPermission("cargo_overview.gallery.delete") || hasManage,
+    canViewCargoStatus: Auth.hasPermission("cargo_overview.cargo_status.view") || fallbackReadOnlyView || hasManage,
+    canEditCargoStatus: Auth.hasPermission("cargo_overview.cargo_status.edit") || hasManage,
     canViewProductSummary:
-      Auth.hasPermission("cargo_overview.product_summary.view") || fallbackReportView,
+      Auth.hasPermission("cargo_overview.product_summary.view") || fallbackReadOnlyView || hasManage,
   };
 }
 

@@ -313,6 +313,7 @@ class HrmsSetupService:
                 longitude=loc.longitude,
                 radius_meters=loc.radius_meters,
                 is_active=loc.is_active,
+                allowed_hrms_modules=loc.allowed_hrms_modules,
                 employees_assigned=counts_map.get(loc.id, 0),
                 created_at=loc.created_at,
                 updated_at=loc.updated_at,
@@ -341,6 +342,7 @@ class HrmsSetupService:
             longitude=payload.longitude,
             radius_meters=payload.radius_meters,
             is_active=payload.is_active,
+            allowed_hrms_modules=payload.allowed_hrms_modules,
         )
         self.db.add(loc)
         await self.db.commit()
@@ -354,6 +356,7 @@ class HrmsSetupService:
             longitude=loc.longitude,
             radius_meters=loc.radius_meters,
             is_active=loc.is_active,
+            allowed_hrms_modules=loc.allowed_hrms_modules,
             employees_assigned=0,
             created_at=loc.created_at,
             updated_at=loc.updated_at,
@@ -376,6 +379,8 @@ class HrmsSetupService:
             loc.radius_meters = payload.radius_meters
         if payload.is_active is not None:
             loc.is_active = payload.is_active
+        if "allowed_hrms_modules" in payload.model_fields_set:
+            loc.allowed_hrms_modules = payload.allowed_hrms_modules
 
         loc.version += 1
         loc.updated_at = _utcnow()
@@ -397,6 +402,7 @@ class HrmsSetupService:
             longitude=loc.longitude,
             radius_meters=loc.radius_meters,
             is_active=loc.is_active,
+            allowed_hrms_modules=loc.allowed_hrms_modules,
             employees_assigned=cnt_res.scalar() or 0,
             created_at=loc.created_at,
             updated_at=loc.updated_at,
@@ -425,6 +431,7 @@ class HrmsSetupService:
             longitude=loc.longitude,
             radius_meters=loc.radius_meters,
             is_active=loc.is_active,
+            allowed_hrms_modules=loc.allowed_hrms_modules,
             employees_assigned=cnt_res.scalar() or 0,
             created_at=loc.created_at,
             updated_at=loc.updated_at,

@@ -214,7 +214,7 @@ export function App() {
           <Route path="/trash" element={<HrmsRouteGuard permission="trash.view"><TrashPage /></HrmsRouteGuard>} />
           <Route path="/profile" element={<HrmsRouteGuard><ProfilePage /></HrmsRouteGuard>} />
           <Route path="/users" element={<HrmsRouteGuard permission="user.view"><UsersPage /></HrmsRouteGuard>} />
-          <Route path="/rbac" element={<HrmsRouteGuard anyPermissions={["roles_permissions.view", "role.view", "role.manage"]}><RbacPage /></HrmsRouteGuard>} />
+          <Route path="/rbac" element={<HrmsRouteGuard anyPermissions={["roles_permissions.view", "roles_permissions.action"]}><RbacPage /></HrmsRouteGuard>} />
           <Route path="/effective-permissions" element={<Navigate to="/rbac" replace />} />
           {/* Employee was merged into User -- /employees is now an alias for the same page. */}
           <Route path="/employees" element={<HrmsRouteGuard permission="user.view"><UsersPage /></HrmsRouteGuard>} />
@@ -373,7 +373,7 @@ export function App() {
 
           <Route path="/planning" element={<Navigate to="/dashboard" replace />} />
           <Route path="/tasks/my" element={<Navigate to="/tasks?tab=my" replace />} />
-          <Route path="/tasks" element={<HrmsRouteGuard><TasksPage /></HrmsRouteGuard>} />
+          <Route path="/tasks" element={<HrmsRouteGuard anyPermissions={["task.view", "task.create", "task.department_view", "task.all_view", "task.manage"]}><TasksPage /></HrmsRouteGuard>} />
           <Route path="/tasks/kanban" element={<Navigate to="/tasks?tab=kanban" replace />} />
           <Route path="/tasks/calendar" element={<Navigate to="/tasks?tab=calendar" replace />} />
           <Route path="/technical-task/list" element={<HrmsRouteGuard><TechnicalTasksPage /></HrmsRouteGuard>} />
@@ -398,7 +398,7 @@ export function App() {
           {/* CRM routes */}
           <Route path="/crm/leads" element={<HrmsRouteGuard permission="crm.leads.view"><CrmLeadsPage /></HrmsRouteGuard>} />
           <Route path="/crm/lead-database" element={<Navigate to="/crm/leads" replace />} />
-          <Route path="/crm/pipelines" element={<HrmsRouteGuard permission="crm.pipelines.manage"><PipelineSetupPage /></HrmsRouteGuard>} />
+          <Route path="/crm/pipelines" element={<HrmsRouteGuard anyPermissions={["crm.pipelines.view", "crm.pipelines.manage"]}><PipelineSetupPage /></HrmsRouteGuard>} />
           <Route path="/crm/pipeline" element={<Navigate to="/crm/pipelines" replace />} />
           <Route path="/crm/distribution" element={<HrmsRouteGuard permission="crm.distribution.view"><SalespersonDistributionPage /></HrmsRouteGuard>} />
           <Route path="/crm/salespeople" element={<Navigate to="/crm/distribution" replace />} />

@@ -41,7 +41,11 @@ async def test_permission_codes_uniqueness_and_deduplication():
         ("supplier.read", False),
     ]
 
-    mock_session.execute.side_effect = [mock_res_super, mock_res_roles, mock_res_user_perms]
+    # 4. Active role names check -> read_only (no baseline task.create injection)
+    mock_res_role_names = Mock()
+    mock_res_role_names.scalars.return_value.all.return_value = ["read_only"]
+
+    mock_session.execute.side_effect = [mock_res_super, mock_res_roles, mock_res_user_perms, mock_res_role_names]
 
     effective = await repo.get_permission_codes_for_user(user_id)
 

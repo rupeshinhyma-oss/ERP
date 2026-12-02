@@ -241,7 +241,6 @@ async def call_log_report(
             "technicaltask.view",
             "technicaltask.call_logs.view",
             "technicaltask.manage",
-            "report.view",
         )
     ),
 ) -> dict:
@@ -272,7 +271,6 @@ async def monthly_summary(
             "general_reports.manage",
             "technicaltask.view",
             "technicaltask.manage",
-            "report.view",
         )
     ),
 ) -> dict:

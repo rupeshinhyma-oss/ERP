@@ -59,7 +59,7 @@ UNPRIVILEGED_EMPLOYEE = CurrentUser(
 READ_ONLY_REPORT_USER = CurrentUser(
     id=uuid.uuid4(),
     username="report_viewer",
-    permissions={"report.view"},
+    permissions={"deleted_orders.view"},
 )
 DISCOUNT_VIEWER_USER = CurrentUser(
     id=uuid.uuid4(),

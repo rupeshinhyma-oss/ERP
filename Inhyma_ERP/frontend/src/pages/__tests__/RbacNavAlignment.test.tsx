@@ -176,6 +176,7 @@ describe("Inhyma RBAC left-sidebar navigation alignment", () => {
       el.textContent?.trim()
     );
     expect(modalTitles).toEqual([
+      "Feed",
       "Tasks & Work Management",
       "Companies",
       "Product Master",

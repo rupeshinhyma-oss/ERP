@@ -152,7 +152,7 @@ export const Auth = {
     if (!profile) return false;
     if (profile.username === "admin") return true;
     if (Array.isArray(profile.roles)) {
-      if (profile.roles.includes("super_admin") || profile.roles.includes("admin")) {
+      if (profile.roles.includes("super_admin")) {
         return true;
       }
     }
@@ -210,6 +210,22 @@ export const Auth = {
     if (!Array.isArray(profile.permissions)) return false;
     const perms = profile.permissions;
 
+    // Server-authoritative HRMS module visibility (intersects effective permissions,
+    // explicit DENY overrides, AND assigned location eligibility — never bypassable client-side).
+    const hrmsModuleMap: Record<string, string> = {
+      "hrms.attendance": "attendance",
+      "hrms.leave": "leave",
+      "hrms.expenses": "expenses",
+      "hrms.site_visits": "site_visits",
+      "hrms.payroll": "payroll",
+      "hrms.assets": "assets",
+      "hrms.setup": "setup",
+    };
+    const mappedHrmsMod = hrmsModuleMap[code];
+    if (mappedHrmsMod && Array.isArray(profile.hrms_effective_modules)) {
+      return profile.hrms_effective_modules.includes(mappedHrmsMod);
+    }
+
     if (perms.includes("*") || perms.includes(code)) return true;
 
     // Legacy Leads <-> Modern CRM Leads compatibility
@@ -231,27 +247,44 @@ export const Auth = {
       if (perms.includes(viewAlias)) return true;
     }
 
-    // Dedicated HRMS permission: hrms.location_assignments.manage requires explicit grant
+    // Dedicated HRMS permissions requiring explicit grant
     if (code === "hrms.location_assignments.manage") {
       return perms.includes("hrms.location_assignments.manage");
     }
+    if (code === "hrms.site_visits") {
+      return perms.includes("hrms.site_visits") || perms.includes("hrms.manage");
+    }
+    if (code === "hrms.assets") {
+      return (
+        perms.includes("hrms.assets") ||
+        perms.includes("hrms.assets.own_view") ||
+        perms.includes("hrms.manage")
+      );
+    }
+    if (code === "hrms.setup") {
+      return (
+        perms.includes("hrms.setup") ||
+        perms.includes("hrms.manage") ||
+        perms.includes("hrms.location_assignments.manage")
+      );
+    }
 
-    // HRMS module defaults
-    const isHr = Array.isArray(profile.roles) && (profile.roles.includes("HR") || profile.roles.some((r: any) => String(r).toLowerCase() === "hr"));
+    // HRMS module defaults (fallback when hrms_effective_modules is not in profile)
+    const isHr =
+      Array.isArray(profile.roles) &&
+      (profile.roles.includes("HR") || profile.roles.some((r: any) => String(r).toLowerCase() === "hr"));
     if (isHr) {
-      if (code === "hrms.setup") return perms.includes("hrms.manage") || perms.includes("hrms.setup");
       if (code.startsWith("hrms.")) {
-        // HR permissions are explicitly granted in role_permissions.
-        // If an Admin explicitly revokes a module permission from HR, it is removed from perms.
         const baseCode = code.replace(/\.view$/, "").replace(/\.read$/, "");
         return perms.includes(code) || perms.includes(baseCode) || perms.includes(baseCode + "s");
       }
       return false;
     }
 
-    // Normal employee & manager access to core self-service HRMS modules
-    const hrmsUserModules = ["hrms.attendance", "hrms.leave", "hrms.assets", "hrms.expenses", "hrms.site_visits", "hrms.payroll"];
-    if (hrmsUserModules.includes(code)) {
+    // Baseline self-service HRMS modules ONLY: Attendance, Leave, Expenses, Payroll (own payslips)
+    // Site Visits & Assets are intentionally EXCLUDED (RBAC-BUG-003, RBAC-BUG-006).
+    const hrmsBaselineModules = ["hrms.attendance", "hrms.leave", "hrms.expenses", "hrms.payroll"];
+    if (hrmsBaselineModules.includes(code)) {
       return true;
     }
 

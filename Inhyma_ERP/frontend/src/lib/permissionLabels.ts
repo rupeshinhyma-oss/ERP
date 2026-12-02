@@ -115,7 +115,6 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "task.escalate": "Escalate Tasks",
   "task.manage": "Manage All Tasks",
   "task.delete": "Delete Tasks",
-  "hrms.location_assignments.manage": "Manage Location Assignments",
   "cargo_overview.view": "View Cargo Overview List & Header",
   "cargo_overview.finance.view": "View Section 1: Finance Planning",
   "cargo_overview.gallery.view": "View Section 2: Consignment Gallery",
@@ -349,6 +348,33 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "financial_planning.record_payment": "Action: Record Payment",
   "financial_planning.attach_invoice": "Action: Attach Invoice",
   "financial_planning.manage": "Manage All",
+  // CRM & Lead Management (distinct labels — RBAC-BUG-017)
+  "crm.leads.view": "Leads: View (Read-Only)",
+  "crm.leads.create": "Leads: Create New Leads",
+  "crm.leads.update": "Leads: Update & Log Follow-Ups",
+  "crm.leads.import": "Leads: Import CSV",
+  "crm.leads.manage": "Leads: Manage All & Reassign",
+  "crm.pipelines.view": "Pipelines: View",
+  "crm.pipelines.manage": "Pipelines: Configure & Manage",
+  "crm.distribution.view": "Distribution: View Territories",
+  "crm.distribution.manage": "Distribution: Configure Rules",
+  // HRMS (distinct non-colliding labels — RBAC-BUG-017)
+  "hrms.view": "HRMS: Base View",
+  "hrms.create": "HRMS: Base Create",
+  "hrms.update": "HRMS: Base Edit",
+  "hrms.approve": "HRMS: Approve Requests (Leave/Attendance/Expenses)",
+  "hrms.manage": "HRMS: Full Administrator",
+  "hrms.attendance": "Module: Attendance",
+  "hrms.leave": "Module: Leave Management",
+  "hrms.expenses": "Module: Expense Management",
+  "hrms.site_visits": "Module: Site Visit & GPS Tracking",
+  "hrms.assets": "Module: Administer Assets (Company-Wide)",
+  "hrms.assets.own_view": "Module: View Own Assigned Assets",
+  "hrms.payroll": "Module: Payroll Review",
+  "hrms.payroll.configure": "Payroll: Configure Salary & Rules",
+  "hrms.payroll.approve": "Payroll: Approve & Lock Monthly Run",
+  "hrms.setup": "Module: HRMS Setup & Configuration",
+  "hrms.location_assignments.manage": "Setup: Manage Employee Location Assignments",
 };
 
 /** "product.create" -> "Create"; unknown actions fall back to the raw code. */
@@ -385,6 +411,17 @@ export const DEPRECATED_PERMISSION_CODES = new Set<string>([
   "planning.approvaldate.edit",
   "planning.colorstatusred.edit",
   "planning.colorstatusgreen.edit",
+  "planning.create",
+  "planning.update",
+  "planning.delete",
+  "planning.manage",
+  "planning.export",
+  "planning.import",
+  "planning.bulk_action",
+  "planning.action",
+  // Orphan non-seeded live DB codes (exact 1:1 sync with backend DEPRECATED_PERMISSION_CODES)
+  "cargo_overview.export",
+  "financial_planning.cleared.view",
 ]);
 
 export function filterActivePermissions(permissions: Permission[]): Permission[] {

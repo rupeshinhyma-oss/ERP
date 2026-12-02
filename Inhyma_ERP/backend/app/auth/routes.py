@@ -104,7 +104,18 @@ async def login(
         session_resolver=_open_central_session,
     )
     roles = await rbac_service.list_roles_for_user(user.id)
+    role_names = [role.name for role in roles]
     permissions = await auth_service.get_user_effective_permissions(user.id, force_refresh=True)
+    from app.hrms.rbac import resolve_hrms_visibility_for_profile
+
+    hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        username=user.username or "",
+        roles=role_names,
+        permissions=set(permissions),
+        is_super_admin=(user.username == settings.BOOTSTRAP_ADMIN_USERNAME or "super_admin" in role_names),
+    )
     profile = ProfileResponse(
         id=user.id,
         first_name=user.first_name,
@@ -121,8 +132,10 @@ async def login(
         last_login_at=user.last_login_at,
         password_changed_at=user.password_changed_at,
         created_at=user.created_at,
-        roles=[role.name for role in roles],
+        roles=role_names,
         permissions=sorted(permissions),
+        hrms_effective_modules=hrms_eff_mods,
+        hrms_assigned_location_ids=hrms_loc_ids,
     )
 
     await audit_service.record(
@@ -292,6 +305,17 @@ async def get_profile(
         raise UnauthorizedException("User account no longer exists.")
 
     roles = await rbac_service.list_roles_for_user(user.id)
+    role_names = [role.name for role in roles]
+    from app.hrms.rbac import resolve_hrms_visibility_for_profile
+
+    hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
+        db,
+        user_id=user.id,
+        username=user.username or "",
+        roles=role_names,
+        permissions=set(current_user.permissions),
+        is_super_admin=current_user.is_super_admin,
+    )
     profile = ProfileResponse(
         id=user.id,
         first_name=user.first_name,
@@ -308,8 +332,10 @@ async def get_profile(
         last_login_at=user.last_login_at,
         password_changed_at=user.password_changed_at,
         created_at=user.created_at,
-        roles=[role.name for role in roles],
+        roles=role_names,
         permissions=sorted(current_user.permissions),
+        hrms_effective_modules=hrms_eff_mods,
+        hrms_assigned_location_ids=hrms_loc_ids,
     )
     return build_success_response(data=profile.model_dump(mode="json"), request_id=request.state.request_id)
 
@@ -429,7 +455,16 @@ async def sso_handover_login(
         user, context, session_id=handover_sid
     )
     roles = await rbac_service.list_roles_for_user(user.id)
+    role_names = [role.name for role in roles]
     permissions = await auth_service.get_user_effective_permissions(user.id)
+    hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        username=user.username or "",
+        roles=role_names,
+        permissions=set(permissions),
+        is_super_admin=(user.username == settings.BOOTSTRAP_ADMIN_USERNAME or "super_admin" in role_names),
+    )
 
     profile = ProfileResponse(
         id=user.id,
@@ -447,8 +482,10 @@ async def sso_handover_login(
         last_login_at=user.last_login_at,
         password_changed_at=user.password_changed_at,
         created_at=user.created_at,
-        roles=[role.name for role in roles],
+        roles=role_names,
         permissions=sorted(permissions),
+        hrms_effective_modules=hrms_eff_mods,
+        hrms_assigned_location_ids=hrms_loc_ids,
     )
 
     await audit_service.record(

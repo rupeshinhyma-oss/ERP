@@ -147,11 +147,19 @@ export const TasksPage: React.FC = () => {
   const [saveFilterName, setSaveFilterName] = useState("My Custom Filter");
 
   // Authoritative role-based task visibility flags
-  // Admin (`isSuperAdmin`), Admin-approved read-only viewers (`task.all_view`),
-  // and administrative task managers (`task.manage`) can view all tasks across departments.
-  // Note: `task.all_view` grants read visibility ONLY and never grants `task.manage` privileges.
+  // Admin (`isSuperAdmin`), Department Managers (`task.department_view` / `department_manager`),
+  // Admin-approved read-only viewers (`task.all_view`), and task managers (`task.manage`)
+  // can view tasks across departments (read visibility ONLY; never grants task.manage/delete).
+  const isDeptManagerRole = Boolean(
+    Array.isArray(profile?.roles) &&
+      profile.roles.some((r) => String(r).toLowerCase() === "department_manager")
+  );
   const canViewAllTasks =
-    isSuperAdmin || hasPermission("task.all_view") || hasPermission("task.manage");
+    isSuperAdmin ||
+    hasPermission("task.all_view") ||
+    hasPermission("task.department_view") ||
+    hasPermission("task.manage") ||
+    isDeptManagerRole;
   const defaultScopeView: ScopeViewKey = canViewAllTasks ? "all" : "my";
 
   // Tab state synced with URL ?tab=... (legacy ?tab=organization normalized to default allowed tab)

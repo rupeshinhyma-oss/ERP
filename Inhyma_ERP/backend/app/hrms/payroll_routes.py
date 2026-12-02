@@ -79,12 +79,12 @@ async def list_components(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsPayrollService = Depends(get_payroll_service),
 ):
-    """Retrieve global payroll components (Admin/HR only)."""
+    """Retrieve global payroll components (Admin, HR, or authorized payroll configurator/approver)."""
     ctx.require_module_access("payroll")
-    if not (ctx.is_admin or ctx.is_hr):
+    if not ctx.can_access_company_payroll():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Payroll component configuration is restricted to Admin and HR.",
+            detail="Permission denied. Payroll component configuration is restricted to Admin and authorized payroll personnel.",
         )
 
     components = await service.get_components(include_inactive=include_inactive)
@@ -200,8 +200,13 @@ async def preview_salary_structure(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsPayrollService = Depends(get_payroll_service),
 ):
-    """Calculate live salary structure preview based strictly on active database components."""
+    """Calculate live salary structure preview (restricted to Admin or authorized payroll configurators)."""
     ctx.require_module_access("payroll")
+    if not ctx.can_configure_salary():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied. Salary configuration rights required to preview salary rules.",
+        )
     preview = await service.calculate_preview(payload.annual_ctc)
     return build_success_response(data=preview.model_dump(), message="Salary preview computed successfully.")
 
@@ -215,12 +220,12 @@ async def list_employee_salaries(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsPayrollService = Depends(get_payroll_service),
 ):
-    """List employees with current active salary structure and revision count (Admin/HR payroll only)."""
+    """List employees with current active salary structure and revision count (Admin/authorized payroll only)."""
     ctx.require_module_access("payroll")
-    if not (ctx.is_admin or ctx.is_hr):
+    if not ctx.can_access_company_payroll():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Employee salary master is restricted to Admin and authorized HR.",
+            detail="Permission denied. Employee salary master is restricted to Admin and authorized payroll personnel.",
         )
 
     salaries = await service.get_employee_salaries(allowed_employee_ids=None)
@@ -369,9 +374,9 @@ async def get_monthly_payroll(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsPayrollService = Depends(get_payroll_service),
 ):
-    """Admin/HR: View monthly payroll review snapshot (read-only by default)."""
+    """Admin/authorized payroll: View monthly payroll review snapshot (read-only by default)."""
     ctx.require_module_access("payroll")
-    if not (ctx.is_admin or ctx.is_hr):
+    if not ctx.can_access_company_payroll():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied. Please view your approved payslips under My Payslips.",
@@ -425,7 +430,7 @@ async def approve_monthly_payroll(
 
     payroll = await service.approve_monthly_payroll(month, ctx.user_id)
     full_payroll = await service.get_monthly_payroll(month)
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    allowed_ids = None if ctx.can_access_company_payroll() else ctx.managed_employee_ids
     return build_success_response(
         data=_serialize_payroll(full_payroll or payroll, allowed_employee_ids=allowed_ids),
         message=f"Payroll for {month} approved successfully.",
@@ -533,9 +538,9 @@ async def list_adjustments(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsPayrollService = Depends(get_payroll_service),
 ):
-    """Admin/HR: List adjustments filtered by month and/or employee."""
+    """Admin/authorized payroll: List adjustments filtered by month and/or employee."""
     ctx.require_module_access("payroll")
-    if not (ctx.is_admin or ctx.is_hr):
+    if not ctx.can_access_company_payroll():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied to view payroll adjustments.",
@@ -579,7 +584,7 @@ async def get_payslips(
     - Admin/HR (with payroll permission) can see all payslips.
     """
     ctx.require_module_access("payroll")
-    has_payroll_admin_scope = ctx.is_admin or ctx.is_hr
+    has_payroll_admin_scope = ctx.can_access_company_payroll()
 
     resolved_emp_id = None
     if employee_id and employee_id.strip():
@@ -637,7 +642,7 @@ async def get_payslip_detail(
 ):
     """Retrieve detailed payslip for view or PDF download with strict RBAC."""
     ctx.require_module_access("payroll")
-    has_payroll_admin_scope = ctx.is_admin or ctx.is_hr
+    has_payroll_admin_scope = ctx.can_access_company_payroll()
 
     query = (
         select(HrmsMonthlyPayrollItem)

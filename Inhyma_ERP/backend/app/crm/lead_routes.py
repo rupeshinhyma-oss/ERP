@@ -51,7 +51,7 @@ async def list_leads(
     page_size: int = Query(default=25, ge=1, le=100, description="Page size"),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -87,7 +87,7 @@ async def get_lead(
     lead_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -111,7 +111,7 @@ async def create_lead(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -157,7 +157,7 @@ async def update_lead(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -296,7 +296,7 @@ async def create_lead_activity(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -345,7 +345,7 @@ async def list_lead_activities(
     page_size: int = Query(default=50, ge=1, le=100, description="Page size"),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """Retrieve reverse chronological paginated list of activities for a lead."""
@@ -378,7 +378,7 @@ async def schedule_lead_follow_up(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -427,7 +427,7 @@ async def list_lead_follow_ups(
     page_size: int = Query(default=50, ge=1, le=100),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -457,7 +457,7 @@ async def update_follow_up_status(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -510,7 +510,7 @@ async def update_follow_up(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -557,7 +557,7 @@ async def sync_follow_up_task(
     follow_up_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -590,7 +590,7 @@ async def list_follow_ups(
     page_size: int = Query(default=25, ge=1, le=100, description="Page size"),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -633,7 +633,7 @@ async def transition_lead_stage(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -685,7 +685,7 @@ async def get_lead_timeline(
     lead_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -711,7 +711,7 @@ async def list_lead_stage_history(
     lead_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -744,7 +744,7 @@ async def get_daily_work_summary(
     ),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -774,7 +774,7 @@ async def get_team_oversight(
     ),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """

@@ -329,9 +329,7 @@ export function PayrollPage() {
     if (explicitPerms.includes("deny:hrms.payroll.configure")) return false;
     return Boolean(
       hasPermission("hrms.payroll.configure") ||
-      hasPermission("hrms.manage") ||
-      hasPermission("hrms.setup") ||
-      hasPermission("hrms:payroll:manage")
+      hasPermission("hrms.manage")
     );
   }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms]);
 
@@ -341,9 +339,7 @@ export function PayrollPage() {
     if (explicitPerms.includes("deny:hrms.payroll.approve")) return false;
     return Boolean(
       hasPermission("hrms.payroll.approve") ||
-      hasPermission("hrms.approve") ||
-      hasPermission("hrms.manage") ||
-      hasPermission("hrms:payroll:manage")
+      hasPermission("hrms.manage")
     );
   }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms]);
 
@@ -358,7 +354,6 @@ export function PayrollPage() {
       isTrueAdmin ||
       canConfigureSalary ||
       canApprovePayroll ||
-      explicitPerms.includes("hrms.payroll.view") ||
       (isHrRole && explicitPerms.includes("hrms.payroll"))
     );
   }, [isPayrollDenied, isTrueAdmin, canConfigureSalary, canApprovePayroll, isHrRole, explicitPerms]);
@@ -1391,45 +1386,49 @@ export function PayrollPage() {
             marginBottom: "20px",
           }}
         >
-          <button
-            type="button"
-            id="tab-setup-btn"
-            onClick={() => setActiveTab("setup")}
-            style={{
-              padding: "10px 18px",
-              fontSize: "14px",
-              fontWeight: 600,
-              cursor: "pointer",
-              background: "transparent",
-              border: "none",
-              borderBottom: activeTab === "setup" ? "2px solid #2563eb" : "2px solid transparent",
-              color: activeTab === "setup" ? "#2563eb" : "#64748b",
-              marginBottom: "-2px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            1. Setup
-          </button>
+          {canConfigureSalary && (
+            <>
+              <button
+                type="button"
+                id="tab-setup-btn"
+                onClick={() => setActiveTab("setup")}
+                style={{
+                  padding: "10px 18px",
+                  fontSize: "14px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: "transparent",
+                  border: "none",
+                  borderBottom: activeTab === "setup" ? "2px solid #2563eb" : "2px solid transparent",
+                  color: activeTab === "setup" ? "#2563eb" : "#64748b",
+                  marginBottom: "-2px",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                1. Setup
+              </button>
 
-          <button
-            type="button"
-            id="tab-salary-btn"
-            onClick={() => setActiveTab("salary")}
-            style={{
-              padding: "10px 18px",
-              fontSize: "14px",
-              fontWeight: 600,
-              cursor: "pointer",
-              background: "transparent",
-              border: "none",
-              borderBottom: activeTab === "salary" ? "2px solid #2563eb" : "2px solid transparent",
-              color: activeTab === "salary" ? "#2563eb" : "#64748b",
-              marginBottom: "-2px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            2. Salary
-          </button>
+              <button
+                type="button"
+                id="tab-salary-btn"
+                onClick={() => setActiveTab("salary")}
+                style={{
+                  padding: "10px 18px",
+                  fontSize: "14px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: "transparent",
+                  border: "none",
+                  borderBottom: activeTab === "salary" ? "2px solid #2563eb" : "2px solid transparent",
+                  color: activeTab === "salary" ? "#2563eb" : "#64748b",
+                  marginBottom: "-2px",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                2. Salary
+              </button>
+            </>
+          )}
 
           <button
             type="button"

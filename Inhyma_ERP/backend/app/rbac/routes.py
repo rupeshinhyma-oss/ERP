@@ -116,6 +116,7 @@ async def create_role(
     role = await rbac_service.create_role(
         name=payload.name, description=payload.description, permission_codes=payload.permission_codes,
         code=payload.code, parent_department_id=payload.parent_department_id,
+        actor_user_id=current_user.id,
     )
     data = (await _role_with_permissions(role, rbac_service)).model_dump(mode="json")
     await audit_service.record(

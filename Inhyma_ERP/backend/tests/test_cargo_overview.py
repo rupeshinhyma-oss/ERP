@@ -49,7 +49,6 @@ REPORT_USER = CurrentUser(
     id=uuid.uuid4(),
     username="cargo_mgr",
     permissions={
-        "report.view",
         "cargo_overview.view",
         "cargo_overview.cargo_status.edit",
         "cargo_overview.gallery.upload",

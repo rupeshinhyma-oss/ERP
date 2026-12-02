@@ -28,7 +28,7 @@ from app.rbac.models import (
     UserRole,
 )
 
-# Obsolete permission codes retained non-destructively in existing databases
+# Obsolete / orphan permission codes retained non-destructively in existing databases
 # (no destructive deletion/migration), but excluded from permission catalogs,
 # effective-permission resolution, UI override panels, and new grants.
 DEPRECATED_PERMISSION_CODES: frozenset[str] = frozenset(
@@ -44,6 +44,28 @@ DEPRECATED_PERMISSION_CODES: frozenset[str] = frozenset(
         "quotation.create",
         "quotation.approve",
         "quotation.delete",
+        # Retired legacy planning & technician codes (exact 1:1 sync with frontend permissionLabels.ts)
+        "technician_operations.create",
+        "planning.view",
+        "planning.sheet.manage",
+        "planning.column.manage",
+        "planning.row.manage",
+        "planning.cell.edit",
+        "planning.textyn.edit",
+        "planning.approvaldate.edit",
+        "planning.colorstatusred.edit",
+        "planning.colorstatusgreen.edit",
+        "planning.create",
+        "planning.update",
+        "planning.delete",
+        "planning.manage",
+        "planning.export",
+        "planning.import",
+        "planning.bulk_action",
+        "planning.action",
+        # Orphan non-seeded live DB codes with zero code references
+        "cargo_overview.export",
+        "financial_planning.cleared.view",
     }
 )
 
@@ -320,7 +342,7 @@ class RoleRepository(BaseRepository[Role]):
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == user_id,
-                Role.name.in_(["super_admin", "admin"]),
+                Role.name == "super_admin",
                 Role.deleted_at.is_(None),
                 assignment_in_effect,
             )
@@ -364,8 +386,38 @@ class RoleRepository(BaseRepository[Role]):
         user_grants = {code for code, is_granted in user_perm_rows if is_granted}
         user_denies = {code for code, is_granted in user_perm_rows if not is_granted}
 
-        # Combine: (Role Permissions + User Grants) - User Denies
-        effective = (role_perms | user_grants) - user_denies
+        # 4. Baseline Enterprise Tasks permissions for standard active employees
+        #    (RBAC-BUG-001: every non-read-only employee can view own tasks, create tasks,
+        #    assign cross-department, and escalate — NEVER task.delete or task.manage;
+        #    always overridden by explicit DENY and never applied to read-only roles).
+        active_role_names_stmt = (
+            select(Role.name)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == user_id,
+                Role.deleted_at.is_(None),
+                assignment_in_effect,
+            )
+        )
+        active_role_names = {
+            (r or "").strip().lower()
+            for r in (await self.session.execute(active_role_names_stmt)).scalars().all()
+        }
+        is_readonly_role = any(
+            r in ("read_only", "readonly", "viewer", "auditor", "hrms_viewer")
+            for r in active_role_names
+        )
+        baseline_employee_perms: set[str] = set()
+        if not is_readonly_role:
+            baseline_employee_perms = {
+                "task.view",
+                "task.create",
+                "task.assign",
+                "task.escalate",
+            }
+
+        # Combine: (Role Permissions + Baseline Employee Task Perms + User Grants) - User Denies
+        effective = (role_perms | baseline_employee_perms | user_grants) - user_denies
         for d in user_denies:
             effective.add(f"deny:{d}")
         return effective
@@ -398,8 +450,10 @@ class RoleRepository(BaseRepository[Role]):
             .join(UserRole, UserRole.role_id == Role.id)
             .where(UserRole.user_id == user_id, Role.deleted_at.is_(None), assignment_in_effect)
         )
+        from app.core.config import settings as app_settings
+
         system_roles = list((await self.session.execute(stmt_user_roles)).scalars().all())
-        is_super_admin = "super_admin" in system_roles or "admin" in system_roles or user.username == "admin"
+        is_super_admin = "super_admin" in system_roles or user.username == app_settings.BOOTSTRAP_ADMIN_USERNAME
 
         # System Role permissions mapping (code -> list of role names)
         stmt_roles_with_names = (
@@ -439,11 +493,16 @@ class RoleRepository(BaseRepository[Role]):
         user_grants_set = {code for code, is_granted in user_perm_rows if is_granted}
         user_denies_set = {code for code, is_granted in user_perm_rows if not is_granted}
 
-        effective_set = await self.get_permission_codes_for_user(user_id)
+        effective_raw = await self.get_permission_codes_for_user(user_id)
+        # Never expose internal synthetic deny:/block: markers as active granted permissions
+        # or misclassify them as "System Role" entries; explicit denies live in user_denies.
+        effective_granted = {
+            c for c in effective_raw if not str(c).startswith(("deny:", "block:", "!", "-"))
+        }
 
-        # Build detailed permission sources list
+        # Build detailed permission sources list (active granted permissions only)
         permission_sources = []
-        for code in sorted(list(effective_set)):
+        for code in sorted(list(effective_granted)):
             source = "System Role"
             override_type = "None"
             roles_granting = role_name_map.get(code, [])
@@ -477,7 +536,7 @@ class RoleRepository(BaseRepository[Role]):
             "role_permissions": sorted(list(role_perms_set)),
             "user_grants": sorted(list(user_grants_set)),
             "user_denies": sorted(list(user_denies_set)),
-            "effective_permissions": sorted(list(effective_set)),
+            "effective_permissions": sorted(list(effective_granted)),
             "permission_sources": permission_sources,
         }
 
@@ -549,9 +608,27 @@ class UserRoleRepository(BaseRepository[UserRole]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def list_for_user(self, user_id: uuid.UUID) -> list[UserRole]:
-        """List every role assignment for a user, with the role eagerly loaded."""
-        stmt = select(UserRole).where(UserRole.user_id == user_id).options(selectinload(UserRole.role))
+    async def list_for_user(self, user_id: uuid.UUID, *, active_only: bool = True) -> list[UserRole]:
+        """
+        List role assignments for a user, with the role eagerly loaded.
+
+        By default (``active_only=True``), enforces that the assignment is ACTIVE,
+        within its effective date window, and points to a non-deleted role so
+        inactive or expired assignments can never confer access or display as active.
+        """
+        stmt = select(UserRole).where(UserRole.user_id == user_id)
+        if active_only:
+            today = date.today()
+            stmt = (
+                stmt.join(Role, Role.id == UserRole.role_id)
+                .where(
+                    Role.deleted_at.is_(None),
+                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                    or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                )
+            )
+        stmt = stmt.options(selectinload(UserRole.role))
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

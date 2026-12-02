@@ -437,10 +437,14 @@ def create_application() -> FastAPI:
             "saleorder.update", "proforma.view",
         },
         "financial_planning": {
-            "report.view", "purchase.view", "saleorder.view",
+            "financial_planning.view", "financial_planning.manage",
+            "purchase.view", "saleorder.view",
             "saleorder.accounts", "saleorder.approve",
         },
-        "cargo_overview": {"cargo_overview.view", "report.view"},
+        "cargo_overview": {
+            "cargo_overview.view", "cargo_overview.gallery.view",
+            "cargo_overview.finance.view", "cargo_overview.manage",
+        },
         "purchases": {
             "purchase.view", "importpurchase.view", "importpurchase.manage",
             "localpurchase.view", "localpurchase.download", "localpurchase.manage",

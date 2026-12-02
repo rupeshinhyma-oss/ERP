@@ -24,7 +24,6 @@ router = APIRouter(prefix="/financial-planning", tags=["Reports - Financial Plan
 _VIEW_PERMS = (
     "financial_planning.view",
     "financial_planning.manage",
-    "report.view",
     "purchase.view",
     "importpurchase.view",
     "importpurchase.manage",

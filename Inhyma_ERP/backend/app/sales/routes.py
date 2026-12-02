@@ -933,7 +933,6 @@ _DISCOUNT_PAYMENT_WRITE_PERMS = (
 _DELETED_ORDERS_VIEW_PERMS = (
     "deleted_orders.view",
     "deleted_orders.manage",
-    "report.view",
     "trash.view",
     "saleorder.view",
     "saleorder.approve",

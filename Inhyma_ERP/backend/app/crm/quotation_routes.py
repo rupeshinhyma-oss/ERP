@@ -118,7 +118,7 @@ async def associate_lead_product(
     lead_id: uuid.UUID,
     payload: CrmLeadProductCreate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
 ) -> dict[str, Any]:
     """Link an existing Product Master product to a lead."""
     res = await service.associate_product(lead_id=lead_id, payload=payload, actor=current_user)
@@ -136,7 +136,7 @@ async def remove_lead_product(
     lead_id: uuid.UUID,
     product_id: uuid.UUID,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.manage")),
 ) -> Response:
     """Remove a product association from a lead."""
     await service.remove_lead_product(lead_id=lead_id, product_id=product_id, actor=current_user)
@@ -173,7 +173,7 @@ async def create_sales_quotation(
     lead_id: uuid.UUID,
     payload: CrmSalesQuotationCreate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
 ) -> dict[str, Any]:
     """Create a new sales quotation with validated items and decimal-safe totals."""
     res = await service.create_quotation(lead_id=lead_id, payload=payload, actor=current_user)
@@ -208,7 +208,7 @@ async def update_sales_quotation(
     quotation_id: uuid.UUID,
     payload: CrmSalesQuotationUpdate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
 ) -> dict[str, Any]:
     """Update quotation draft or finalize revision snapshot."""
     res = await service.update_quotation(quotation_id=quotation_id, payload=payload, actor=current_user)
@@ -224,7 +224,7 @@ async def update_quotation_status(
     quotation_id: uuid.UUID,
     payload: CrmQuotationStatusUpdate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
 ) -> dict[str, Any]:
     """Change quotation lifecycle status."""
     res = await service.update_quotation_status(quotation_id=quotation_id, payload=payload, actor=current_user)
@@ -303,7 +303,7 @@ async def record_quotation_share_activity(
     quotation_id: uuid.UUID,
     payload: CrmQuotationShareActivityCreate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
 ) -> dict[str, Any]:
     """
     Log sharing attempt or opened composer action for email/whatsapp.

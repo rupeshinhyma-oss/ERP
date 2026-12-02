@@ -180,6 +180,7 @@ async def create_expense(
 ):
     ctx.require_module_access("expenses")
     ctx.require_write_access("expenses", action="create")
+    ctx.require_location_access(getattr(payload, "location_id", None))
     # Backend strictly sets employee_id to the authenticated caller
     exp = await service.create_expense(employee_id=ctx.user_id, payload=payload, is_submit=submit)
     dto = service.to_read_dto(exp)
@@ -294,6 +295,7 @@ async def get_expense_by_id(
         is_admin=ctx.is_admin or ctx.is_hr,
         allowed_employee_ids=allowed_ids,
     )
+    ctx.require_location_access(getattr(exp, "location_id", None))
     dto = service.to_read_dto(exp)
     return build_success_response(
         data=dto.model_dump(mode="json"),
@@ -314,6 +316,7 @@ async def update_expense(
 ):
     ctx.require_module_access("expenses")
     ctx.require_write_access("expenses", action="update")
+    ctx.require_location_access(getattr(payload, "location_id", None))
     exp = await service.update_expense(
         expense_id=expense_id,
         current_user_id=ctx.user_id,

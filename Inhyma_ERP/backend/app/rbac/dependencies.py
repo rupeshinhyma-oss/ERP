@@ -37,15 +37,28 @@ def get_rbac_service(
     )
 
 
+def _is_explicitly_denied(raw_perms: set[str], permission_code: str) -> bool:
+    return (
+        f"deny:{permission_code}" in raw_perms
+        or f"block:{permission_code}" in raw_perms
+        or f"!{permission_code}" in raw_perms
+        or f"-{permission_code}" in raw_perms
+    )
+
+
 def require_permission(permission_code: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
     """
-    Build a FastAPI dependency that authorizes a request against a single permission code.
+    Build a FastAPI dependency that authorizes a request against a single permission code,
+    enforcing explicit DENY precedence over inherited grants.
     """
 
     async def _checker(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-        if current_user.is_super_admin or current_user.username == "admin" or "*" in current_user.permissions:
+        raw_perms = set(current_user.permissions or ())
+        if _is_explicitly_denied(raw_perms, permission_code):
+            raise ForbiddenException(f"Access to {permission_code!r} is explicitly denied for your account.")
+        if current_user.is_super_admin or "*" in raw_perms:
             return current_user
-        if permission_code not in current_user.permissions:
+        if permission_code not in raw_perms:
             raise ForbiddenException(f"This action requires the {permission_code!r} permission.")
         return current_user
 
@@ -55,23 +68,21 @@ def require_permission(permission_code: str) -> Callable[..., Coroutine[Any, Any
 def require_any_permission(*permission_codes: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
     """
     Build a FastAPI dependency that authorizes a request if the user holds ANY ONE of several
-    permission codes (as opposed to :func:`require_permission`, which requires exactly one fixed code).
-
-    Used where a route's fine-grained authorization can't be fully decided until the request body
-    is inspected (e.g. Shipment Planning's cell-value/status-color routes: which specific permission
-    is required depends on WHICH column or WHICH status color the request targets, resolved deeper in
-    the service layer). This dependency only performs the coarse "is this user allowed to even attempt
-    this route at all" pass -- letting through anyone with the general permission (e.g.
-    planning.cell.edit) OR any of the narrower, column/color-specific permissions (e.g.
-    planning.textyn.edit) -- and the service layer still performs the real, specific check once it
-    knows exactly which column or color is involved, rejecting the request there if the user's
-    specific permission doesn't actually cover that column/color.
+    permission codes (as opposed to :func:`require_permission`, which requires exactly one fixed code),
+    while honoring explicit DENY overrides.
     """
 
     async def _checker(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-        if current_user.is_super_admin or current_user.username == "admin" or "*" in current_user.permissions:
+        raw_perms = set(current_user.permissions or ())
+        if permission_codes and all(_is_explicitly_denied(raw_perms, code) for code in permission_codes):
+            codes_display = " or ".join(repr(c) for c in permission_codes)
+            raise ForbiddenException(f"Access to {codes_display} is explicitly denied for your account.")
+        if current_user.is_super_admin or "*" in raw_perms:
             return current_user
-        if not any(code in current_user.permissions for code in permission_codes):
+        if not any(
+            (code in raw_perms) and not _is_explicitly_denied(raw_perms, code)
+            for code in permission_codes
+        ):
             codes_display = " or ".join(repr(c) for c in permission_codes)
             raise ForbiddenException(f"This action requires one of the following permissions: {codes_display}.")
         return current_user

@@ -75,6 +75,8 @@ export interface Profile {
   phone?: string | null;
   roles?: string[];
   permissions?: string[];
+  hrms_effective_modules?: string[];
+  hrms_assigned_location_ids?: string[];
   must_change_password?: boolean;
   [key: string]: unknown;
 }

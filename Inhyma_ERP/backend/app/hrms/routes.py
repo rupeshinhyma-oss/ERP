@@ -57,17 +57,12 @@ def get_hrms_setup_service(db: AsyncSession = Depends(get_db_session)) -> HrmsSe
 
 
 def require_setup_read(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    """Only Admin or explicitly authorized Setup administrators (hrms.setup / hrms.manage)."""
     ctx.require_module_access("setup")
     if not (
         ctx.is_admin
-        or (
-            ctx.is_hr
-            and (
-                "hrms.manage" in ctx.permissions
-                or "hrms.view" in ctx.permissions
-                or "hrms.setup" in ctx.permissions
-            )
-        )
+        or ("hrms.setup" in ctx.permissions and "deny:hrms.setup" not in ctx.permissions)
+        or ("hrms.manage" in ctx.permissions and "deny:hrms.manage" not in ctx.permissions)
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -77,21 +72,28 @@ def require_setup_read(ctx: HrmsUserContext = Depends(get_hrms_user_context)) ->
 
 
 def require_setup_manage(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    """Only Admin or explicitly authorized Setup administrators with write access."""
     ctx.require_module_access("setup")
     ctx.require_write_access("setup", action="update")
     if not (
         ctx.is_admin
-        or (
-            ctx.is_hr
-            and "hrms.manage" in ctx.permissions
-            and "deny:hrms.manage" not in ctx.permissions
-        )
+        or ("hrms.setup" in ctx.permissions and "deny:hrms.setup" not in ctx.permissions)
+        or ("hrms.manage" in ctx.permissions and "deny:hrms.manage" not in ctx.permissions)
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied. Administrative or explicitly delegated setup permissions required.",
         )
     return ctx
+
+
+def require_setup_or_location_assignments(
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
+) -> HrmsUserContext:
+    """Allow Setup admins OR explicitly authorized hrms.location_assignments.manage holders."""
+    if ctx.is_admin or ctx.can_manage_location_assignments():
+        return ctx
+    return require_setup_read(ctx)
 
 
 # ===========================================================================
@@ -414,13 +416,20 @@ async def get_employee_tracking_settings(
 ):
     """
     Get tracking settings for a specific employee.
-    Accessible to Admin, HR, Manager (for direct reports), or the employee himself.
+    - Own record: requires Site Visits or Setup module access.
+    - Other employee record: strictly restricted to authorized Setup / Admin users.
     """
-    if not (ctx.is_admin or ctx.is_hr):
-        if employee_id != ctx.user_id and employee_id not in ctx.managed_employee_ids:
+    if employee_id == ctx.user_id:
+        if not (ctx.can_access_module("site_visits") or ctx.can_access_module("setup")):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Permission denied. You cannot view tracking settings for another employee.",
+                detail="Permission denied. Site Visit or HRMS Setup authorization is required.",
+            )
+    else:
+        if not (ctx.is_admin or ctx.can_access_module("setup")):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied. You do not have HRMS Setup access to view another employee's tracking settings.",
             )
     res = await service.get_employee_tracking_settings(employee_id)
     return build_success_response(
@@ -545,17 +554,19 @@ async def list_employee_locations(
     search: str | None = Query(None, description="Search employee name, ID, username, or department"),
     department: str | None = Query(None, description="Filter by department"),
     location_id: uuid.UUID | None = Query(None, description="Filter by assigned location ID"),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_setup_or_location_assignments),
     service: HrmsSetupService = Depends(get_hrms_setup_service),
 ):
     """
     List active employees with their assigned primary and additional permitted locations.
-    Restricted by caller's authorized employee scope:
-    - Admin / HR: Company-wide view
-    - Department Manager: Scoped to department employees
-    - Employee: View restricted
+    Accessible to Admin, authorized Setup users, or explicitly granted
+    ``hrms.location_assignments.manage`` holders.
     """
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    allowed_ids = (
+        None
+        if (ctx.is_admin or ctx.is_hr or ctx.can_manage_location_assignments() or ctx.can_access_module("setup"))
+        else ctx.managed_employee_ids
+    )
     items = await service.list_employee_locations(
         search=search,
         department=department,
@@ -576,9 +587,20 @@ async def get_employee_locations(
 ):
     """
     Get location assignments for an employee.
-    Accessible to Admin, HR, Manager (for direct reports), or the employee himself.
+    - Own record: employee with Attendance/HRMS access.
+    - Other employee record: strictly Admin, authorized Setup users, or
+      explicitly granted ``hrms.location_assignments.manage`` holders (RBAC-BUG-008).
     """
-    ctx.require_employee_access(employee_id)
+    if employee_id != ctx.user_id:
+        if not (
+            ctx.is_admin
+            or ctx.can_manage_location_assignments()
+            or ctx.can_access_module("setup")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied. HRMS Setup or Location Assignment authorization required.",
+            )
     overview = await service.get_employee_location_overview(employee_id)
     return build_success_response(
         data=overview.model_dump(mode="json"),
@@ -598,7 +620,6 @@ async def update_employee_locations(
     Strictly restricted to Admin / Super Admin, or users explicitly granted
     hrms.location_assignments.manage permission.
     """
-    ctx.require_employee_access(employee_id)
     overview = await service.update_employee_locations(
         employee_id=employee_id,
         payload=payload,
@@ -620,7 +641,6 @@ async def get_employee_location_history(
     Get audit history of location assignments and changes for an employee.
     Restricted to authorized assignment managers.
     """
-    ctx.require_employee_access(employee_id)
     history = await service.get_employee_location_history(employee_id)
     return build_success_response(
         data=[h.model_dump(mode="json") for h in history],
