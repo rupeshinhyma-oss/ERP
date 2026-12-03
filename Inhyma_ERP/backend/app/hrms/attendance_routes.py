@@ -13,7 +13,9 @@ Mounts under ``/api/v1/hrms/attendance``:
 
 from __future__ import annotations
 
+import asyncio
 import calendar
+import json
 import uuid
 from datetime import date, datetime
 from typing import List, Optional
@@ -280,12 +282,15 @@ async def get_calendar(
 
 @router.get("/all-calendar")
 async def get_all_calendar(
+    request: Request,
     year: Optional[int] = Query(default=None),
     month: Optional[int] = Query(default=None),
     employee_id: Optional[str] = Query(default=None),
     department: Optional[str] = Query(default=None),
     branch: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
+    page: Optional[int] = Query(default=None, ge=1),
+    page_size: Optional[int] = Query(default=None, ge=1, le=500),
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsAttendanceService = Depends(get_attendance_service),
     db: AsyncSession = Depends(get_db_session),
@@ -330,11 +335,18 @@ async def get_all_calendar(
         branch=branch,
         employee_id=target_emp_id,
         search=search,
+        page=page,
+        page_size=page_size,
     )
-    return build_success_response(
+    envelope = build_success_response(
         data=calendar_matrix,
+        request_id=getattr(request.state, "request_id", ""),
         message="All employees monthly attendance calendar retrieved successfully.",
     )
+    raw_json = await asyncio.to_thread(
+        lambda: json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    )
+    return Response(content=raw_json, media_type="application/json")
 
 
 

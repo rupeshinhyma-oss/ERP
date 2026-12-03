@@ -626,30 +626,53 @@ class TaskService:
 
         raise ForbiddenException("You do not have permission to view this task.")
 
-    def _to_summary(self, task: Task, current_user_id: uuid.UUID | None = None) -> TaskSummaryRead:
+    def _to_summary(
+        self,
+        task: Task,
+        current_user_id: uuid.UUID | None = None,
+        summary_counts: dict[str, int] | None = None,
+    ) -> TaskSummaryRead:
         from sqlalchemy import inspect
         state = inspect(task, raiseerr=False)
 
-        subtasks = state.dict.get("subtasks", []) if state else []
-        subtask_total = len(subtasks)
-        subtask_completed = sum(1 for s in subtasks if getattr(s, "completed", False) or getattr(s, "status", None) == "DONE")
+        if summary_counts is not None:
+            subtask_total = summary_counts["subtask_total"]
+            subtask_completed = summary_counts["subtask_completed"]
+            child_count = summary_counts["child_task_count"]
+            child_completed = summary_counts["child_task_completed"]
+            comment_count = summary_counts["comment_count"]
+            escalation_count = summary_counts["escalation_count"]
+            attachment_count = summary_counts["attachment_count"]
+            voice_note_count = summary_counts["voice_note_count"]
+            if child_count > 0:
+                progress_percent = int((child_completed / child_count) * 100)
+            elif subtask_total > 0:
+                progress_percent = int((subtask_completed / subtask_total) * 100)
+            else:
+                curr_status = getattr(task.status, "value", task.status)
+                progress_percent = 100 if curr_status == "DONE" else 0
+        else:
+            subtasks = state.dict.get("subtasks", []) if state else []
+            subtask_total = len(subtasks)
+            subtask_completed = sum(1 for s in subtasks if getattr(s, "completed", False) or getattr(s, "status", None) == "DONE")
+
+            child_tasks = state.dict.get("child_tasks", []) if state else []
+            child_count = len(child_tasks)
+            child_completed = sum(
+                1 for c in child_tasks
+                if getattr(c, "status", None) == "DONE" or getattr(getattr(c, "status", None), "value", None) == "DONE"
+            )
+            comment_count = len(state.dict.get("comments", []) if state else [])
+            escalation_count = len(state.dict.get("escalations", []) if state else [])
+            attachment_count = len(state.dict.get("attachments", []) if state else [])
+            voice_note_count = len(state.dict.get("voice_notes", []) if state else [])
+            progress_percent = task.progress_percent
 
         raw_labels = state.dict.get("labels", []) if state else []
         labels = [TaskLabelRead.model_validate(l) for l in raw_labels]
 
-        child_tasks = state.dict.get("child_tasks", []) if state else []
-        child_count = len(child_tasks)
-        child_completed = sum(
-            1 for c in child_tasks
-            if getattr(c, "status", None) == "DONE" or getattr(getattr(c, "status", None), "value", None) == "DONE"
-        )
-
         creator = state.dict.get("creator") if state else None
         assignees = state.dict.get("assignees", []) if state else []
-        comments = state.dict.get("comments", []) if state else []
-        escalations = state.dict.get("escalations", []) if state else []
-        attachments = state.dict.get("attachments", []) if state else []
-        voice_notes = state.dict.get("voice_notes", []) if state else []
         raw_reactions = state.dict.get("reactions", []) if state else []
         reactions = summarize_reactions(raw_reactions, current_user_id=current_user_id)
         dependencies = state.dict.get("dependencies", []) if state else []
@@ -694,11 +717,11 @@ class TaskService:
             subtask_completed=subtask_completed,
             child_task_count=child_count,
             child_task_completed=child_completed,
-            progress_percent=task.progress_percent,
-            comment_count=len(comments),
-            escalation_count=len(escalations),
-            attachment_count=len(attachments),
-            voice_note_count=len(voice_notes),
+            progress_percent=progress_percent,
+            comment_count=comment_count,
+            escalation_count=escalation_count,
+            attachment_count=attachment_count,
+            voice_note_count=voice_note_count,
             depends_on_task_ids=depends_on_ids,
             recurring_schedule_id=getattr(task, "recurring_schedule_id", None),
             recurrence_period=getattr(task, "recurrence_period", None),
@@ -904,9 +927,18 @@ class TaskService:
         )
         task_ids = [t.id for t in tasks]
         dept_map = await self.repository.resolve_tasks_departments(task_ids)
+        counts_map: dict[uuid.UUID, dict[str, int]] | None = None
+        if isinstance(self.repository.session, AsyncSession) and hasattr(
+            self.repository, "get_task_summary_counts"
+        ):
+            counts_map = await self.repository.get_task_summary_counts(task_ids)
         summaries: list[TaskSummaryRead] = []
         for t in tasks:
-            s = self._to_summary(t, current_user_id=current_user_id)
+            s = self._to_summary(
+                t,
+                current_user_id=current_user_id,
+                summary_counts=counts_map.get(t.id) if counts_map is not None else None,
+            )
             d_info = dept_map.get(t.id)
             if d_info:
                 s.department_id = d_info[0]

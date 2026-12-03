@@ -1494,7 +1494,8 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
     const money = (v: number) => formatIndianCurrency(v);
 
     return (
-      <AppShell activeKey="import-purchases">
+      <AppShell activeKey="import-purchases" pageClassName="mob-fix-import-purchase">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-import-purchase .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page">
           <div style={{ marginBottom: "12px" }}>
             <Breadcrumb trail={["Purchase", "Import Purchase", editingOrderId ? "Edit Import Purchase" : "Add Import Purchase"]} />
@@ -1894,7 +1895,8 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
   // VIEW 2: Import Purchase List Table View
   // ==========================================
   return (
-    <AppShell activeKey="import-purchases">
+    <AppShell activeKey="import-purchases" pageClassName="mob-fix-import-purchase">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-import-purchase .main-column { max-width: calc(100vw - 72px); } }`}</style>
       <main className="page">
         {pageError && (
           <div role="alert" style={{ padding: "12px 16px", background: "#fee2e2", border: "1px solid #fca5a5", borderRadius: "6px", color: "#b91c1c", fontSize: "13px", marginBottom: "16px" }}>
@@ -2170,7 +2172,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: `repeat(${visibleCardKeys.length}, 1fr)`,
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))",
               gap: "14px",
               marginBottom: "16px",
             }}
@@ -2194,7 +2196,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
 
         {/* Status Tabs underneath KPI cards */}
         {visibleTabKeys.length > 0 && (
-          <div style={{ display: "flex", alignItems: "center", gap: "24px", borderBottom: "1px solid #e2e8f0", marginBottom: "16px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: "24px", rowGap: "4px", borderBottom: "1px solid #e2e8f0", marginBottom: "16px", maxWidth: "100%" }}>
             {visibleTabKeys.map((key) => {
               const tabKey = key === "ALL" ? "all" : key;
               const active = selectedTab === key;
@@ -2241,8 +2243,10 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
             className="toolbar"
             style={{
               display: "flex",
+              flexWrap: "wrap",
               justifyContent: "space-between",
               alignItems: "center",
+              gap: "10px",
               padding: "10px 16px",
               borderBottom: "1px solid #f1f5f9",
             }}
@@ -2276,7 +2280,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
               </span>
             </div>
 
-            <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+            <div style={{ position: "relative", display: "inline-flex", alignItems: "center", width: "240px", maxWidth: "100%", minWidth: 0 }}>
               <input
                 type="text"
                 aria-label="Search Import Purchases"
@@ -2288,7 +2292,9 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
                 }}
                 style={{
                   height: "34px",
-                  width: "240px",
+                  width: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "0 32px 0 12px",

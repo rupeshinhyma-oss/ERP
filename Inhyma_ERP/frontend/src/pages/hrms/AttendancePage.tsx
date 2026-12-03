@@ -887,14 +887,11 @@ export function AttendancePage() {
       if (permittedRes?.data && Array.isArray(permittedRes.data) && permittedRes.data.length > 0) {
         setPermittedOffices(permittedRes.data);
       }
-      await Promise.all([
-        loadTodayRecord(selectedEmployeeId || undefined),
-        loadRegularizations(),
-      ]);
+      await loadRegularizations();
     } catch (err: any) {
       console.error("Failed to load attendance initial data", err);
     }
-  }, [selectedEmployeeId, loadTodayRecord, loadRegularizations]);
+  }, [loadRegularizations]);
 
   useEffect(() => {
     loadInitialData();

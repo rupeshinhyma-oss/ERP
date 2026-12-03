@@ -15,6 +15,7 @@ Core business logic for Employee Attendance:
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import io
 import logging
@@ -2454,6 +2455,8 @@ class HrmsAttendanceService:
         branch: Optional[str] = None,
         employee_id: Optional[uuid.UUID] = None,
         search: Optional[str] = None,
+        page: Optional[int] = None,
+        page_size: Optional[int] = None,
     ) -> dict:
         """
         Retrieves monthly attendance calendar matrix for all authorized employees.
@@ -2547,6 +2550,20 @@ class HrmsAttendanceService:
                 if s_term in f"{u.display_name or ''} {u.first_name or ''} {u.last_name or ''} {u.username or ''} {u.employee_code or ''}".lower()
             ]
 
+        total_filtered_employees = len(users)
+        pagination_meta: dict | None = None
+        if page is not None or page_size is not None:
+            eff_page = max(1, int(page or 1))
+            eff_size = max(1, min(500, int(page_size or 50)))
+            start_idx = (eff_page - 1) * eff_size
+            users = users[start_idx : start_idx + eff_size]
+            pagination_meta = {
+                "page": eff_page,
+                "page_size": eff_size,
+                "total_employees": total_filtered_employees,
+                "total_pages": max(1, math.ceil(total_filtered_employees / eff_size)),
+            }
+
         filtered_uids = [u.id for u in users]
 
         # 4. Batch query holidays in month
@@ -2559,7 +2576,7 @@ class HrmsAttendanceService:
         all_holidays = list((await self.db.execute(hol_stmt)).scalars().all())
 
         # 5. Batch query approved leaves in month
-        emp_leave_map: dict[uuid.UUID, dict[date, tuple[HrmsLeaveRequest, HrmsLeaveType]]] = {}
+        emp_leave_map: dict[uuid.UUID, dict[date, tuple[str, bool, bool]]] = {}
         if filtered_uids:
             leaves_stmt = (
                 select(HrmsLeaveRequest, HrmsLeaveType)
@@ -2575,14 +2592,24 @@ class HrmsAttendanceService:
             for req, lt in all_leaves:
                 cur = max(req.from_date, start_date)
                 req_end = min(req.to_date, end_date)
-                if req.employee_id not in emp_leave_map:
-                    emp_leave_map[req.employee_id] = {}
+                is_half_leave = (
+                    req.from_date == req.to_date
+                    and abs(float(req.number_of_days or 1.0) - 0.5) < 1e-6
+                )
+                lt_name = (
+                    f"{lt.name} (Half Day)"
+                    if (lt and is_half_leave)
+                    else (lt.name if lt else "Leave")
+                )
+                lt_is_paid = bool(getattr(lt, "is_paid", True)) if lt else True
+                entry = (lt_name, lt_is_paid, is_half_leave)
+                lmap = emp_leave_map.setdefault(req.employee_id, {})
                 while cur <= req_end:
-                    emp_leave_map[req.employee_id][cur] = (req, lt)
+                    lmap[cur] = entry
                     cur += timedelta(days=1)
 
         # 6. Batch query attendance records in month
-        emp_att_map: dict[tuple[uuid.UUID, date], HrmsAttendance] = {}
+        emp_att_by_uid: dict[uuid.UUID, dict[date, tuple]] = {}
         if filtered_uids:
             att_stmt = select(HrmsAttendance).where(
                 HrmsAttendance.employee_id.in_(filtered_uids),
@@ -2591,243 +2618,276 @@ class HrmsAttendanceService:
             )
             all_attendance = list((await self.db.execute(att_stmt)).scalars().all())
             for a in all_attendance:
-                emp_att_map[(a.employee_id, a.attendance_date)] = a
+                emp_att_by_uid.setdefault(a.employee_id, {})[a.attendance_date] = (
+                    str(a.id),
+                    a.working_minutes or 0,
+                    a.punch_in,
+                    a.punch_out,
+                    a.late_minutes or 0,
+                    a.early_exit_minutes or 0,
+                    a.is_irregular,
+                    a.regularization_status or "NONE",
+                    a.regularization_reason,
+                    a.regularization_note,
+                    (a.status or "PRESENT").upper(),
+                )
 
-        # 7. Evaluate attendance and build calendar matrix for each employee
-        employees_data = []
+        # 7. Snapshot lightweight plain-Python rows and build calendar matrix off the event loop
+        user_snapshots = [
+            (
+                u.id,
+                str(u.id),
+                branch_map.get(u.id) or "Thane",
+                dept_map.get(u.id) or getattr(u, "department", None) or "General",
+                u.employee_code or getattr(u, "code", None) or f"EMP-{str(u.id)[:6].upper()}",
+                getattr(u, "display_name", None)
+                or f"{u.first_name or ''} {u.last_name or ''}".strip()
+                or u.username
+                or "Employee",
+                getattr(u, "date_of_joining", None),
+            )
+            for u in users
+        ]
+        holiday_snapshots = [
+            (
+                h.holiday_date,
+                h.name or "Holiday",
+                (h.branch_applicability or "All Branches").lower(),
+                (getattr(h, "department_scope", None) or "All Departments").lower(),
+            )
+            for h in all_holidays
+        ]
+        date_meta = [
+            (d, d.day, day_names[d.weekday()], d.strftime("%A") in weekly_off_days, d.isoformat())
+            for d in date_list
+        ]
+        shift_hours_str = f"{shift_start} - {shift_end}"
 
-        for u in users:
-            emp_branch = branch_map.get(u.id) or "Thane"
-            emp_dept = dept_map.get(u.id) or getattr(u, "department", None) or "General"
-            emp_code = u.employee_code or getattr(u, "code", None) or f"EMP-{str(u.id)[:6].upper()}"
-            first = u.first_name or ""
-            last = u.last_name or ""
-            emp_name = getattr(u, "display_name", None) or f"{first} {last}".strip() or u.username or "Employee"
-            doj = getattr(u, "date_of_joining", None)
+        def _assemble_calendar_matrix() -> list[dict]:
+            result_employees: list[dict] = []
+            for uid, uid_str, emp_branch, emp_dept, emp_code, emp_name, doj in user_snapshots:
+                emp_branch_l = emp_branch.lower()
+                emp_dept_l = emp_dept.lower()
+                emp_hol_map: dict[date, str] = {}
+                for h_date, h_name_val, b_app, d_app in holiday_snapshots:
+                    if ("all" in b_app or emp_branch_l in b_app) and ("all" in d_app or emp_dept_l in d_app):
+                        emp_hol_map[h_date] = h_name_val
 
-            # Holiday resolution for this employee
-            emp_hol_map: dict[date, HrmsHoliday] = {}
-            for h in all_holidays:
-                b_app = (h.branch_applicability or "All Branches").lower()
-                d_app = (getattr(h, "department_scope", None) or "All Departments").lower()
-                if ("all" in b_app or emp_branch.lower() in b_app) and ("all" in d_app or emp_dept.lower() in d_app):
-                    emp_hol_map[h.holiday_date] = h
+                leaves_for_emp = emp_leave_map.get(uid)
+                att_for_emp = emp_att_by_uid.get(uid)
+                has_records = bool(att_for_emp) or bool(leaves_for_emp)
 
-            leaves_for_emp = emp_leave_map.get(u.id, {})
-            has_records = any((u.id, d) in emp_att_map for d in date_list) or len(leaves_for_emp) > 0
+                days: list[dict] = []
+                present_days = 0.0
+                absent_days = 0.0
+                half_days = 0.0
+                paid_leave_days = 0.0
+                unpaid_leave_days = 0.0
+                holiday_days = 0
+                weekend_days = 0
+                working_days_count = 0
+                total_working_mins = 0
 
-            days = []
-            present_days = 0.0
-            absent_days = 0.0
-            half_days = 0.0
-            paid_leave_days = 0.0
-            unpaid_leave_days = 0.0
-            holiday_days = 0
-            weekend_days = 0
-            working_days_count = 0
-            total_working_mins = 0
+                for d, day_num, day_name, is_weekend, d_iso in date_meta:
+                    h_match = emp_hol_map.get(d)
+                    is_holiday = h_match is not None
+                    leave_info = leaves_for_emp.get(d) if leaves_for_emp else None
+                    att_rec = att_for_emp.get(d) if att_for_emp else None
 
-            for d in date_list:
-                day_num = d.day
-                weekday_idx = d.weekday()
-                day_name = day_names[weekday_idx]
-                day_full_name = d.strftime("%A")
-                is_weekend = day_full_name in weekly_off_days
-                is_holiday = d in emp_hol_map
-                holiday_obj = emp_hol_map.get(d)
-                leave_info = leaves_for_emp.get(d)
-                att_rec = emp_att_map.get((u.id, d))
-
-                if is_weekend:
-                    weekend_days += 1
-                elif is_holiday:
-                    holiday_days += 1
-                else:
-                    working_days_count += 1
-
-                # Prioritized daily status evaluation
-                status_code = "-"
-                status_label = "-"
-                punch_in_str = None
-                punch_out_str = None
-                wm: Optional[int] = None
-                late_m = 0
-                early_m = 0
-                is_irreg = False
-                reg_status = "NONE"
-                reg_reason = None
-                reg_note = None
-                h_name = None
-                l_name = None
-                is_lop = False
-                att_id = None
-
-                if is_holiday:
-                    status_code = "HOLIDAY"
-                    status_label = "Holiday"
-                    h_name = holiday_obj.name if holiday_obj else "Holiday"
-
-                elif leave_info:
-                    req_obj, lt_obj = leave_info
-                    is_half_leave = (
-                        req_obj.from_date == req_obj.to_date
-                        and abs(float(req_obj.number_of_days or 1.0) - 0.5) < 1e-6
-                    )
-                    lv_weight = 0.5 if is_half_leave else 1.0
-                    l_name = f"{lt_obj.name} (Half Day)" if (lt_obj and is_half_leave) else (lt_obj.name if lt_obj else "Leave")
-                    if lt_obj and getattr(lt_obj, "is_paid", True):
-                        paid_leave_days += lv_weight
+                    if is_weekend:
+                        weekend_days += 1
+                    elif is_holiday:
+                        holiday_days += 1
                     else:
-                        unpaid_leave_days += lv_weight
-                        is_lop = True
+                        working_days_count += 1
 
-                    if is_half_leave and att_rec:
-                        att_id = str(att_rec.id)
-                        wm = att_rec.working_minutes or 0
-                        total_working_mins += wm
-                        punch_in_str = format_time_ist(att_rec.punch_in)
-                        punch_out_str = format_time_ist(att_rec.punch_out)
-                        present_days += 0.5
-                        half_days += 1.0
-                        status_code = "HALF_DAY"
-                        status_label = "Half Day Leave"
-                    elif is_half_leave:
-                        status_code = "HALF_DAY"
-                        status_label = "Half Day Leave"
-                        half_days += 1.0
-                        if d < today:
-                            absent_days += 0.5
+                    status_code = "-"
+                    status_label = "-"
+                    punch_in_str = None
+                    punch_out_str = None
+                    wm: Optional[int] = None
+                    late_m = 0
+                    early_m = 0
+                    is_irreg = False
+                    reg_status = "NONE"
+                    reg_reason = None
+                    reg_note = None
+                    h_name = None
+                    l_name = None
+                    is_lop = False
+                    att_id = None
+
+                    if is_holiday:
+                        status_code = "HOLIDAY"
+                        status_label = "Holiday"
+                        h_name = h_match
+
+                    elif leave_info is not None:
+                        lt_name, lt_is_paid, is_half_leave = leave_info
+                        lv_weight = 0.5 if is_half_leave else 1.0
+                        l_name = lt_name
+                        if lt_is_paid:
+                            paid_leave_days += lv_weight
+                        else:
+                            unpaid_leave_days += lv_weight
                             is_lop = True
+
+                        if is_half_leave and att_rec is not None:
+                            att_id = att_rec[0]
+                            wm = att_rec[1]
+                            total_working_mins += wm
+                            punch_in_str = format_time_ist(att_rec[2])
+                            punch_out_str = format_time_ist(att_rec[3])
+                            present_days += 0.5
+                            half_days += 1.0
+                            status_code = "HALF_DAY"
+                            status_label = "Half Day Leave"
+                        elif is_half_leave:
+                            status_code = "HALF_DAY"
+                            status_label = "Half Day Leave"
+                            half_days += 1.0
+                            if d < today:
+                                absent_days += 0.5
+                                is_lop = True
+                        else:
+                            status_code = "LEAVE"
+                            status_label = "On Leave"
+
+                    elif att_rec is not None:
+                        (
+                            att_id,
+                            wm,
+                            raw_pin,
+                            raw_pout,
+                            late_m,
+                            early_m,
+                            is_irreg,
+                            reg_status,
+                            reg_reason,
+                            reg_note,
+                            raw_st,
+                        ) = att_rec
+                        total_working_mins += wm
+                        punch_in_str = format_time_ist(raw_pin)
+                        punch_out_str = format_time_ist(raw_pout)
+
+                        if d == today and raw_pin and not raw_pout and raw_st == "PRESENT":
+                            raw_st = "IN_PROGRESS"
+
+                        if raw_st in ("PRESENT", "LATE", "IN_PROGRESS") or reg_status == "APPROVED":
+                            status_code = "PRESENT" if raw_st != "LATE" else "LATE"
+                            status_label = "Present" if raw_st != "LATE" else "Late"
+                            if raw_st == "IN_PROGRESS":
+                                status_code = "IN_PROGRESS"
+                                status_label = "In Progress"
+                            present_days += 1.0
+                        elif raw_st == "HALF_DAY":
+                            status_code = "HALF_DAY"
+                            status_label = "Half Day"
+                            present_days += 0.5
+                            half_days += 1.0
+                            is_lop = True
+                        elif raw_st == "ABSENT":
+                            status_code = "ABSENT"
+                            status_label = "Absent"
+                            absent_days += 1.0
+                            is_lop = True
+                        elif raw_st in ("MISSING_PUNCH", "OUTSIDE_GEOFENCE"):
+                            status_code = raw_st
+                            status_label = raw_st.replace("_", " ").title()
+                            present_days += 1.0
+                        else:
+                            status_code = raw_st
+                            status_label = raw_st.replace("_", " ").title()
+                            present_days += 1.0
+
+                    elif is_weekend:
+                        status_code = "WEEKEND"
+                        status_label = "Weekend"
+
                     else:
-                        status_code = "LEAVE"
-                        status_label = "On Leave"
+                        if doj and d < doj:
+                            status_code = "NOT_JOINED"
+                            status_label = "Not Joined"
+                        elif d < today and has_records:
+                            status_code = "ABSENT"
+                            status_label = "Absent"
+                            absent_days += 1.0
+                            is_lop = True
+                        elif d == today:
+                            status_code = "NOT_PUNCHED"
+                            status_label = "Not Punched"
+                        else:
+                            status_code = "FUTURE"
+                            status_label = "Future"
 
-                elif att_rec:
-                    att_id = str(att_rec.id)
-                    wm = att_rec.working_minutes or 0
-                    total_working_mins += wm
-                    late_m = att_rec.late_minutes or 0
-                    early_m = att_rec.early_exit_minutes or 0
-                    is_irreg = att_rec.is_irregular
-                    reg_status = att_rec.regularization_status or "NONE"
-                    reg_reason = att_rec.regularization_reason
-                    reg_note = att_rec.regularization_note
+                    working_hours_str = (
+                        f"{wm // 60}h {wm % 60:02d}m"
+                        if wm and wm > 0
+                        else ("0h 00m" if punch_in_str else "-")
+                    )
 
-                    punch_in_str = format_time_ist(att_rec.punch_in)
-                    punch_out_str = format_time_ist(att_rec.punch_out)
+                    days.append({
+                        "day": day_num,
+                        "day_number": day_num,
+                        "date": d_iso,
+                        "day_name": day_name,
+                        "status": status_code,
+                        "status_label": status_label,
+                        "punch_in": punch_in_str,
+                        "punch_out": punch_out_str,
+                        "working_minutes": wm,
+                        "working_hours": working_hours_str,
+                        "late_minutes": late_m,
+                        "early_exit_minutes": early_m,
+                        "is_irregular": is_irreg,
+                        "regularization_status": reg_status,
+                        "regularization_reason": reg_reason,
+                        "regularization_note": reg_note,
+                        "holiday_name": h_name,
+                        "leave_type_name": l_name,
+                        "is_lop": is_lop,
+                        "attendance_id": att_id,
+                        "shift_name": shift_name,
+                        "shift_hours": shift_hours_str,
+                    })
 
-                    raw_st = (att_rec.status or "PRESENT").upper()
-                    if d == today and att_rec.punch_in and not att_rec.punch_out and raw_st == "PRESENT":
-                        raw_st = "IN_PROGRESS"
+                summary = {
+                    "total_working_days": working_days_count,
+                    "present_days": present_days,
+                    "present": present_days,
+                    "total_present": present_days,
+                    "absent_days": absent_days,
+                    "absent": absent_days,
+                    "total_absent": absent_days,
+                    "half_days": half_days,
+                    "half_day": half_days,
+                    "total_half_day": half_days,
+                    "leave": paid_leave_days + unpaid_leave_days,
+                    "total_leave": paid_leave_days + unpaid_leave_days,
+                    "paid_leave_days": paid_leave_days,
+                    "unpaid_leave_days": unpaid_leave_days,
+                    "holiday_days": holiday_days,
+                    "weekend_days": weekend_days,
+                    "paid_days": present_days + paid_leave_days + holiday_days + weekend_days,
+                    "total_working_minutes": total_working_mins,
+                    "total_working_hours": f"{total_working_mins // 60}h {total_working_mins % 60:02d}m",
+                }
 
-                    if raw_st in ("PRESENT", "LATE", "IN_PROGRESS") or reg_status == "APPROVED":
-                        status_code = "PRESENT" if raw_st != "LATE" else "LATE"
-                        status_label = "Present" if raw_st != "LATE" else "Late"
-                        if raw_st == "IN_PROGRESS":
-                            status_code = "IN_PROGRESS"
-                            status_label = "In Progress"
-                        present_days += 1.0
-                    elif raw_st == "HALF_DAY":
-                        status_code = "HALF_DAY"
-                        status_label = "Half Day"
-                        present_days += 0.5
-                        half_days += 1.0
-                        is_lop = True
-                    elif raw_st == "ABSENT":
-                        status_code = "ABSENT"
-                        status_label = "Absent"
-                        absent_days += 1.0
-                        is_lop = True
-                    elif raw_st in ("MISSING_PUNCH", "OUTSIDE_GEOFENCE"):
-                        status_code = raw_st
-                        status_label = raw_st.replace("_", " ").title()
-                        present_days += 1.0
-                    else:
-                        status_code = raw_st
-                        status_label = raw_st.replace("_", " ").title()
-                        present_days += 1.0
-
-                elif is_weekend:
-                    status_code = "WEEKEND"
-                    status_label = "Weekend"
-
-                else:
-                    # Missing record
-                    if doj and d < doj:
-                        status_code = "NOT_JOINED"
-                        status_label = "Not Joined"
-                    elif d < today and has_records:
-                        status_code = "ABSENT"
-                        status_label = "Absent"
-                        absent_days += 1.0
-                        is_lop = True
-                    elif d == today:
-                        status_code = "NOT_PUNCHED"
-                        status_label = "Not Punched"
-                    else:
-                        status_code = "FUTURE"
-                        status_label = "Future"
-
-                working_hours_str = f"{wm // 60}h {wm % 60:02d}m" if wm and wm > 0 else ("0h 00m" if punch_in_str else "-")
-
-                days.append({
-                    "day": day_num,
-                    "day_number": day_num,
-                    "date": d.isoformat(),
-                    "day_name": day_name,
-                    "status": status_code,
-                    "status_label": status_label,
-                    "punch_in": punch_in_str,
-                    "punch_out": punch_out_str,
-                    "working_minutes": wm,
-                    "working_hours": working_hours_str,
-                    "late_minutes": late_m,
-                    "early_exit_minutes": early_m,
-                    "is_irregular": is_irreg,
-                    "regularization_status": reg_status,
-                    "regularization_reason": reg_reason,
-                    "regularization_note": reg_note,
-                    "holiday_name": h_name,
-                    "leave_type_name": l_name,
-                    "is_lop": is_lop,
-                    "attendance_id": att_id,
-                    "shift_name": shift_name,
-                    "shift_hours": f"{shift_start} - {shift_end}",
+                result_employees.append({
+                    "employee_id": uid_str,
+                    "employee_name": emp_name,
+                    "employee_code": emp_code,
+                    "department": emp_dept,
+                    "branch": emp_branch,
+                    "days": days,
+                    "summary": summary,
                 })
+            return result_employees
 
-            summary = {
-                "total_working_days": working_days_count,
-                "present_days": present_days,
-                "present": present_days,
-                "total_present": present_days,
-                "absent_days": absent_days,
-                "absent": absent_days,
-                "total_absent": absent_days,
-                "half_days": half_days,
-                "half_day": half_days,
-                "total_half_day": half_days,
-                "leave": paid_leave_days + unpaid_leave_days,
-                "total_leave": paid_leave_days + unpaid_leave_days,
-                "paid_leave_days": paid_leave_days,
-                "unpaid_leave_days": unpaid_leave_days,
-                "holiday_days": holiday_days,
-                "weekend_days": weekend_days,
-                "paid_days": present_days + paid_leave_days + holiday_days + weekend_days,
-                "total_working_minutes": total_working_mins,
-                "total_working_hours": f"{total_working_mins // 60}h {total_working_mins % 60:02d}m",
-            }
+        employees_data = await asyncio.to_thread(_assemble_calendar_matrix)
 
-            employees_data.append({
-                "employee_id": str(u.id),
-                "employee_name": emp_name,
-                "employee_code": emp_code,
-                "department": emp_dept,
-                "branch": emp_branch,
-                "days": days,
-                "summary": summary,
-            })
-
-        return {
+        response_payload: dict = {
             "year": year,
             "month": month,
             "month_name": month_name,
@@ -2836,5 +2896,8 @@ class HrmsAttendanceService:
             "branches": all_branches,
             "employees": employees_data,
         }
+        if pagination_meta is not None:
+            response_payload["pagination"] = pagination_meta
+        return response_payload
 
 

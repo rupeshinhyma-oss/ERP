@@ -40,12 +40,48 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from collections import OrderedDict
+import threading
+
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-# In-memory image cache for remote URLs to avoid redundant network round-trips
-_REMOTE_IMAGE_CACHE: dict[str, bytes] = {}
+# Bounded thread-safe LRU cache for remote product images (prevents unbounded RSS growth
+# on 512 MB instances while preserving fast repeat PDF generation).
+_REMOTE_IMAGE_CACHE_MAX_ITEMS = 128
+_REMOTE_IMAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024  # 32 MB ceiling
+_REMOTE_IMAGE_CACHE_MAX_ENTRY_BYTES = 5 * 1024 * 1024  # Skip caching single images > 5 MB
+_REMOTE_IMAGE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_REMOTE_IMAGE_CACHE_BYTES = 0
+_REMOTE_IMAGE_CACHE_LOCK = threading.Lock()
+
+
+def _remote_image_cache_get(url: str) -> bytes | None:
+    with _REMOTE_IMAGE_CACHE_LOCK:
+        val = _REMOTE_IMAGE_CACHE.get(url)
+        if val is not None:
+            _REMOTE_IMAGE_CACHE.move_to_end(url)
+        return val
+
+
+def _remote_image_cache_put(url: str, data: bytes) -> None:
+    global _REMOTE_IMAGE_CACHE_BYTES
+    size = len(data)
+    if size > _REMOTE_IMAGE_CACHE_MAX_ENTRY_BYTES:
+        return
+    with _REMOTE_IMAGE_CACHE_LOCK:
+        old = _REMOTE_IMAGE_CACHE.pop(url, None)
+        if old is not None:
+            _REMOTE_IMAGE_CACHE_BYTES -= len(old)
+        _REMOTE_IMAGE_CACHE[url] = data
+        _REMOTE_IMAGE_CACHE_BYTES += size
+        while (
+            len(_REMOTE_IMAGE_CACHE) > _REMOTE_IMAGE_CACHE_MAX_ITEMS
+            or _REMOTE_IMAGE_CACHE_BYTES > _REMOTE_IMAGE_CACHE_MAX_BYTES
+        ):
+            _, evicted = _REMOTE_IMAGE_CACHE.popitem(last=False)
+            _REMOTE_IMAGE_CACHE_BYTES -= len(evicted)
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -209,15 +245,16 @@ def resolve_product_image_flowable(
         elif clean.startswith("http://") or clean.startswith("https://"):
             # Remote public URL
             link_url = clean
-            if clean in _REMOTE_IMAGE_CACHE:
-                raw_bytes = _REMOTE_IMAGE_CACHE[clean]
+            cached_bytes = _remote_image_cache_get(clean)
+            if cached_bytes is not None:
+                raw_bytes = cached_bytes
             else:
                 try:
                     req = urllib.request.Request(clean, headers={"User-Agent": "Inhyma-ERP-PDF/1.0"})
                     with urllib.request.urlopen(req, timeout=3.0) as resp:
                         if resp.status == 200:
                             raw_bytes = resp.read()
-                            _REMOTE_IMAGE_CACHE[clean] = raw_bytes
+                            _remote_image_cache_put(clean, raw_bytes)
                 except Exception as http_err:
                     logger.debug("Could not fetch remote product image: %s", http_err)
         else:

@@ -9,9 +9,9 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, exists, func, or_, select, text, update
+from sqlalchemy import and_, case, exists, func, literal, or_, select, text, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import noload, selectinload
+from sqlalchemy.orm import joinedload, noload, selectinload
 
 from app.common.base_repository import BaseRepository
 from app.core.exceptions import ForbiddenException
@@ -624,26 +624,30 @@ class TaskRepository(BaseRepository[Task]):
         total = int(count_res.scalar() or 0)
 
         # Order & Paginate
+        # Use explicit joinedload / noload overrides for list summaries so
+        # model-level lazy="selectin" defaults do not fire 25+ redundant queries
+        # for unused or count-only relations (comments, attachments, history, etc.).
         stmt = (
             base_query.options(
-                selectinload(Task.assignees).selectinload(TaskAssignee.user),
-                selectinload(Task.assignment_history).selectinload(TaskAssignmentHistory.user),
-                selectinload(Task.assignment_history).selectinload(TaskAssignmentHistory.assigned_by_user),
-                selectinload(Task.assignment_history).selectinload(TaskAssignmentHistory.unassigned_by_user),
-                selectinload(Task.assignment_history).selectinload(TaskAssignmentHistory.reassigned_to_user),
-                selectinload(Task.subtasks),
-                selectinload(Task.child_tasks),
-                selectinload(Task.parent_task),
-                selectinload(Task.sprint),
-                selectinload(Task.task_label_links),
-                selectinload(Task.labels),
-                selectinload(Task.comments),
-                selectinload(Task.escalations),
-                selectinload(Task.attachments),
-                selectinload(Task.voice_notes),
-                selectinload(Task.reactions),
-                selectinload(Task.dependencies),
                 selectinload(Task.creator),
+                selectinload(Task.parent_task).noload("*"),
+                selectinload(Task.sprint).noload("*"),
+                selectinload(Task.assignees).joinedload(TaskAssignee.user),
+                selectinload(Task.labels).noload("*"),
+                selectinload(Task.reactions).noload("*"),
+                noload(Task.dependencies),
+                noload(Task.recurring_schedule),
+                noload(Task.approver),
+                noload(Task.assignment_history),
+                noload(Task.task_label_links),
+                noload(Task.dependent_on),
+                noload(Task.mentions),
+                noload(Task.subtasks),
+                noload(Task.child_tasks),
+                noload(Task.comments),
+                noload(Task.escalations),
+                noload(Task.attachments),
+                noload(Task.voice_notes),
             )
             .order_by(
                 Task.due_date.asc().nullslast(),
@@ -656,6 +660,131 @@ class TaskRepository(BaseRepository[Task]):
         res = await self.session.execute(stmt)
         items = list(res.scalars().all())
         return items, total
+
+    async def get_task_summary_counts(
+        self, task_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, dict[str, int]]:
+        """Fetch subtask, child-task, comment, escalation, attachment, and voice-note
+        counts for a page of tasks in a single batched UNION ALL SQL query."""
+        if not task_ids:
+            return {}
+
+        default_entry = lambda: {
+            "subtask_total": 0,
+            "subtask_completed": 0,
+            "child_task_count": 0,
+            "child_task_completed": 0,
+            "comment_count": 0,
+            "escalation_count": 0,
+            "attachment_count": 0,
+            "voice_note_count": 0,
+        }
+        counts_map: dict[uuid.UUID, dict[str, int]] = {
+            tid: default_entry() for tid in task_ids
+        }
+
+        subtask_q = (
+            select(
+                TaskSubtask.task_id.label("task_id"),
+                literal("subtask").label("kind"),
+                func.count().label("total"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (or_(TaskSubtask.completed.is_(True), TaskSubtask.status == "DONE"), 1),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("done"),
+            )
+            .where(TaskSubtask.task_id.in_(task_ids))
+            .group_by(TaskSubtask.task_id)
+        )
+
+        child_q = (
+            select(
+                Task.parent_task_id.label("task_id"),
+                literal("child").label("kind"),
+                func.count().label("total"),
+                func.coalesce(
+                    func.sum(case((Task.status == TaskStatus.DONE, 1), else_=0)),
+                    0,
+                ).label("done"),
+            )
+            .where(Task.parent_task_id.in_(task_ids))
+            .group_by(Task.parent_task_id)
+        )
+
+        comment_q = (
+            select(
+                TaskComment.task_id.label("task_id"),
+                literal("comment").label("kind"),
+                func.count().label("total"),
+                literal(0).label("done"),
+            )
+            .where(TaskComment.task_id.in_(task_ids))
+            .group_by(TaskComment.task_id)
+        )
+
+        escalation_q = (
+            select(
+                TaskEscalation.task_id.label("task_id"),
+                literal("escalation").label("kind"),
+                func.count().label("total"),
+                literal(0).label("done"),
+            )
+            .where(TaskEscalation.task_id.in_(task_ids))
+            .group_by(TaskEscalation.task_id)
+        )
+
+        attachment_q = (
+            select(
+                TaskAttachment.task_id.label("task_id"),
+                literal("attachment").label("kind"),
+                func.count().label("total"),
+                literal(0).label("done"),
+            )
+            .where(TaskAttachment.task_id.in_(task_ids))
+            .group_by(TaskAttachment.task_id)
+        )
+
+        voice_q = (
+            select(
+                TaskVoiceNote.task_id.label("task_id"),
+                literal("voice_note").label("kind"),
+                func.count().label("total"),
+                literal(0).label("done"),
+            )
+            .where(TaskVoiceNote.task_id.in_(task_ids))
+            .group_by(TaskVoiceNote.task_id)
+        )
+
+        combined = union_all(subtask_q, child_q, comment_q, escalation_q, attachment_q, voice_q)
+        rows = (await self.session.execute(combined)).all()
+        for row in rows:
+            entry = counts_map.get(row.task_id)
+            if entry is None:
+                continue
+            kind = row.kind
+            total_val = int(row.total or 0)
+            done_val = int(row.done or 0)
+            if kind == "subtask":
+                entry["subtask_total"] = total_val
+                entry["subtask_completed"] = done_val
+            elif kind == "child":
+                entry["child_task_count"] = total_val
+                entry["child_task_completed"] = done_val
+            elif kind == "comment":
+                entry["comment_count"] = total_val
+            elif kind == "escalation":
+                entry["escalation_count"] = total_val
+            elif kind == "attachment":
+                entry["attachment_count"] = total_val
+            elif kind == "voice_note":
+                entry["voice_note_count"] = total_val
+
+        return counts_map
 
     def _is_postgres(self) -> bool:
         try:

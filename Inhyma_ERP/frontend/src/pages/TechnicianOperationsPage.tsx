@@ -2272,7 +2272,8 @@ export function TechnicianOperationsPage() {
   // -------------------------------------------------------------------------
 
   return (
-    <AppShell activeKey="technician-operations">
+    <AppShell activeKey="technician-operations" pageClassName="mob-fix-tech-ops">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-tech-ops .main-column { max-width: calc(100vw - 72px); } }`}</style>
       <main className="page">
         {/* Breadcrumb Navigation */}
         <Breadcrumb trail={["Technical Tasks", "Technician Ops & Wallet"]} />
@@ -2386,7 +2387,7 @@ export function TechnicianOperationsPage() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))",
             gap: "16px",
             marginBottom: "24px",
           }}
@@ -2402,6 +2403,7 @@ export function TechnicianOperationsPage() {
               display: "flex",
               alignItems: "center",
               gap: "16px",
+              minWidth: 0,
             }}
           >
             <div
@@ -2420,7 +2422,7 @@ export function TechnicianOperationsPage() {
             >
               <TechOpsIconTruck size={22} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: "12px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.02em", color: "#64748b" }}>
                 Active Gatepasses
               </div>
@@ -2444,6 +2446,7 @@ export function TechnicianOperationsPage() {
               display: "flex",
               alignItems: "center",
               gap: "16px",
+              minWidth: 0,
             }}
           >
             <div
@@ -2462,7 +2465,7 @@ export function TechnicianOperationsPage() {
             >
               <TechOpsIconAlertTriangle size={22} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: "12px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.02em", color: "#92400e" }}>
                 Pending Sales Orders
               </div>
@@ -2486,6 +2489,7 @@ export function TechnicianOperationsPage() {
               display: "flex",
               alignItems: "center",
               gap: "16px",
+              minWidth: 0,
             }}
           >
             <div
@@ -2504,7 +2508,7 @@ export function TechnicianOperationsPage() {
             >
               <TechOpsIconBanknote size={22} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: "12px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.02em", color: "#166534" }}>
                 Cash in Hand (Technicians)
               </div>
@@ -2528,6 +2532,7 @@ export function TechnicianOperationsPage() {
               display: "flex",
               alignItems: "center",
               gap: "16px",
+              minWidth: 0,
             }}
           >
             <div
@@ -2546,7 +2551,7 @@ export function TechnicianOperationsPage() {
             >
               <TechOpsIconShieldCheck size={22} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: "12px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.02em", color: "#5b21b6" }}>
                 Active Machine Warranties
               </div>
@@ -2564,9 +2569,11 @@ export function TechnicianOperationsPage() {
         <div
           style={{
             display: "flex",
+            flexWrap: "wrap",
             gap: "8px",
             borderBottom: "2px solid #e2e8f0",
             marginBottom: "20px",
+            maxWidth: "100%",
           }}
         >
           {canViewGatepassesTab && (
@@ -2689,7 +2696,7 @@ export function TechnicianOperationsPage() {
                 border: "1px solid #e2e8f0",
               }}
             >
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", flex: "1 1 auto", minWidth: 0, maxWidth: "100%" }}>
                 <input
                   type="text"
                   placeholder="Search Gatepass / Technician / Customer / Serial..."
@@ -2699,7 +2706,7 @@ export function TechnicianOperationsPage() {
                     setGpPage(1);
                   }}
                   className="form-control"
-                  style={{ width: "320px", fontSize: "13px" }}
+                  style={{ width: "100%", maxWidth: "320px", minWidth: 0, boxSizing: "border-box", fontSize: "13px" }}
                 />
 
                 <select
@@ -2709,7 +2716,7 @@ export function TechnicianOperationsPage() {
                     setGpPage(1);
                   }}
                   className="form-control"
-                  style={{ width: "190px", fontSize: "13px" }}
+                  style={{ width: "190px", maxWidth: "100%", minWidth: 0, fontSize: "13px" }}
                 >
                   <option value="">All Statuses</option>
                   <option value="ISSUED">ISSUED (In Field)</option>
@@ -3172,7 +3179,7 @@ export function TechnicianOperationsPage() {
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(min(320px, 100%), 1fr))",
                   gap: "16px",
                 }}
               >
@@ -3387,7 +3394,7 @@ export function TechnicianOperationsPage() {
                   Wallet Transaction History Ledger
                 </h2>
 
-                <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", maxWidth: "100%", minWidth: 0 }}>
                   <TypableLookupCombobox
                     value={walletFilterTech}
                     onChange={(val) => {
@@ -3400,7 +3407,7 @@ export function TechnicianOperationsPage() {
                     }))}
                     placeholder="Filter by technician..."
                     ariaLabel="Filter by technician"
-                    containerStyle={{ width: "200px" }}
+                    containerStyle={{ width: "200px", maxWidth: "100%", minWidth: 0 }}
                     inputStyle={{ fontSize: "12px" }}
                   />
 
@@ -3411,7 +3418,7 @@ export function TechnicianOperationsPage() {
                       setWalletPage(1);
                     }}
                     className="form-control"
-                    style={{ width: "180px", fontSize: "12px" }}
+                    style={{ width: "180px", maxWidth: "100%", minWidth: 0, fontSize: "12px" }}
                   >
                     <option value="">All Types</option>
                     <option value="COLLECTION">Collections</option>
@@ -3737,7 +3744,7 @@ export function TechnicianOperationsPage() {
                   Machine Warranty Registry
                 </h2>
 
-                <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", maxWidth: "100%", minWidth: 0 }}>
                   <input
                     type="text"
                     placeholder="Search Serial / Model / Company..."
@@ -3747,7 +3754,7 @@ export function TechnicianOperationsPage() {
                       setWarrPage(1);
                     }}
                     className="form-control"
-                    style={{ width: "260px", fontSize: "12px" }}
+                    style={{ width: "260px", maxWidth: "100%", minWidth: 0, boxSizing: "border-box", fontSize: "12px" }}
                   />
 
                   <select
@@ -3757,7 +3764,7 @@ export function TechnicianOperationsPage() {
                       setWarrPage(1);
                     }}
                     className="form-control"
-                    style={{ width: "180px", fontSize: "12px" }}
+                    style={{ width: "180px", maxWidth: "100%", minWidth: 0, fontSize: "12px" }}
                   >
                     <option value="">All Statuses</option>
                     <option value="UNDER_WARRANTY">UNDER WARRANTY</option>

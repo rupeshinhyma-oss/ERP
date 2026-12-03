@@ -1068,7 +1068,8 @@ export function UsersPage() {
   const canManage = hasPermission("user.action") || isSuperAdmin;
 
   return (
-    <AppShell activeKey="users" pageClassName="page-users">
+    <AppShell activeKey="users" pageClassName="page-users mob-fix-users">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-users .main-column { max-width: calc(100vw - 72px); } }`}</style>
       <main className="page">
         <Breadcrumb trail={["System", "User Accounts & Passwords"]} />
         <div className="page-header">
@@ -1080,14 +1081,15 @@ export function UsersPage() {
 
         <div className="card">
           <div className="toolbar" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-            <div style={{ display: "flex", gap: "10px", alignItems: "center", flex: 1, minWidth: "280px" }}>
+            <div style={{ display: "flex", gap: "10px", alignItems: "center", flex: 1, minWidth: 0, flexWrap: "wrap", maxWidth: "100%" }}>
               <input
                 type="text"
                 placeholder="Search display name, email, employee code..."
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
+                style={{ width: "220px", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}
               />
-              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ minWidth: 0, maxWidth: "100%" }}>
                 <option value="">All statuses</option>
                 {STATUS_OPTIONS.map(([value, label]) => (
                   <option key={value} value={value}>

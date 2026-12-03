@@ -17,7 +17,7 @@ from typing import Any, Sequence
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.auth.service import CurrentUser
 from app.common.storage import (
@@ -1336,13 +1336,13 @@ class FeedService:
             .offset((page - 1) * page_size)
             .limit(page_size)
             .options(
-                selectinload(FeedPost.author),
-                selectinload(FeedPost.recipients).selectinload(FeedPostRecipient.recipient),
-                selectinload(FeedPost.targeted_departments).selectinload(FeedPostDepartment.department),
+                joinedload(FeedPost.author),
+                selectinload(FeedPost.recipients).joinedload(FeedPostRecipient.recipient),
+                selectinload(FeedPost.targeted_departments).joinedload(FeedPostDepartment.department),
                 selectinload(FeedPost.media_items),
             )
         )
-        posts = list((await self.session.execute(items_stmt)).scalars().all())
+        posts = list((await self.session.execute(items_stmt)).scalars().unique().all())
 
         authored_rec_uids: list[uuid.UUID] = []
         for p in posts:

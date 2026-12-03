@@ -108,6 +108,11 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
         "Total Holidays",
     ]
 
+    merged_bounds = {
+        (rng.min_row, rng.min_col, rng.max_row, rng.max_col)
+        for rng in ws.merged_cells.ranges
+    }
+
     for c_idx, expected_h in enumerate(expected_summary, start=1):
         cell_r1 = ws.cell(row=1, column=c_idx)
         if cell_r1.value != expected_h:
@@ -116,14 +121,16 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
                 f"Expected '{expected_h}', got '{cell_r1.value}'."
             )
         # Check vertical merge R1:R2
-        coord_r1 = cell_r1.coordinate
-        coord_r2 = ws.cell(row=2, column=c_idx).coordinate
-        is_merged = any(coord_r1 in rng and coord_r2 in rng for rng in ws.merged_cells.ranges)
+        is_merged = (1, c_idx, 2, c_idx) in merged_bounds
         if not is_merged:
-            raise ValueError(
-                f"Summary header vertical merge validation failed at {coord_r1}:{coord_r2}: "
-                f"Expected column {c_idx} to be merged across Rows 1 & 2."
-            )
+            coord_r1 = cell_r1.coordinate
+            coord_r2 = ws.cell(row=2, column=c_idx).coordinate
+            is_merged = any(coord_r1 in rng and coord_r2 in rng for rng in ws.merged_cells.ranges)
+            if not is_merged:
+                raise ValueError(
+                    f"Summary header vertical merge validation failed at {coord_r1}:{coord_r2}: "
+                    f"Expected column {c_idx} to be merged across Rows 1 & 2."
+                )
 
     # 3. Required 7 daily metrics per date
     expected_metrics = [
@@ -152,17 +159,19 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
             )
 
         # Check Row 1 Horizontal Merge across 7 metric sub-columns
-        coord_start = date_cell.coordinate
-        coord_end = ws.cell(row=1, column=d_end).coordinate
-        is_date_merged = any(
-            coord_start in rng and coord_end in rng
-            for rng in ws.merged_cells.ranges
-        )
+        is_date_merged = (1, d_start, 1, d_end) in merged_bounds
         if not is_date_merged:
-            raise ValueError(
-                f"Date header merge validation failed across {coord_start}:{coord_end}: "
-                f"Expected date '{expected_date_str}' to be merged horizontally across cols {d_start} to {d_end}."
+            coord_start = date_cell.coordinate
+            coord_end = ws.cell(row=1, column=d_end).coordinate
+            is_date_merged = any(
+                coord_start in rng and coord_end in rng
+                for rng in ws.merged_cells.ranges
             )
+            if not is_date_merged:
+                raise ValueError(
+                    f"Date header merge validation failed across {coord_start}:{coord_end}: "
+                    f"Expected date '{expected_date_str}' to be merged horizontally across cols {d_start} to {d_end}."
+                )
 
         # Check Row 2 Daily Metric Subheadings
         for m_idx, expected_m in enumerate(expected_metrics):
@@ -337,6 +346,60 @@ def _build_attendance_matrix_workbook_sync(
         buf.seek(0)
         return buf
 
+    # Precompute date weekday flags once and group attendance by employee for O(1) lookup
+    date_meta: list[tuple[date, bool]] = [
+        (d, d.strftime("%A") in weekly_off_days) for d in date_list
+    ]
+    att_by_uid: dict[uuid.UUID, dict[date, dict[str, Any]]] = {}
+    for (a_uid, a_date), a_rec in emp_att_map.items():
+        att_by_uid.setdefault(a_uid, {})[a_date] = a_rec
+
+    # Pre-bake openpyxl StyleArray objects once so 28k+ matrix cells copy a single
+    # style index tuple instead of allocating 4 StyleProxy objects per cell.
+    from copy import copy as _copy_style
+
+    def _bake_style(font_obj, align_obj, fill_obj):
+        tmp = ws1.cell(row=3, column=1)
+        tmp.font = font_obj
+        tmp.alignment = align_obj
+        tmp.fill = fill_obj
+        tmp.border = thin_border
+        baked = _copy_style(tmp._style)
+        return baked
+
+    summary_styles_by_alt = []
+    for base_f in (white_fill, alt_row_fill):
+        per_col = []
+        for c_idx in range(1, num_summary_cols + 1):
+            f_obj = font_bold if c_idx in (1, 2, 7, 8, 9) else font_regular
+            a_obj = align_left if c_idx in (2, 3, 4) else align_center
+            fl_obj = summary_col_fill if c_idx in (1, 2) else base_f
+            per_col.append(_bake_style(f_obj, a_obj, fl_obj))
+        summary_styles_by_alt.append(tuple(per_col))
+
+    status_styles = {
+        "present": _bake_style(font_badge, align_center, present_fill),
+        "late": _bake_style(font_badge, align_center, late_fill),
+        "holiday": _bake_style(font_badge, align_center, holiday_fill),
+        "weekend": _bake_style(font_badge, align_center, weekend_fill),
+        "leave": _bake_style(font_badge, align_center, leave_fill),
+        "absent": _bake_style(font_badge, align_center, absent_fill),
+        "half_day": _bake_style(font_badge, align_center, half_day_fill),
+    }
+    status_neutral_styles = (
+        _bake_style(font_badge, align_center, white_fill),
+        _bake_style(font_badge, align_center, alt_row_fill),
+    )
+    metric_base_styles = (
+        _bake_style(font_regular, align_center, white_fill),
+        _bake_style(font_regular, align_center, alt_row_fill),
+    )
+    metric_weekend_style = _bake_style(font_regular, align_center, weekend_fill)
+    metric_holiday_style = _bake_style(font_regular, align_center, holiday_fill)
+
+    # Clear scratch cell before populating real data rows
+    ws1._cells.pop((3, 1), None)
+
     current_row = 3
 
     for user_idx, u in enumerate(user_rows):
@@ -348,14 +411,17 @@ def _build_attendance_matrix_workbook_sync(
         emp_type = u["emp_type"]
         doj_str = u["doj_str"]
 
+        emp_branch_l = emp_branch.lower()
+        emp_dept_l = emp_dept.lower()
         emp_hol_map = {}
         for h in holiday_rows:
             b_app = h["branch_app"]
             d_app = h["dept_app"]
-            if ("all" in b_app or emp_branch.lower() in b_app) and ("all" in d_app or emp_dept.lower() in d_app):
+            if ("all" in b_app or emp_branch_l in b_app) and ("all" in d_app or emp_dept_l in d_app):
                 emp_hol_map[h["holiday_date"]] = h["name"]
 
-        leaves_for_emp = emp_leave_map.get(uid, {})
+        leaves_for_emp = emp_leave_map.get(uid)
+        att_for_emp = att_by_uid.get(uid)
 
         total_working_days = 0
         paid_days = 0.0
@@ -369,16 +435,14 @@ def _build_attendance_matrix_workbook_sync(
         total_week_offs = 0
         total_holidays = 0
 
-        daily_eval = {}
-        has_records = any((uid, d) in emp_att_map for d in date_list) or len(leaves_for_emp) > 0
+        daily_eval: list[tuple[str, str, str, str, str, str, str, str, bool]] = []
+        has_records = bool(att_for_emp) or bool(leaves_for_emp)
 
-        for d in date_list:
-            day_name = d.strftime("%A")
-            is_weekend = day_name in weekly_off_days
-            is_holiday = d in emp_hol_map
+        for d, is_weekend in date_meta:
             holiday_name = emp_hol_map.get(d)
-            leave_info = leaves_for_emp.get(d)
-            att_rec = emp_att_map.get((uid, d))
+            is_holiday = holiday_name is not None
+            leave_info = leaves_for_emp.get(d) if leaves_for_emp else None
+            att_rec = att_for_emp.get(d) if att_for_emp else None
 
             if is_weekend:
                 total_week_offs += 1
@@ -502,20 +566,14 @@ def _build_attendance_matrix_workbook_sync(
                     d_status = "—"
                     badge_type = "neutral"
 
-            daily_eval[d] = {
-                "STATUS": (d_status, badge_type),
-                "IN_TIME": (d_in, "neutral"),
-                "OUT_TIME": (d_out, "neutral"),
-                "HOURS": (d_hrs, "neutral"),
-                "SHIFT": (d_shift, "neutral"),
-                "OVERTIME": (d_ot, "neutral"),
-                "REASON": (d_reason, "neutral"),
-            }
+            daily_eval.append(
+                (d_status, badge_type, d_in, d_out, d_hrs, d_shift, d_ot, d_reason, is_weekend)
+            )
 
         if not has_records:
             paid_days = float(total_working_days + total_week_offs + total_holidays)
 
-        emp_summary_data = [
+        emp_summary_data = (
             emp_code,
             emp_name,
             emp_branch,
@@ -533,58 +591,36 @@ def _build_attendance_matrix_workbook_sync(
             format_duration(total_ot_mins),
             total_week_offs,
             total_holidays,
-        ]
+        )
 
         r_num = current_row
         ws1.row_dimensions[r_num].height = 20
-        is_alt = (user_idx % 2 == 1)
-        base_fill = alt_row_fill if is_alt else white_fill
+        alt_idx = user_idx & 1
+        row_summary_styles = summary_styles_by_alt[alt_idx]
+        row_status_neutral = status_neutral_styles[alt_idx]
+        row_metric_base = metric_base_styles[alt_idx]
 
         # Write employee summary and metadata columns (Cols 1 to 17)
-        for c_idx, val in enumerate(emp_summary_data, start=1):
-            cell = ws1.cell(row=r_num, column=c_idx, value=val)
-            cell.font = font_bold if c_idx in (1, 2, 7, 8, 9) else font_regular
-            cell.alignment = align_left if c_idx in (2, 3, 4) else align_center
-            cell.fill = summary_col_fill if c_idx in (1, 2) else base_fill
-            cell.border = thin_border
+        for c_idx, val in enumerate(emp_summary_data):
+            cell = ws1.cell(row=r_num, column=c_idx + 1, value=val)
+            cell._style = row_summary_styles[c_idx]
 
         # Write daily attendance metric columns for each date
-        for d_idx, d_val in enumerate(date_list):
-            d_start_col = num_summary_cols + 1 + d_idx * num_metrics_per_day
-            d_eval = daily_eval[d_val]
+        col_cursor = num_summary_cols + 1
+        for d_status, b_type, d_in, d_out, d_hrs, d_shift, d_ot, d_reason, is_wknd in daily_eval:
+            st_cell = ws1.cell(row=r_num, column=col_cursor, value=d_status)
+            st_cell._style = status_styles.get(b_type, row_status_neutral)
 
-            for m_idx, (m_key, m_label) in enumerate(daily_metrics):
-                col_num = d_start_col + m_idx
-                cell_val, b_type = d_eval[m_key]
-                d_cell = ws1.cell(row=r_num, column=col_num, value=cell_val)
-                d_cell.font = font_regular
-                d_cell.alignment = align_center
-                d_cell.border = thin_border
+            m_style = (
+                metric_weekend_style
+                if is_wknd
+                else (metric_holiday_style if b_type == "holiday" else row_metric_base)
+            )
+            for offset, val in enumerate((d_in, d_out, d_hrs, d_shift, d_ot, d_reason), start=1):
+                m_cell = ws1.cell(row=r_num, column=col_cursor + offset, value=val)
+                m_cell._style = m_style
 
-                if m_key == "STATUS":
-                    d_cell.font = font_badge
-                    if b_type == "present":
-                        d_cell.fill = present_fill
-                    elif b_type == "late":
-                        d_cell.fill = late_fill
-                    elif b_type == "holiday":
-                        d_cell.fill = holiday_fill
-                    elif b_type == "weekend":
-                        d_cell.fill = weekend_fill
-                    elif b_type == "leave":
-                        d_cell.fill = leave_fill
-                    elif b_type == "absent":
-                        d_cell.fill = absent_fill
-                    elif b_type == "half_day":
-                        d_cell.fill = half_day_fill
-                    else:
-                        d_cell.fill = base_fill
-                elif b_type == "weekend" or d_val.strftime("%A") in weekly_off_days:
-                    d_cell.fill = weekend_fill
-                elif b_type == "holiday":
-                    d_cell.fill = holiday_fill
-                else:
-                    d_cell.fill = base_fill
+            col_cursor += num_metrics_per_day
 
         current_row += 1
 

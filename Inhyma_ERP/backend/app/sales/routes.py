@@ -248,25 +248,37 @@ async def list_proforma_invoices(
 
     base_stmt = select(ProformaInvoice).where(ProformaInvoice.deleted_at.is_(None))
 
-    # Tab counts + amount totals across every status, computed once up front (unfiltered by
-    # the current search/warehouse) so the tabs always show the true totals for the whole list.
-    async def _count_and_sum(stmt) -> tuple[int, float]:
-        sub = stmt.subquery()
-        row = (
-            await db.execute(
-                select(func.count(), func.coalesce(func.sum(sub.c.amount_inc_gst), 0.0)).select_from(sub)
+    # Tab counts + amount totals across every status, computed in 1 GROUP BY query
+    # (unfiltered by search/warehouse) while preserving exact per-stage RBAC visibility.
+    grouped_rows = (
+        await db.execute(
+            select(
+                ProformaInvoice.status,
+                func.count(),
+                func.coalesce(func.sum(ProformaInvoice.amount_inc_gst), 0.0),
             )
-        ).one()
-        return int(row[0] or 0), float(row[1] or 0.0)
+            .where(ProformaInvoice.deleted_at.is_(None))
+            .group_by(ProformaInvoice.status)
+        )
+    ).all()
+    counts_by_status: dict[str, tuple[int, float]] = {}
+    grand_count = 0
+    grand_amount = 0.0
+    for st_val, cnt_val, amt_val in grouped_rows:
+        c_int = int(cnt_val or 0)
+        a_flt = float(amt_val or 0.0)
+        counts_by_status[st_val] = (c_int, a_flt)
+        grand_count += c_int
+        grand_amount += a_flt
 
     if can_view_all:
-        all_count, all_amount = await _count_and_sum(base_stmt)
+        all_count, all_amount = grand_count, grand_amount
     else:
         all_count, all_amount = 0, 0.0
     tab_counts = {"all": {"count": all_count, "amount": all_amount}}
     for st in rules:
         if is_priv or f"proforma.{st}.view" in perms:
-            c, a = await _count_and_sum(base_stmt.where(ProformaInvoice.status == st))
+            c, a = counts_by_status.get(st, (0, 0.0))
         else:
             c, a = 0, 0.0
         tab_counts[st] = {"count": c, "amount": a}

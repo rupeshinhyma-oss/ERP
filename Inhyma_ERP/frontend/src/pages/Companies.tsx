@@ -37,7 +37,7 @@ import {
   downloadExport,
   toQueryString,
 } from "@/lib/api";
-import { createNameResolver } from "@/lib/nameResolver";
+import { createMasterBatchFetcher, createNameResolver } from "@/lib/nameResolver";
 import { useAuth, useSrNoJump, isSrNoQuery, usePendingGuard, useModalHistorySync } from "@/lib/hooks";
 import { useOptions, optionValues } from "@/lib/options";
 import {
@@ -2481,85 +2481,15 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
     }
   };
 
-  /* --- Bounded name resolver with fast batch lookup and global memory cache --- */
+  /* --- Bounded name resolver with persistent batch lookup and global memory cache --- */
   const resolver = useMemo(() => {
-    const loadedBatchEndpoints = new Set<string>();
-
-    const fetchNamesBatch = async (
-      apiBase: string,
-      ids: string[],
-      labelFn?: (d: Record<string, unknown>) => string
-    ): Promise<[string, string][]> => {
-      const results: [string, string][] = [];
-
-      // 1. Bulk-load the master endpoint on first encounter (1 single request for up to 250 records)
-      if (!loadedBatchEndpoints.has(apiBase)) {
-        loadedBatchEndpoints.add(apiBase);
-        try {
-          let data: Record<string, unknown>[] | undefined;
-          try {
-            const lookupRes = await apiGet<Record<string, unknown>[]>(`${apiBase}/lookup`);
-            if (Array.isArray(lookupRes?.data)) {
-              data = lookupRes.data;
-            }
-          } catch {
-            /* fall back to standard list endpoint */
-          }
-
-          if (!data) {
-            const listRes = await apiGet<Record<string, unknown>[]>(
-              `${apiBase}${toQueryString({ page: 1, page_size: 250, sort_order: "asc" })}`
-            );
-            if (Array.isArray(listRes?.data)) {
-              data = listRes.data;
-            }
-          }
-
-          if (Array.isArray(data)) {
-            for (const item of data) {
-              const itemId = String(item.id || "");
-              const itemLabel = labelFn ? labelFn(item) : String(item.name || item.code || "");
-              if (itemId && itemLabel) {
-                results.push([itemId, itemLabel]);
-              }
-            }
-          }
-        } catch {
-          // If bulk load fails, fallback to individual resolution
-        }
-      }
-
-      // 2. Resolve any specific requested ID not present in the batch load
-      const foundMap = new Map(results);
-      const missingIds = ids.filter((id) => !foundMap.has(id));
-
-      if (missingIds.length > 0) {
-        const individual = await Promise.all(
-          missingIds.map(async (id): Promise<[string, string | null]> => {
-            try {
-              const { data } = await apiGet<Record<string, unknown>>(`${apiBase}/${id}`);
-              return [id, labelFn ? labelFn(data) : (data.name as string)];
-            } catch {
-              return [id, null];
-            }
-          })
-        );
-        for (const [id, label] of individual) {
-          if (label) results.push([id, label]);
-        }
-      }
-
-      return results;
-    };
-
     return createNameResolver({
-      countries: (ids) => fetchNamesBatch("/masters/countries", ids),
-      states: (ids) => fetchNamesBatch("/masters/states", ids),
-      cities: (ids) => fetchNamesBatch("/masters/cities", ids),
-      categories: (ids) => fetchNamesBatch("/masters/product-categories", ids),
-      subCategories: (ids) => fetchNamesBatch("/masters/product-sub-categories", ids),
-      products: (ids) =>
-        fetchNamesBatch("/masters/products", ids, (d) => d.product_name as string),
+      countries: createMasterBatchFetcher("/masters/countries"),
+      states: createMasterBatchFetcher("/masters/states"),
+      cities: createMasterBatchFetcher("/masters/cities"),
+      categories: createMasterBatchFetcher("/masters/product-categories"),
+      subCategories: createMasterBatchFetcher("/masters/product-sub-categories"),
+      products: createMasterBatchFetcher("/masters/products", (d) => (d.product_name ?? d.name ?? "") as string),
     });
   }, []);
 
@@ -3232,7 +3162,8 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   /* ------------------------------------------------------------------------- */
   if (isImportPageOpen && canImport) {
     return (
-      <AppShell activeKey="companies" pageClassName="page-suppliers">
+      <AppShell activeKey="companies" pageClassName="page-suppliers mob-fix-companies">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-companies .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page">
           <Breadcrumb trail={["Company Profiles", "Import Companies"]} />
 
@@ -3686,7 +3617,8 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   };
 
   return (
-    <AppShell activeKey="companies" pageClassName="page-suppliers">
+    <AppShell activeKey="companies" pageClassName="page-suppliers mob-fix-companies">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-companies .main-column { max-width: calc(100vw - 72px); } }`}</style>
       {modalOpen ? (
         <main className="page">
           {/* Header Bar with Back Button */}
@@ -6532,13 +6464,13 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                 </div>
               </div>
 
-              <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+              <div style={{ position: "relative", display: "inline-flex", alignItems: "center", width: "320px", maxWidth: "100%", minWidth: 0 }}>
                 <input
                   type="text"
                   placeholder="Search..."
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  style={{ width: "320px", padding: "8px 36px 8px 14px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                  style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "8px 36px 8px 14px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
                 />
                 {searchInput && (
                   <button

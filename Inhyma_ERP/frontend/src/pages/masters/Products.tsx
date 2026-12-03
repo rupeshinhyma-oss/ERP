@@ -1940,7 +1940,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   // Full-page Add/Edit Form view
   if (isFormOpen && (editingProduct ? canUpdate : canCreate)) {
     return (
-      <AppShell activeKey="masters-products">
+      <AppShell activeKey="masters-products" pageClassName="mob-fix-products">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <div className="pm-form-page">
           <div className="pm-form-topbar">
             <h1 className="pm-form-title">
@@ -3277,7 +3278,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
     const endIndex = Math.min(startIndex + sparesPerPage, totalSparesCount);
 
     return (
-      <AppShell activeKey="masters-products" pageClassName="page-product-master">
+      <AppShell activeKey="masters-products" pageClassName="page-product-master mob-fix-products">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page pm-spares-page" data-testid="machine-spares-page">
           {/* Breadcrumb Trail */}
           <div style={{ marginBottom: "12px", display: "flex", alignItems: "center", gap: "12px" }}>
@@ -3598,7 +3600,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
 
   if (isImportOpen && canImport) {
     return (
-      <AppShell activeKey="masters-products" pageClassName="page-product-master">
+      <AppShell activeKey="masters-products" pageClassName="page-product-master mob-fix-products">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page" style={{ width: "100%", padding: "16px 24px", boxSizing: "border-box" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
             <div>
@@ -3971,7 +3974,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   }
 
   return (
-    <AppShell activeKey="masters-products" pageClassName="page-product-master">
+    <AppShell activeKey="masters-products" pageClassName="page-product-master mob-fix-products">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
       <main className="page">
         {/* Breadcrumb Trail */}
         <Breadcrumb trail={["Inventory", "Product Master"]} />
@@ -4289,7 +4293,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                 </div>
 
                 {/* Search Input with Clear Button */}
-                <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+                <div style={{ position: "relative", display: "inline-flex", alignItems: "center", width: "320px", maxWidth: "100%", minWidth: 0 }}>
                   <input
                     type="text"
                     placeholder="Search..."
@@ -4299,7 +4303,9 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                       setCurrentPage(1);
                     }}
                     style={{
-                      width: "320px",
+                      width: "100%",
+                      minWidth: 0,
+                      boxSizing: "border-box",
                       padding: "8px 36px 8px 14px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",

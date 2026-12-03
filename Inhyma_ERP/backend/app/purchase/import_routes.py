@@ -211,12 +211,19 @@ async def list_import_purchases(
             )
 
     base = select(ImportPurchase).where(ImportPurchase.deleted_at.is_(None))
-    all_count = int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0) if can_view_all else 0
+    grouped_rows = (
+        await db.execute(
+            select(ImportPurchase.status, func.count())
+            .where(ImportPurchase.deleted_at.is_(None))
+            .group_by(ImportPurchase.status)
+        )
+    ).all()
+    counts_by_status = {st_val: int(cnt_val or 0) for st_val, cnt_val in grouped_rows}
+    all_count = sum(counts_by_status.values()) if can_view_all else 0
     tab_counts = {"all": {"count": all_count}}
     for st in rules:
         if is_priv or f"importpurchase.{st}.view" in perms:
-            n = (await db.execute(select(func.count()).select_from(base.where(ImportPurchase.status == st).subquery()))).scalar() or 0
-            tab_counts[st] = {"count": int(n)}
+            tab_counts[st] = {"count": counts_by_status.get(st, 0)}
         else:
             tab_counts[st] = {"count": 0}
 

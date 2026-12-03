@@ -128,6 +128,89 @@ async def _user_with_roles(
     return UserWithRoles(**user_dict)
 
 
+async def _users_with_roles_batch(
+    users: list[User], db: AsyncSession
+) -> list[UserWithRoles]:
+    """
+    Batch-shape a page of ``User`` rows into ``UserWithRoles`` with constant SQL
+    round-trips (roles + optional managers + primary/fallback positions), eliminating
+    the per-user N+1 query storm while preserving identical field/filter semantics
+    to :func:`_user_with_roles`.
+    """
+    if not users:
+        return []
+
+    from datetime import date
+    from sqlalchemy import or_, select
+    from app.rbac.models import Role, RoleAssignmentStatus, UserRole
+
+    user_ids = [u.id for u in users]
+
+    # 1. Batch active role names (exact same effective-date / non-deleted filters as UserRoleRepository.list_for_user)
+    today = date.today()
+    roles_stmt = (
+        select(UserRole.user_id, Role.name)
+        .join(Role, Role.id == UserRole.role_id)
+        .where(
+            UserRole.user_id.in_(user_ids),
+            Role.deleted_at.is_(None),
+            UserRole.status == RoleAssignmentStatus.ACTIVE,
+            or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+            or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+        )
+    )
+    roles_by_user: dict[uuid.UUID, list[str]] = {}
+    for uid, rname in (await db.execute(roles_stmt)).all():
+        roles_by_user.setdefault(uid, []).append(rname)
+
+    # 2. Batch manager display names only when at least one user on the page has a manager_id
+    mgr_map: dict[uuid.UUID, str] = {}
+    manager_ids = list({u.manager_id for u in users if u.manager_id is not None})
+    if manager_ids:
+        mgr_res = await db.execute(select(User).where(User.id.in_(manager_ids)))
+        for mgr in mgr_res.scalars().all():
+            mgr_map[mgr.id] = mgr.full_name
+
+    # 3. Batch active positions (prefer is_primary=True, falling back to any active position)
+    pos_map: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
+    try:
+        from app.org_structure.models import EmployeePositionAssignment, OrgRecordStatus, Position
+
+        pos_stmt = (
+            select(
+                EmployeePositionAssignment.employee_id,
+                EmployeePositionAssignment.is_primary,
+                Position.id,
+                Position.name,
+            )
+            .join(EmployeePositionAssignment, EmployeePositionAssignment.position_id == Position.id)
+            .where(
+                EmployeePositionAssignment.employee_id.in_(user_ids),
+                EmployeePositionAssignment.status == OrgRecordStatus.ACTIVE,
+            )
+            .order_by(EmployeePositionAssignment.is_primary.desc())
+        )
+        for emp_id, _is_primary, pid, pname in (await db.execute(pos_stmt)).all():
+            if emp_id not in pos_map:
+                pos_map[emp_id] = (pid, pname)
+    except Exception:
+        pass
+
+    shaped: list[UserWithRoles] = []
+    for user in users:
+        role_names = roles_by_user.get(user.id) or ["user"]
+        pos_entry = pos_map.get(user.id)
+        user_dict = UserRead.model_validate(user).model_dump()
+        user_dict["roles"] = role_names
+        user_dict["employee_name"] = user.full_name
+        user_dict["manager_name"] = mgr_map.get(user.manager_id) if user.manager_id else None
+        user_dict["position_id"] = pos_entry[0] if pos_entry else None
+        user_dict["position_name"] = pos_entry[1] if pos_entry else None
+        shaped.append(UserWithRoles(**user_dict))
+
+    return shaped
+
+
 async def _record_user_action(
     *,
     audit_service: AuditService,
@@ -225,10 +308,8 @@ async def list_users(
         query=query,
         status=status,
     )
-    items = []
-    for u in users:
-        u_with_roles = await _user_with_roles(u, rbac_service, db=db)
-        items.append(u_with_roles.model_dump(mode="json"))
+    shaped_users = await _users_with_roles_batch(users, db=db)
+    items = [u_with_roles.model_dump(mode="json") for u_with_roles in shaped_users]
     data = {
         "items": items,
         "total": total,

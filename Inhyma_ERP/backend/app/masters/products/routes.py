@@ -15,6 +15,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.constants import AuditAction
@@ -46,7 +47,7 @@ from app.masters.products.schemas import (
     ProductUpdate,
 )
 from app.masters.products.service import ProductService
-from app.masters.products.models import ProductSpecificationDocument
+from app.masters.products.models import Product, ProductSpecificationDocument
 from app.rbac.dependencies import require_any_permission, require_permission
 from app.integration.jobs import enqueue_dispatch
 from app.integration.repository import IntegrationOutboxRepository
@@ -200,6 +201,75 @@ async def list_products(
 
     data = [ProductRead.model_validate(p) for p in products]
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
+
+
+_PRODUCT_LOOKUP_PERMISSIONS = (
+    "product.view",
+    "product.read",
+    "product.manage",
+    "inventory.view",
+    "purchase.view",
+    "localpurchase.view",
+    "importpurchase.view",
+    "saleorder.view",
+    "proforma.view",
+    "crm.leads.view",
+    "crm.view",
+    "inquiry.view",
+    "reporting.view",
+    "reorder.view",
+    "stock_transactions.view",
+    "cargo_overview.view",
+    "financial_planning.view",
+)
+
+
+@router.get("/lookup", summary="Lightweight id/name lookup for products")
+async def lookup_products(
+    request: Request,
+    ids: str | None = Query(
+        default=None,
+        description="Optional comma-separated product UUIDs to resolve in a single batch.",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+    _current_user: CurrentUser = Depends(require_any_permission(*_PRODUCT_LOOKUP_PERMISSIONS)),
+) -> dict:
+    """Return lightweight {id, name, product_name, product_code} pairs for products.
+
+    Preserves the exact same permission set as GET /masters/products/{product_id}
+    while allowing list pages (Companies, Suppliers, etc.) to resolve product names
+    in a single query instead of fanning out per-ID requests.
+    """
+    stmt = (
+        select(Product.id, Product.product_name, Product.product_code)
+        .where(Product.deleted_at.is_(None))
+        .order_by(Product.product_name.asc())
+    )
+    if ids:
+        parsed_ids: list[uuid.UUID] = []
+        for raw in ids.split(","):
+            raw_clean = raw.strip()
+            if not raw_clean:
+                continue
+            try:
+                parsed_ids.append(uuid.UUID(raw_clean))
+            except ValueError:
+                continue
+        if not parsed_ids:
+            return build_success_response(data=[], request_id=request.state.request_id)
+        stmt = stmt.where(Product.id.in_(parsed_ids))
+
+    rows = (await db.execute(stmt)).all()
+    data = [
+        {
+            "id": str(row.id),
+            "name": row.product_name,
+            "product_name": row.product_name,
+            "product_code": row.product_code,
+        }
+        for row in rows
+    ]
+    return build_success_response(data=data, request_id=request.state.request_id)
 
 
 @router.get("/export", summary="Export products to CSV/Excel")

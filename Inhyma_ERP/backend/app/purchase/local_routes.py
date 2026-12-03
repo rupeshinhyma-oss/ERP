@@ -163,12 +163,18 @@ async def list_local_purchases(
     rules = await wf.load_status_rules(db, GROUP)
     base = select(LocalPurchase).where(LocalPurchase.deleted_at.is_(None))
 
-    tab_counts = {}
-    total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
-    tab_counts["all"] = {"count": int(total)}
+    grouped_rows = (
+        await db.execute(
+            select(LocalPurchase.status, func.count())
+            .where(LocalPurchase.deleted_at.is_(None))
+            .group_by(LocalPurchase.status)
+        )
+    ).all()
+    counts_by_status = {st_val: int(cnt_val or 0) for st_val, cnt_val in grouped_rows}
+    total = sum(counts_by_status.values())
+    tab_counts = {"all": {"count": total}}
     for st in rules:
-        n = (await db.execute(select(func.count()).select_from(base.where(LocalPurchase.status == st).subquery()))).scalar() or 0
-        tab_counts[st] = {"count": int(n)}
+        tab_counts[st] = {"count": counts_by_status.get(st, 0)}
 
     q = base
     if status_filter and status_filter.lower() != "all":

@@ -148,8 +148,21 @@ export function NotificationBell() {
   useEffect(() => {
     if (!userId) return;
     void pollUnreadCount();
-    const interval = setInterval(pollUnreadCount, 30000);
-    return () => clearInterval(interval);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void pollUnreadCount();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const interval = setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void pollUnreadCount();
+      }
+    }, 30000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(interval);
+    };
   }, [pollUnreadCount, userId]);
 
   // Load full notification list when opened
@@ -1403,7 +1416,7 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
       if (document.visibilityState !== "hidden") {
         void syncProfileNow(false);
       }
-    }, 15000);
+    }, 60000);
     return () => {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);

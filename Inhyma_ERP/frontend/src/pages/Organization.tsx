@@ -66,7 +66,7 @@ function DetailItem({
 function OrganizationDetailSkeleton() {
   return (
     <div className="card">
-      <div className="detail-grid">
+      <div className="detail-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
         {Array.from({ length: 10 }).map((_, i) => (
           <div key={i}>
             <div className="label"><div className="skeleton-line" style={{ width: "80px", height: "12px", marginBottom: "4px" }} /></div>
@@ -75,7 +75,7 @@ function OrganizationDetailSkeleton() {
         ))}
       </div>
       <div className="section-title">Address</div>
-      <div className="detail-grid">
+      <div className="detail-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
         <div style={{ gridColumn: "1 / -1" }}>
           <div className="label"><div className="skeleton-line" style={{ width: "60px", height: "12px", marginBottom: "4px" }} /></div>
           <div className="value"><div className="skeleton-line" style={{ width: "80%", height: "16px" }} /></div>
@@ -343,7 +343,8 @@ export function OrganizationPage() {
   const editPreviewSrc = pendingLogoPreview || (hasStoredLogo ? activeLogoSrc : null);
 
   return (
-    <AppShell activeKey="organization">
+    <AppShell activeKey="organization" pageClassName="mob-fix-organization">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-organization .main-column { max-width: calc(100vw - 72px); } }`}</style>
       <main className="page">
         <Breadcrumb trail={["Settings", "ERP Settings"]} />
         <div className="page-header">
@@ -366,7 +367,7 @@ export function OrganizationPage() {
 
         {!editing && org && (
           <div className="card">
-            <div className="detail-grid">
+            <div className="detail-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
               <DetailItem label="Company Name" value={org.company_name} />
               <DetailItem label="Legal Name" value={org.legal_name} />
               <DetailItem label="Email" value={org.email} />
@@ -379,7 +380,7 @@ export function OrganizationPage() {
               <DetailItem label="Status" value={statusLabel} />
             </div>
             <div className="section-title">Address</div>
-            <div className="detail-grid">
+            <div className="detail-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
               <DetailItem label="Address" value={org.address} fullWidth />
               <DetailItem label="City" value={org.city} />
               <DetailItem label="State" value={org.state} />
@@ -387,7 +388,7 @@ export function OrganizationPage() {
               <DetailItem label="Postal Code" value={org.postal_code} />
             </div>
             <div className="section-title">Other</div>
-            <div className="detail-grid">
+            <div className="detail-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
               <DetailItem label="Business Hours" value={org.business_hours} />
             </div>
 
@@ -413,6 +414,7 @@ export function OrganizationPage() {
                 style={{
                   position: "relative",
                   width: "200px",
+                  maxWidth: "100%",
                   height: "90px",
                   borderRadius: "10px",
                   border: "1.5px solid #cbd5e1",
@@ -444,7 +446,7 @@ export function OrganizationPage() {
               </div>
 
               {/* Logo Info & Actions */}
-              <div style={{ flex: 1, minWidth: "260px" }}>
+              <div style={{ flex: "1 1 200px", minWidth: 0, maxWidth: "100%" }}>
                 <div style={{ fontSize: "13px", color: "#64748b", marginBottom: "14px", fontWeight: 500 }}>
                   Max 5 MB
                 </div>
@@ -512,7 +514,7 @@ export function OrganizationPage() {
         {editing && (
           <div className="card">
             <form onSubmit={handleSubmit}>
-              <div className="form-grid">
+              <div className="form-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
                 <TextField id="company_name" label="Company name *" required maxLength={200} value={form.company_name} onChange={(v) => setField("company_name", v)} />
                 <TextField id="legal_name" label="Legal name" maxLength={200} value={form.legal_name} onChange={(v) => setField("legal_name", v)} />
                 <TextField id="email" label="Email" type="email" value={form.email} onChange={(v) => setField("email", v)} />
@@ -529,7 +531,7 @@ export function OrganizationPage() {
               </div>
 
               <TextAreaField id="address" label="Address" value={form.address} onChange={(v) => setField("address", v)} />
-              <div className="form-grid">
+              <div className="form-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))" }}>
                 <TextField id="city" label="City" maxLength={100} value={form.city} onChange={(v) => setField("city", v)} />
                 <TextField id="state" label="State" maxLength={100} value={form.state} onChange={(v) => setField("state", v)} />
                 <TextField id="country" label="Country" maxLength={100} value={form.country} onChange={(v) => setField("country", v)} />
@@ -584,6 +586,7 @@ export function OrganizationPage() {
                   <div
                     style={{
                       width: "180px",
+                      maxWidth: "100%",
                       height: "85px",
                       borderRadius: "10px",
                       border: "1.5px solid #cbd5e1",
@@ -615,7 +618,7 @@ export function OrganizationPage() {
                   </div>
 
                   {/* Dropzone text & buttons */}
-                  <div style={{ flex: 1, minWidth: "220px" }}>
+                  <div style={{ flex: "1 1 200px", minWidth: 0, maxWidth: "100%" }}>
                     <div style={{ fontSize: "13px", color: "#64748b", marginBottom: "14px", fontWeight: 500 }}>
                       Max 5 MB
                     </div>

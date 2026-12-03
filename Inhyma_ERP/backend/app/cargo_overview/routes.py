@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import date
 from typing import Any
 
@@ -130,20 +132,32 @@ async def list_cargo_overviews(
     stage: CargoStageLiteral = Query(default="all", description="Filter by stage: pending | cleared | all"),
     warehouse: str | None = Query(default=None),
     search: str | None = Query(default=None),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int | None = Query(default=None, ge=1, le=500),
     current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
     service: CargoOverviewService = Depends(get_cargo_overview_service),
-) -> dict[str, Any]:
-    res = await service.list_overviews(stage=stage, warehouse=warehouse, search=search)
-    payload = res.model_dump(mode="json")
+) -> Response:
     access = _section_access(current_user)
-    if not all(access.values()):
-        for item in payload.get("items", []):
-            _redact_item_dict(item, access)
-    return build_success_response(
+    payload = await service.list_overviews_payload(
+        stage=stage,
+        warehouse=warehouse,
+        search=search,
+        page=page,
+        page_size=page_size,
+        include_finance=access["finance"],
+        include_gallery=access["gallery"],
+        include_cargo_status=access["cargo_status"],
+        include_product_summary=access["product_summary"],
+    )
+    envelope = build_success_response(
         data=payload,
         message="Cargo overviews fetched successfully.",
         request_id=_rid(request),
     )
+    raw_json = await asyncio.to_thread(
+        lambda: json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    )
+    return Response(content=raw_json, media_type="application/json")
 
 
 @router.get("/export", summary="Export Cargo Overview list as CSV")
