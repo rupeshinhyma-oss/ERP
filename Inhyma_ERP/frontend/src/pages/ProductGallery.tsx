@@ -575,40 +575,6 @@ export function ProductGalleryPage() {
           >
             📦 Product Photos ({allProductMediaCount})
           </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setGalleryTab("suppliers")}
-            style={{
-              background: galleryTab === "suppliers" ? "#0061f2" : "#ffffff",
-              color: galleryTab === "suppliers" ? "#ffffff" : "#475569",
-              border: galleryTab === "suppliers" ? "none" : "1px solid #cbd5e0",
-              borderRadius: "6px",
-              padding: "8px 16px",
-              fontWeight: 600,
-              fontSize: "13.5px",
-              cursor: "pointer",
-            }}
-          >
-            🏭 Supplier Visit Photos ({allSupplierMediaCount})
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setGalleryTab("quotations")}
-            style={{
-              background: galleryTab === "quotations" ? "#0061f2" : "#ffffff",
-              color: galleryTab === "quotations" ? "#ffffff" : "#475569",
-              border: galleryTab === "quotations" ? "none" : "1px solid #cbd5e0",
-              borderRadius: "6px",
-              padding: "8px 16px",
-              fontWeight: 600,
-              fontSize: "13.5px",
-              cursor: "pointer",
-            }}
-          >
-            📄 Supplier Quotation Sheets / PDFs ({quotationDocs.length})
-          </button>
         </div>
 
         <div

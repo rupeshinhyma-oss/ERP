@@ -536,8 +536,8 @@ Manage complete vendor team directory:
 
 ### Visual Elements & Actions
 1. **View Tabs:**
-   - 📦 **Product Catalog Media Tab:** Visual card grid of all products with image galleries.
-   - 🏭 **Supplier Factory Media Tab:** Visual card grid of vendor factory inspection photos & videos.
+   - 🌐 **All Combined Media:** Unified card grid of combined gallery media.
+   - 📦 **Product Photos:** Visual card grid of all products with image galleries. *(Dedicated `Supplier Visit Photos` and `Supplier Quotation Sheets / PDFs` filter tab buttons are removed from Inhyma ERP.)*
 2. **Filters & Search:** Category, Sub-Category, Supplier, Country, Status, and Keyword search.
 3. **Product Media Card:**
    - Cover Photo thumbnail with total photo count badge (e.g. `🖼️ 6 Photos`).
