@@ -109,18 +109,14 @@ function RolesTableSkeletonRows({ count = 6 }: { count?: number }) {
 export function RbacPage() {
   const { hasPermission } = useAuth();
   const showToast = useToast();
-  const canManage = hasPermission("roles_permissions.action");
-  const canCreateRole = hasPermission("roles_permissions.create");
-  const canBulkDeleteRoles = hasPermission("roles_permissions.bulk_action");
-  // The role-detail modal below is shared by both the "+ ADD NEW" (create)
-  // and per-row "View"/edit flows: handleSaveRoleView() branches internally
-  // into POST /rbac/roles (needs roles_permissions.create) when opened fresh,
-  // or PATCH /rbac/roles/{id} (needs roles_permissions.action) when opened on
-  // an existing role. The backend enforces the real, specific permission on
-  // each of those two endpoints regardless of what the frontend shows; this
-  // combined flag just decides whether to show the editable fields/Save
-  // button at all, for either case.
-  const canManageOrCreate = canManage || canCreateRole;
+  const canManageAll = hasPermission("roles_permissions.manage");
+  const canViewRoles = canManageAll || hasPermission("roles_permissions.view");
+  const canManage = canManageAll || hasPermission("roles_permissions.action");
+  const canCreateRole = canManageAll || hasPermission("roles_permissions.create");
+  const canDeleteRoles = canManageAll || hasPermission("roles_permissions.delete");
+  const canCloneRoles = canManageAll || hasPermission("roles_permissions.clone");
+  const canAccessUserLookup =
+    canViewRoles || canManage || canCreateRole || canDeleteRoles || canCloneRoles || hasPermission("user.view");
 
   const [allPermissions, setAllPermissions] = useState<Permission[]>([]);
   const [allRoles, setAllRoles] = useState<Role[]>([]);
@@ -236,13 +232,17 @@ export function RbacPage() {
   }, []);
 
   const loadUsers = useCallback(async () => {
+    if (!canAccessUserLookup) {
+      setAllUsers([]);
+      return;
+    }
     try {
-      const res = await apiGet<ItemsPage<User>>("/users?page_size=200");
+      const res = await apiGet<ItemsPage<User>>("/rbac/users/lookup");
       setAllUsers(res.data.items || []);
     } catch (err) {
       setError(err);
     }
-  }, []);
+  }, [canAccessUserLookup]);
 
   const refreshPermissionsCatalog = useCallback(async () => {
     try {
@@ -1090,7 +1090,7 @@ export function RbacPage() {
                       label="Department Name *"
                       value={roleName}
                       onChange={setRoleName}
-                      readOnly={!canManageOrCreate || viewingRole.is_system}
+                      readOnly={!(viewingRole.id ? canManage : canCreateRole) || viewingRole.is_system}
                     />
                     {viewingRole.is_system && (
                       <span className="muted" style={{ fontSize: "12px", marginTop: "4px", display: "block" }}>
@@ -1104,7 +1104,7 @@ export function RbacPage() {
                       label="Description"
                       value={roleDescription}
                       onChange={setRoleDescription}
-                      readOnly={!canManageOrCreate}
+                      readOnly={!(viewingRole.id ? canManage : canCreateRole)}
                     />
                   </div>
                   <div className="field" style={{ marginTop: "14px" }}>
@@ -1113,7 +1113,7 @@ export function RbacPage() {
                       label="Department Code"
                       value={roleCode}
                       onChange={setRoleCode}
-                      readOnly={!canManageOrCreate}
+                      readOnly={!(viewingRole.id ? canManage : canCreateRole)}
                       placeholder="e.g. SALES"
                     />
                     <span className="muted" style={{ fontSize: "12px", marginTop: "4px", display: "block" }}>
@@ -1154,7 +1154,7 @@ export function RbacPage() {
                                 }}
                               >
                                 <span>🏢 {roleDisplayName(p.name)} {p.code ? `(${p.code})` : ""}</span>
-                                {canManageOrCreate && (
+                                {canManage && (
                                   <button
                                     type="button"
                                     onClick={() => handleRemoveParentDepartment(p.id)}
@@ -1183,7 +1183,7 @@ export function RbacPage() {
                           </p>
                         )}
 
-                        {canManageOrCreate && (
+                        {canManage && (
                           <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                             <select
                               id="add-parent-to-role-select"
@@ -1242,7 +1242,7 @@ export function RbacPage() {
                         id="role-parent-input"
                         value={roleParentId}
                         onChange={(e) => setRoleParentId(e.target.value)}
-                        disabled={!canManageOrCreate}
+                        disabled={!canCreateRole}
                       >
                         <option value="">-- None (top-level) --</option>
                         {allRoles
@@ -1277,7 +1277,7 @@ export function RbacPage() {
                       to a manager below to set what they can do specifically.
                     </p>
 
-                    {canManageOrCreate && (
+                    {canManage && (
                       <div style={{ display: "flex", gap: "8px", marginBottom: "16px", alignItems: "center", width: "100%" }}>
                         <select
                           id="add-manager-to-role-select"
@@ -1385,7 +1385,7 @@ export function RbacPage() {
                                   </div>
                                 </div>
                                 <div style={{ display: "flex", gap: "6px", flexShrink: 0, marginLeft: "8px" }}>
-                                  {canManageOrCreate && (
+                                  {canManage && (
                                     <button
                                       type="button"
                                       className="btn btn-small"
@@ -1405,7 +1405,7 @@ export function RbacPage() {
                                       🔑 Edit permissions
                                     </button>
                                   )}
-                                  {canManageOrCreate && (
+                                  {canManage && (
                                     <button
                                       type="button"
                                       className="btn btn-small"
@@ -1457,7 +1457,7 @@ export function RbacPage() {
                       </span>
                     </div>
 
-                    {canManageOrCreate && (
+                    {canManage && (
                       <div style={{ display: "flex", gap: "8px", marginBottom: "16px", alignItems: "center", width: "100%" }}>
                         <select
                           id="add-user-to-role-select"
@@ -1580,7 +1580,7 @@ export function RbacPage() {
                                     </div>
                                   </div>
                                 </div>
-                                {canManageOrCreate && (
+                                {canManage && (
                                   <button
                                     type="button"
                                     className="btn btn-small"
@@ -1650,7 +1650,7 @@ export function RbacPage() {
                       <strong>{roleDisplayName(viewingRole.name)}</strong>.
                     </p>
 
-                    {canManageOrCreate && (
+                    {canManage && (
                       <div style={{ display: "flex", gap: "8px", marginBottom: "16px", alignItems: "center", width: "100%" }}>
                         <select
                           id="add-child-to-role-select"
@@ -1794,7 +1794,7 @@ export function RbacPage() {
                                   >
                                     View
                                   </button>
-                                  {canManageOrCreate && (
+                                  {canManage && (
                                     <button
                                       type="button"
                                       className="btn btn-small"
@@ -2049,7 +2049,7 @@ export function RbacPage() {
                     + ADD NEW
                   </button>
                 )}
-                {canBulkDeleteRoles && (
+                {canDeleteRoles && (
                   <button
                     type="button"
                     className="btn btn-bulk-actions"
@@ -2097,7 +2097,7 @@ export function RbacPage() {
                     {bulkDeleting ? "Deleting…" : "DELETE"}
                   </button>
                 )}
-                {canCreateRole && (
+                {canCloneRoles && (
                   <button
                     type="button"
                     className="btn btn-secondary"
@@ -2143,27 +2143,31 @@ export function RbacPage() {
                 <table>
                   <thead>
                     <tr>
-                      <th style={{ width: "40px", textAlign: "center" }}>
-                        <input
-                          type="checkbox"
-                          checked={
-                            selectableRoles.length > 0 && selectedRoleIds.length === selectableRoles.length
-                          }
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedRoleIds(selectableRoles.map((r) => r.id));
-                            } else {
-                              setSelectedRoleIds([]);
+                      {canDeleteRoles && (
+                        <th style={{ width: "40px", textAlign: "center" }}>
+                          <input
+                            type="checkbox"
+                            checked={
+                              selectableRoles.length > 0 && selectedRoleIds.length === selectableRoles.length
                             }
-                          }}
-                        />
-                      </th>
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedRoleIds(selectableRoles.map((r) => r.id));
+                              } else {
+                                setSelectedRoleIds([]);
+                              }
+                            }}
+                          />
+                        </th>
+                      )}
                       <th style={{ width: "80px" }}>
                         Sr. No. <span style={{ fontSize: "10px" }}>▾</span>
                       </th>
                       <th>Name</th>
                       <th>Created</th>
-                      <th style={{ textAlign: "center", width: "80px" }}>Action</th>
+                      {(canManage || canDeleteRoles) && (
+                        <th style={{ textAlign: "center", width: "80px" }}>Action</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -2176,7 +2180,7 @@ export function RbacPage() {
                           const isSelected = selectedRoleIds.includes(role.id);
                           const isReserved = RESERVED_ROLE_NAMES.has(role.name);
                           const isSystem = Boolean(role.is_system) || isReserved;
-                          const canDeleteThisRole = canManage && !isSystem;
+                          const canDeleteThisRole = canDeleteRoles && !isSystem;
                           const formattedCreated = formatRoleCreatedAt(
                             (role as unknown as Record<string, unknown>).created_at
                           );
@@ -2188,34 +2192,35 @@ export function RbacPage() {
                               label: "📝 View",
                               onClick: () => openRoleView(role),
                             });
-
-                            if (canDeleteThisRole) {
-                              rowActions.push({
-                                key: "delete",
-                                label: deleteImpactLoading ? "🗑️ Checking…" : "🗑️ Delete",
-                                danger: true,
-                                onClick: () => handleDeleteRole(role.id, role.name),
-                              });
-                            }
+                          }
+                          if (canDeleteThisRole) {
+                            rowActions.push({
+                              key: "delete",
+                              label: deleteImpactLoading ? "🗑️ Checking…" : "🗑️ Delete",
+                              danger: true,
+                              onClick: () => handleDeleteRole(role.id, role.name),
+                            });
                           }
 
                           return (
                             <tr key={role.id}>
-                              <td style={{ textAlign: "center" }}>
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  disabled={isReserved}
-                                  title={isReserved ? "System departments cannot be deleted." : undefined}
-                                  onChange={(e) => {
-                                    if (e.target.checked) {
-                                      setSelectedRoleIds((prev) => [...prev, role.id]);
-                                    } else {
-                                      setSelectedRoleIds((prev) => prev.filter((id) => id !== role.id));
-                                    }
-                                  }}
-                                />
-                              </td>
+                              {canDeleteRoles && (
+                                <td style={{ textAlign: "center" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    disabled={isReserved}
+                                    title={isReserved ? "System departments cannot be deleted." : undefined}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setSelectedRoleIds((prev) => [...prev, role.id]);
+                                      } else {
+                                        setSelectedRoleIds((prev) => prev.filter((id) => id !== role.id));
+                                      }
+                                    }}
+                                  />
+                                </td>
+                              )}
                               <td style={{ color: "#64748b" }}>{filteredRoles.length - idx}</td>
                               <td style={{ fontWeight: 600, color: "#1e293b" }}>
                                 {roleDisplayName(role.name)}
@@ -2237,17 +2242,23 @@ export function RbacPage() {
                                 )}
                               </td>
                               <td style={{ color: "#64748b", fontSize: "13px" }}>{formattedCreated}</td>
-                              <td style={{ textAlign: "center" }}>
-                                {canManage && rowActions.length > 0 ? (
-                                  <ActionDropdown items={rowActions} iconOnly={true} />
-                                ) : null}
-                              </td>
+                              {(canManage || canDeleteRoles) && (
+                                <td style={{ textAlign: "center" }}>
+                                  {rowActions.length > 0 ? (
+                                    <ActionDropdown items={rowActions} iconOnly={true} />
+                                  ) : null}
+                                </td>
+                              )}
                             </tr>
                           );
                         })
                     ) : (
                       <tr>
-                        <td colSpan={5} style={{ textAlign: "center", padding: "24px" }} className="muted">
+                        <td
+                          colSpan={3 + (canDeleteRoles ? 1 : 0) + (canManage || canDeleteRoles ? 1 : 0)}
+                          style={{ textAlign: "center", padding: "24px" }}
+                          className="muted"
+                        >
                           No Data
                         </td>
                       </tr>

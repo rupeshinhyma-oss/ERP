@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RbacPage } from "../Rbac";
 import { UsersPage } from "../Users";
-import { groupPermissionsByModule, groupPermissionsIntoNavSections, MODULE_NAMES } from "@/lib/permissionLabels";
+import { DEPRECATED_PERMISSION_CODES, groupPermissionsByModule, groupPermissionsIntoNavSections, MODULE_NAMES } from "@/lib/permissionLabels";
 import * as api from "@/lib/api";
 
 vi.mock("@/components/AppShell", () => ({
@@ -39,6 +39,7 @@ const MIXED_PERMS = [
   { id: "10", code: "feed.view", module: "feed", page: "feed", action: "view" },
   { id: "11", code: "supplier.view", module: "supplier", page: "suppliers", action: "view" },
   { id: "12", code: "user.view", module: "user", page: "users", action: "view" },
+  { id: "13", code: "user.create", module: "user", page: "users", action: "create" },
 ];
 
 const ROLES = [
@@ -65,7 +66,7 @@ describe("Inhyma RBAC left-sidebar navigation alignment", () => {
       if (url === "/rbac/permissions") return { data: MIXED_PERMS } as any;
       if (url === "/rbac/roles") return { data: ROLES } as any;
       if (url.startsWith("/rbac/roles/") && url.endsWith("/hierarchy")) return { data: { parents: [], children: [] } } as any;
-      if (url.startsWith("/users?")) return { data: { items: USERS, pagination: { page: 1, page_size: 50, total: 1, total_pages: 1 } } } as any;
+      if (url.startsWith("/users?") || url === "/rbac/users/lookup") return { data: { items: USERS, pagination: { page: 1, page_size: 50, total: 1, total_pages: 1 } } } as any;
       if (url === "/positions") return { data: [] } as any;
       if (url === "/rbac/users/u-1/effective-permissions") {
         return {
@@ -187,5 +188,7 @@ describe("Inhyma RBAC left-sidebar navigation alignment", () => {
       "Social Media",
       "Trash",
     ]);
+    expect(DEPRECATED_PERMISSION_CODES.has("user.create")).toBe(true);
+    expect(screen.queryByText("user.create")).toBeNull();
   });
 });

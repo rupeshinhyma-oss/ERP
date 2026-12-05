@@ -84,12 +84,70 @@ async def _user_ids_for_role(rbac_service: RBACService, role_id: uuid.UUID) -> l
 async def list_permissions(
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    _current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "user.action", "user.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("roles_permissions.view", "roles_permissions.manage", "user.action", "user.view")
+    ),
 ) -> dict:
     """List every permission in the system."""
     permissions = await rbac_service.list_permissions()
     data = [PermissionRead.model_validate(p).model_dump(mode="json") for p in permissions]
     return build_success_response(data=data, request_id=request.state.request_id)
+
+
+@router.get("/users/lookup", summary="Lightweight user directory lookup for Departments & Permissions")
+async def lookup_rbac_users(
+    request: Request,
+    rbac_service: RBACService = Depends(get_rbac_service),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "roles_permissions.view",
+            "roles_permissions.action",
+            "roles_permissions.manage",
+            "user.view",
+        )
+    ),
+) -> dict:
+    """Return minimal user fields + active role names for /rbac department member & manager panels."""
+    from datetime import date
+    from sqlalchemy import or_, select
+    from app.rbac.models import Role, RoleAssignmentStatus, UserRole
+    from app.users.repository import UserRepository
+
+    db = rbac_service.role_repository.session
+    users = await UserRepository(db).list_all()
+    user_ids = [u.id for u in users]
+    roles_by_user: dict[uuid.UUID, list[str]] = {}
+    if user_ids:
+        today = date.today()
+        roles_stmt = (
+            select(UserRole.user_id, Role.name)
+            .join(Role, Role.id == UserRole.role_id)
+            .where(
+                UserRole.user_id.in_(user_ids),
+                Role.deleted_at.is_(None),
+                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+            )
+        )
+        for uid, rname in (await db.execute(roles_stmt)).all():
+            roles_by_user.setdefault(uid, []).append(rname)
+
+    items = [
+        {
+            "id": str(u.id),
+            "username": u.username,
+            "display_name": u.display_name,
+            "full_name": u.full_name,
+            "email": u.email,
+            "manager_id": str(u.manager_id) if u.manager_id else None,
+            "roles": roles_by_user.get(u.id) or ["user"],
+            "is_active": u.is_active,
+            "status": u.status.value if hasattr(u.status, "value") else str(u.status),
+        }
+        for u in users
+    ]
+    return build_success_response(data={"items": items, "total": len(items)}, request_id=request.state.request_id)
 
 
 @router.get("/technicians/lookup", summary="List active Technician department users (authenticated)")
@@ -109,7 +167,7 @@ async def create_role(
     payload: RoleCreate,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.create")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.create", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Create a new role/department, optionally granting it an initial set of permission codes."""
@@ -143,7 +201,7 @@ async def create_role(
 async def list_roles(
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    _current_user: CurrentUser = Depends(require_permission("roles_permissions.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "roles_permissions.manage")),
 ) -> dict:
     """List every role, with each role's granted permission codes expanded."""
     roles = await rbac_service.list_roles()
@@ -156,7 +214,7 @@ async def get_role(
     role_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    _current_user: CurrentUser = Depends(require_permission("roles_permissions.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "roles_permissions.manage")),
 ) -> dict:
     """Fetch a single role, with its granted permission codes expanded."""
     role = await rbac_service.get_role_or_raise(role_id)
@@ -170,7 +228,7 @@ async def update_role(
     payload: RoleUpdate,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Update a role's name/description. System roles cannot be renamed."""
@@ -206,7 +264,7 @@ async def get_role_hierarchy(
     role_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.view")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "roles_permissions.manage")),
 ) -> dict:
     hierarchy = await rbac_service.get_hierarchy(role_id)
     data = {
@@ -222,7 +280,7 @@ async def add_parent_department(
     payload: AddHierarchyLinkRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     hierarchy = await rbac_service.add_parent_department(child_id=role_id, parent_id=payload.department_id)
@@ -256,7 +314,7 @@ async def remove_parent_department(
     parent_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     hierarchy = await rbac_service.remove_parent_department(child_id=role_id, parent_id=parent_id)
@@ -290,7 +348,7 @@ async def add_child_department(
     payload: AddHierarchyLinkRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     hierarchy = await rbac_service.add_child_department(parent_id=role_id, child_id=payload.department_id)
@@ -324,7 +382,7 @@ async def remove_child_department(
     child_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     hierarchy = await rbac_service.remove_child_department(parent_id=role_id, child_id=child_id)
@@ -357,7 +415,9 @@ async def get_role_deletion_impact(
     role_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    _current_user: CurrentUser = Depends(require_permission("roles_permissions.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("roles_permissions.view", "roles_permissions.delete", "roles_permissions.manage")
+    ),
 ) -> dict:
     """
     Show how many users are currently assigned to a role, and who they are,
@@ -374,7 +434,7 @@ async def delete_role(
     role_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.delete", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """
@@ -416,7 +476,7 @@ async def delete_role_with_reassignment(
     payload: DeleteRoleRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.delete", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """
@@ -461,7 +521,7 @@ async def grant_permission(
     payload: GrantPermissionRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -496,7 +556,7 @@ async def revoke_permission(
     permission_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -531,7 +591,7 @@ async def set_role_permissions_bulk(
     payload: BulkRolePermissionsRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -568,7 +628,15 @@ async def list_user_permissions(
     user_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    _current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "user.action", "user.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "roles_permissions.view",
+            "roles_permissions.action",
+            "roles_permissions.manage",
+            "user.action",
+            "user.view",
+        )
+    ),
 ) -> dict:
     links = await rbac_service.list_user_permissions(user_id)
     data = [
@@ -587,7 +655,9 @@ async def assign_user_permission(
     payload: AssignUserPermissionRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -627,7 +697,9 @@ async def remove_user_permission(
     permission_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -665,7 +737,9 @@ async def set_user_permissions_bulk(
     payload: BulkUserPermissionsRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -706,7 +780,15 @@ async def get_user_effective_permissions(
     user_id: uuid.UUID,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    _current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "user.action", "user.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "roles_permissions.view",
+            "roles_permissions.action",
+            "roles_permissions.manage",
+            "user.action",
+            "user.view",
+        )
+    ),
 ) -> dict:
     data = await rbac_service.get_user_effective_permissions(user_id)
     return build_success_response(data=data, request_id=request.state.request_id)
@@ -718,7 +800,7 @@ async def clone_permission_set(
     payload: ClonePermissionSetRequest,
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.create")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.clone", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:

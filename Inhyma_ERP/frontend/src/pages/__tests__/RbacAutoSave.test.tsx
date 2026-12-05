@@ -76,7 +76,7 @@ describe("RBAC & Permission Overrides Auto-Save", () => {
       if (url.startsWith("/rbac/roles/") && url.endsWith("/hierarchy")) {
         return { data: { parents: [], children: [] } } as any;
       }
-      if (url.startsWith("/users?")) {
+      if (url.startsWith("/users?") || url === "/rbac/users/lookup") {
         return { data: { items: USERS, pagination: { page: 1, page_size: 50, total: 2, total_pages: 1 } } } as any;
       }
       if (url === "/positions") return { data: [] } as any;

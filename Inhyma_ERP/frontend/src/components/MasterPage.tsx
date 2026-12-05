@@ -176,6 +176,12 @@ export interface MasterPageProps<T extends MasterRecord> {
    */
   statusPermission?: string;
   /**
+   * Optional single permission code gating row actions (Edit, Delete, and
+   * Bulk Delete), e.g. "position.action", when a module consolidates update
+   * and delete under a unified Actions permission.
+   */
+  actionPermission?: string;
+  /**
    * When true, loads full catalog in-memory once and executes instant sub-millisecond
    * client-side search, multi-field filtering, and local pagination (0ms DataTables-style).
    */
@@ -538,6 +544,7 @@ export function MasterPage<T extends MasterRecord>({
   exportPermission,
   bulkActionPermission,
   statusPermission,
+  actionPermission,
   clientSideSearch = false,
   customSearchMatcher,
   onItemsLoaded,
@@ -551,8 +558,8 @@ export function MasterPage<T extends MasterRecord>({
 
   const canManageAll = hasPermission(`${permissionPrefix}.manage`);
   const canCreate = canManageAll || hasPermission(`${permissionPrefix}.create`);
-  const canUpdate = canManageAll || hasPermission(`${permissionPrefix}.update`);
-  const canDelete = canManageAll || hasPermission(`${permissionPrefix}.delete`);
+  const canUpdate = canManageAll || hasPermission(actionPermission || `${permissionPrefix}.update`);
+  const canDelete = canManageAll || hasPermission(actionPermission || `${permissionPrefix}.delete`);
   const canImport = canManageAll || hasPermission(`${permissionPrefix}.import`);
   const canExport = canManageAll || (exportPermission ? hasPermission(exportPermission) : hasPermission(`${permissionPrefix}.export`));
   const canBulkAction = canManageAll || (bulkActionPermission ? hasPermission(bulkActionPermission) : hasPermission(`${permissionPrefix}.bulk_action`));

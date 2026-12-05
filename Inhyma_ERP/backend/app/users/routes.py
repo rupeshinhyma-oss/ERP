@@ -33,7 +33,7 @@ from app.integration.jobs import enqueue_dispatch
 from app.integration.repository import IntegrationOutboxRepository
 from app.integration.service import IntegrationService
 from app.queue.service import QueueService
-from app.rbac.dependencies import get_rbac_service, require_permission
+from app.rbac.dependencies import get_rbac_service, require_any_permission, require_permission
 from app.rbac.repository import UserRoleRepository
 from app.rbac.service import RBACService
 from app.users.models import User
@@ -282,7 +282,7 @@ async def _publish_user_integration_event(
 async def create_user(
     payload: UserCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("user.create")),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Direct user creation is disabled. Users are provisioned centrally via ERP_Main."""
     raise ForbiddenException(
@@ -497,11 +497,16 @@ async def update_user(
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Update a user's non-credential profile fields."""
+    can_assign_dept_manager = (
+        ("roles_permissions.action" in current_user.permissions or "roles_permissions.manage" in current_user.permissions)
+        and payload.model_fields_set == {"manager_id"}
+    )
     can_manage_users = (
         current_user.is_super_admin
         or "*" in current_user.permissions
         or "user.action" in current_user.permissions
         or "user.update" in current_user.permissions
+        or can_assign_dept_manager
     )
     if current_user.id != user_id and not can_manage_users:
         from app.core.exceptions import ForbiddenException
@@ -707,7 +712,9 @@ async def assign_role(
     request: Request,
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("user.action", "roles_permissions.action", "roles_permissions.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
@@ -743,7 +750,9 @@ async def remove_role(
     request: Request,
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("user.action", "roles_permissions.action", "roles_permissions.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:

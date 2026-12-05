@@ -42,6 +42,14 @@ class PositionRepository(BaseRepository[Position]):
         """Return True if another (non-deleted) position already uses this name."""
         return await self.get_by_name(name, exclude_id=exclude_id) is not None
 
+    async def get_by_code(self, code: str, *, exclude_id: uuid.UUID | None = None) -> Position | None:
+        """Fetch the position with this code, if one exists."""
+        stmt = self._base_select().where(Position.code == code)
+        if exclude_id is not None:
+            stmt = stmt.where(Position.id != exclude_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def list_all(self) -> list[Position]:
         """Return every non-deleted position, ordered by name."""
         stmt = self._base_select().order_by(Position.name)

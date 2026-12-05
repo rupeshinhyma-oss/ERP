@@ -205,11 +205,11 @@ export function App() {
           <Route path="/trash" element={<HrmsRouteGuard permission="trash.view"><TrashPage /></HrmsRouteGuard>} />
           <Route path="/profile" element={<HrmsRouteGuard><ProfilePage /></HrmsRouteGuard>} />
           <Route path="/users" element={<HrmsRouteGuard permission="user.view"><UsersPage /></HrmsRouteGuard>} />
-          <Route path="/rbac" element={<HrmsRouteGuard anyPermissions={["roles_permissions.view", "roles_permissions.action"]}><RbacPage /></HrmsRouteGuard>} />
+          <Route path="/rbac" element={<HrmsRouteGuard anyPermissions={["roles_permissions.view", "roles_permissions.action", "roles_permissions.manage"]}><RbacPage /></HrmsRouteGuard>} />
           <Route path="/effective-permissions" element={<Navigate to="/rbac" replace />} />
           {/* Employee was merged into User -- /employees is now an alias for the same page. */}
           <Route path="/employees" element={<HrmsRouteGuard permission="user.view"><UsersPage /></HrmsRouteGuard>} />
-          <Route path="/positions" element={<HrmsRouteGuard permission="position.view"><PositionsPage /></HrmsRouteGuard>} />
+          <Route path="/positions" element={<HrmsRouteGuard anyPermissions={["position.view", "position.manage"]}><PositionsPage /></HrmsRouteGuard>} />
           <Route path="/companies" element={<HrmsRouteGuard anyPermissions={["company.view", "company.manage"]}><CompaniesPage /></HrmsRouteGuard>} />
           <Route path="/companies/add" element={<HrmsRouteGuard anyPermissions={["company.view", "company.create", "company.manage"]}><CompaniesPage defaultAdd={true} /></HrmsRouteGuard>} />
           <Route path="/companies/addedit" element={<HrmsRouteGuard anyPermissions={["company.view", "company.create", "company.update", "company.manage"]}><CompaniesPage defaultAdd={true} /></HrmsRouteGuard>} />

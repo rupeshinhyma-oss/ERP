@@ -1468,38 +1468,41 @@ A user may be assigned any number of Roles simultaneously (`POST /users/{id}/rol
 | **Users** | `GET` | `/api/v1/users` | List paginated users with search/sort | `user.read` |
 | **Users** | `GET` | `/api/v1/users/all` | List all users (unpaginated for manager lookups) | `user.read` |
 | **Users** | `GET` | `/api/v1/users/department-manager/{role_id}` | Get active manager for a department/role | `user.read` |
-| **Users** | `POST` | `/api/v1/users` | Create person record (login user or workforce member via `has_login`) | `user.create` |
+| **Users** | `POST` | `/api/v1/users` | Disabled (returns 403; users are provisioned centrally via `ERP_Main`; `user.create` removed in `d3d4e5f6a7b8`) | Authenticated (`403`) |
 | **Users** | `GET` | `/api/v1/users/{id}` | Inspect user details & roles | `user.read` |
 | **Users** | `PATCH` | `/api/v1/users/{id}` | Update user profile / reporting manager | `user.update` |
 | **Users** | `POST` | `/api/v1/users/{id}/reset-password` | Generate temporary login password | `user.reset_password` |
-| **Users** | `POST` | `/api/v1/users/{id}/roles` | Assign Role/Department (with assignment_type, is_primary, effective dates) | `user.action` |
+| **Users** | `POST` | `/api/v1/users/{id}/roles` | Assign Role/Department (with assignment_type, is_primary, effective dates) | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
 | **Users** | `POST` | `/api/v1/users/{id}/deactivate` | Deactivate a user, terminate all active sessions, and block login | `user.action` |
 | **Users** | `POST` | `/api/v1/users/{id}/activate` | Reactivate an inactive user, restoring login ability | `user.action` |
 | **Users** | `DELETE`| `/api/v1/users/{id}` | Permanently disabled (returns 400 Bad Request to preserve audit integrity) | `user.action` |
-| **RBAC** | `GET` | `/api/v1/rbac/roles` | List all Roles / Departments | `roles_permissions.view` |
-| **RBAC** | `POST` | `/api/v1/rbac/roles` | Create new Role / Department (with optional `code` and `parent_department_id`) | `roles_permissions.create` |
-| **RBAC** | `PATCH` | `/api/v1/rbac/roles/{id}` | Update Role name/description/code/parent (with cycle detection) | `roles_permissions.action` |
-| **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}` | Delete Role (with impact check) | `roles_permissions.action` |
-| **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/delete-with-reassignment` | Safe delete with user reassignment | `roles_permissions.action` |
-| **RBAC** | `GET` | `/api/v1/rbac/roles/{id}/hierarchy` | Fetch connected parent and child departments | `roles_permissions.view` |
-| **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/parents` | Link an additional parent department (with cycle check) | `roles_permissions.action` |
-| **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}/parents/{parent_id}` | Unlink a parent department | `roles_permissions.action` |
-| **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/children` | Link an additional child department (with cycle check) | `roles_permissions.action` |
-| **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}/children/{child_id}` | Unlink a child department | `roles_permissions.action` |
-| **RBAC** | `PUT` | `/api/v1/rbac/roles/{id}/permissions/bulk` | Atomically replace all direct permissions assigned to a Role / Department | `roles_permissions.action` |
-| **RBAC** | `GET` | `/api/v1/rbac/permissions` | List all system permission codes | `roles_permissions.view` |
-| **RBAC** | `PUT` | `/api/v1/rbac/users/{id}/permissions/bulk` | Save per-user direct permission overrides | `roles_permissions.action` |
-| **RBAC** | `GET` | `/api/v1/rbac/users/{id}/effective-permissions` | Compute effective user permissions | `roles_permissions.view` |
-| **Positions** | `GET/POST`| `/api/v1/positions` | Manage positions/designations | `position.*` |
-| **Positions** | `GET` | `/api/v1/positions/holders-for-user/{user_id}` | List position assignments held by a user | `position.view` |
-| **Positions** | `POST/DELETE`| `/api/v1/positions/assignments[/{id}]` | Assign/remove an employee's position assignment | `position.update` |
-| **Reporting** | `POST` | `/api/v1/reporting` | Create a reporting relationship (rejects self/circular reporting, 409) | `reporting.manage` |
-| **Reporting** | `GET` | `/api/v1/reporting/managers/{user_id}` | List managers for a user | `reporting.view` |
-| **Reporting** | `GET` | `/api/v1/reporting/direct-reports/{user_id}` | List direct reports for a user | `reporting.view` |
-| **Reporting** | `DELETE`| `/api/v1/reporting/{id}` | Remove a reporting relationship | `reporting.manage` |
-| **Reporting** | `POST` | `/api/v1/reporting/reassign-direct-reports/{manager_id}` | Move a manager's active direct reports to someone else | `reporting.manage` |
-| **Reporting** | `POST` | `/api/v1/reporting/set-manager/{employee_id}` | Set or move an employee's primary manager (drag-and-drop org chart) | `reporting.manage` |
-| **Reporting** | `GET` | `/api/v1/reporting/org-chart` | Dynamic organization chart data (active PRIMARY_REPORTING edges) | `reporting.view` |
+| **RBAC** | `GET` | `/api/v1/rbac/roles` | List all Roles / Departments | `roles_permissions.view` \| `roles_permissions.manage` |
+| **RBAC** | `GET` | `/api/v1/rbac/users/lookup` | Lightweight user lookup for `/rbac` member/manager panels (avoids `user.view` requirement) | `roles_permissions.view` \| `roles_permissions.action` \| `roles_permissions.manage` \| `user.view` |
+| **RBAC** | `POST` | `/api/v1/rbac/roles` | Create new Role / Department (`+ ADD NEW`) | `roles_permissions.create` \| `roles_permissions.manage` |
+| **RBAC** | `PATCH` | `/api/v1/rbac/roles/{id}` | Update Role name/description/code/parent (with cycle detection) | `roles_permissions.action` \| `roles_permissions.manage` |
+| **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}` | Delete Role (selection checkboxes, bulk `DELETE`, and row Delete action) | `roles_permissions.delete` \| `roles_permissions.manage` |
+| **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/delete-with-reassignment` | Safe delete with user reassignment | `roles_permissions.delete` \| `roles_permissions.manage` |
+| **RBAC** | `POST` | `/api/v1/rbac/clone-permissions` | Clone permission set between departments (`Clone Department Permissions`) | `roles_permissions.clone` \| `roles_permissions.manage` |
+| **RBAC** | `GET` | `/api/v1/rbac/roles/{id}/hierarchy` | Fetch connected parent and child departments | `roles_permissions.view` \| `roles_permissions.manage` |
+| **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/parents` | Link an additional parent department (with cycle check) | `roles_permissions.action` \| `roles_permissions.manage` |
+| **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}/parents/{parent_id}` | Unlink a parent department | `roles_permissions.action` \| `roles_permissions.manage` |
+| **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/children` | Link an additional child department (with cycle check) | `roles_permissions.action` \| `roles_permissions.manage` |
+| **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}/children/{child_id}` | Unlink a child department | `roles_permissions.action` \| `roles_permissions.manage` |
+| **RBAC** | `PUT` | `/api/v1/rbac/roles/{id}/permissions/bulk` | Atomically replace all direct permissions assigned to a Role / Department | `roles_permissions.action` \| `roles_permissions.manage` |
+| **RBAC** | `GET` | `/api/v1/rbac/permissions` | List all system permission codes | `roles_permissions.view` \| `roles_permissions.manage` \| `user.action` \| `user.view` |
+| **RBAC** | `PUT` | `/api/v1/rbac/users/{id}/permissions/bulk` | Save per-user direct permission overrides | `roles_permissions.action` \| `roles_permissions.manage` \| `user.action` |
+| **RBAC** | `GET` | `/api/v1/rbac/users/{id}/effective-permissions` | Compute effective user permissions | `roles_permissions.view` \| `roles_permissions.action` \| `roles_permissions.manage` \| `user.action` \| `user.view` |
+| **Positions** | `GET/POST`| `/api/v1/positions` | List (`position.view | position.manage`) / Create (`position.create | position.manage`) positions | `position.view` / `position.create` / `position.manage` |
+| **Positions** | `GET/POST`| `/api/v1/positions/export`, `/import` | Export CSV/Excel (`position.export | position.manage`) & bulk import (`position.import | position.manage`) | `position.export` / `position.import` / `position.manage` |
+| **Positions** | `GET` | `/api/v1/positions/holders-for-user/{user_id}` | List position assignments held by a user | `position.view | position.manage` |
+| **Positions** | `PATCH/POST/DELETE`| `/api/v1/positions/{id}`, `/activate`, `/deactivate`, `/assignments[/{id}]` | Edit, delete, status toggle & employee assignment management (`activate`/`deactivate` also accept `position.bulk_action`) | `position.action | position.manage` |
+| **Reporting** | `POST` | `/api/v1/reporting` | Create a reporting relationship (rejects self/circular reporting, 409) | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `GET` | `/api/v1/reporting/managers/{user_id}` | List managers for a user (`Users.tsx` profile drawer) | `user.view` \| `user.action` |
+| **Reporting** | `GET` | `/api/v1/reporting/direct-reports/{user_id}` | List direct reports for a user (`Users.tsx` profile drawer) | `user.view` \| `user.action` |
+| **Reporting** | `DELETE`| `/api/v1/reporting/{id}` | Remove a reporting relationship | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `POST` | `/api/v1/reporting/reassign-direct-reports/{manager_id}` | Move a manager's active direct reports to someone else | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `POST` | `/api/v1/reporting/set-manager/{employee_id}` | Set or move an employee's primary manager | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `GET` | `/api/v1/reporting/org-chart` | Dynamic organization chart data (active PRIMARY_REPORTING edges) | `user.view` \| `user.action` |
 | **Masters** | `GET/POST`| `/api/v1/masters/brands` | Manage product brands | `brand.*` |
 | **Masters** | `GET/POST`| `/api/v1/masters/categories` | Manage product categories | `category.*` |
 | **Masters** | `GET/POST`| `/api/v1/masters/subcategories` | Manage product sub-categories | `subcategory.*` |

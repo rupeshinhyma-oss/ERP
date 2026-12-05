@@ -59,7 +59,6 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     # (code, module, page, action, scope, description)
     # Users
     ("user.view", "user", "users", "view", "ALL", "View user accounts; use search and the Active/Inactive tabs."),
-    ("user.create", "user", "users", "create", "ALL", "Create user accounts."),
     ("user.action", "user", "users", "manage", "ALL", "Use the Actions menu on a user row: view details, edit profile, reset password, assign role, permission overrides, activate/deactivate, suspend/unsuspend, unlock, force logout, and delete."),
     # HRMS Module
     ("hrms.view", "hrms", "hrms", "view", "ALL", "View HRMS modules: Attendance, Leave, Expenses, Site Visit, Payroll, Setup."),
@@ -89,14 +88,14 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     # "roles_permissions.*" permissions below via the same "Departments &
     # Permissions" screen. There is no separate orgdepartment.* permission
     # family anymore.
-    # Positions / Designations (Organization/Employee/IAM upgrade).
+    # Positions / Designations (Organization/Employee/IAM upgrade; 7-permission set).
     ("position.view", "position", "positions", "view", "ALL", "View positions/designations and their assigned employees."),
-    ("position.create", "position", "positions", "create", "ALL", "Create positions/designations."),
-    ("position.update", "position", "positions", "update", "ALL", "Edit positions, and manage employee position assignments."),
-    ("position.delete", "position", "positions", "delete", "ALL", "Delete positions/designations."),
-    # Reporting Structure / Org Chart (Organization/Employee/IAM upgrade).
-    ("reporting.view", "reporting", "org-chart", "view", "ALL", "View reporting relationships and the organization chart."),
-    ("reporting.manage", "reporting", "org-chart", "manage", "ALL", "Create, change, or remove employee reporting relationships."),
+    ("position.create", "position", "positions", "create", "ALL", "Create positions/designations (+ Add New)."),
+    ("position.import", "position", "positions", "import", "ALL", "Download sample template and import positions/designations."),
+    ("position.export", "position", "positions", "export", "ALL", "Export positions/designations to CSV/Excel."),
+    ("position.bulk_action", "position", "positions", "bulk_action", "ALL", "Show selection checkboxes and Bulk Actions on Positions."),
+    ("position.action", "position", "positions", "action", "ALL", "Edit, delete, toggle status, and manage employee assignments on Positions."),
+    ("position.manage", "position", "positions", "manage", "ALL", "Full administrative control over Positions & Designations."),
     # Organization Settings (Super Admin system-level)
     ("organization.manage", "organization", "organization", "manage", "ALL", "View and manage system organization profile."),
     # Organization List (Configurations > Organization List; distinct page from
@@ -123,10 +122,12 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     # on that frontend-only gate. Adding real permissions here, enforced on
     # the backend, is what actually makes this page grantable to a
     # non-super-admin role for the first time.
-    ("roles_permissions.view", "roles_permissions", "rbac", "view", "ALL", "View roles and their permission assignments."),
-    ("roles_permissions.create", "roles_permissions", "rbac", "create", "ALL", "Create a new role (+ ADD NEW), including via Clone Role Permissions."),
-    ("roles_permissions.action", "roles_permissions", "rbac", "manage", "ALL", "Per-role actions: delete a single role, grant/revoke a permission on a role, and manage a user's individual permission overrides."),
-    ("roles_permissions.bulk_action", "roles_permissions", "rbac", "manage", "ALL", "Bulk-delete selected roles (the green DELETE button)."),
+    ("roles_permissions.view", "roles_permissions", "rbac", "view", "ALL", "View departments and their permission assignments."),
+    ("roles_permissions.create", "roles_permissions", "rbac", "create", "ALL", "Create a new department (+ ADD NEW)."),
+    ("roles_permissions.delete", "roles_permissions", "rbac", "delete", "ALL", "Delete departments (selection checkboxes, bulk DELETE, and row Delete action)."),
+    ("roles_permissions.clone", "roles_permissions", "rbac", "clone", "ALL", "Clone permissions between departments (Clone Department Permissions)."),
+    ("roles_permissions.action", "roles_permissions", "rbac", "action", "ALL", "Edit department details, hierarchy, members, permissions, and manager overrides."),
+    ("roles_permissions.manage", "roles_permissions", "rbac", "manage", "ALL", "Full administrative control over Departments & Permissions."),
     # Suppliers
     ("supplier.view", "supplier", "suppliers", "view", "ALL", "View the supplier list and contacts; use search, filters, and the Active/Inactive tabs."),
     ("supplier.create", "supplier", "suppliers", "create", "ALL", "Show + ADD NEW button and create suppliers via the Add Supplier form."),
@@ -605,7 +606,6 @@ TECHNICIAN_ROLE_NAME = "technician"
 # more privileged is granted explicitly by an administrator via the Roles &
 # Permissions screen.
 USER_ROLE_PERMISSION_CODES: list[str] = [
-    "reporting.view",
     "country.view",
     "state.view",
     "district.view",

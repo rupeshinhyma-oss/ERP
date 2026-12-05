@@ -313,6 +313,21 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "importpurchase.close": "Action: Close (Closed Stage)",
   "importpurchase.delete": "Action: Delete",
   "importpurchase.manage": "Manage All",
+  // Departments & Permissions (6-permission model)
+  "roles_permissions.view": "View",
+  "roles_permissions.create": "Add New",
+  "roles_permissions.delete": "Delete",
+  "roles_permissions.clone": "Clone Department Permissions",
+  "roles_permissions.action": "Action",
+  "roles_permissions.manage": "Manage All",
+  // Positions (7-permission model)
+  "position.view": "View",
+  "position.create": "Add New",
+  "position.import": "Import + Sample",
+  "position.export": "Export",
+  "position.bulk_action": "Bulk Actions",
+  "position.action": "Actions",
+  "position.manage": "Manage All",
   // Suppliers
   "supplier.view": "View",
   "supplier.create": "+ Add New (Create)",
@@ -392,6 +407,12 @@ export function friendlyPermissionLabel(code: string): string {
  * and group selectors without destructively deleting legacy DB rows.
  */
 export const DEPRECATED_PERMISSION_CODES = new Set<string>([
+  "user.create",
+  "position.update",
+  "position.delete",
+  "roles_permissions.bulk_action",
+  "reporting.view",
+  "reporting.manage",
   "report.view",
   "financial_planning.pending.view",
   "task.organization_view",
@@ -463,7 +484,7 @@ export const NAV_PERMISSION_SECTIONS: NavPermissionSection[] = [
     ],
   },
   { id: "hrms", title: "HRMS", modules: ["hrms"] },
-  { id: "user_management", title: "USER MANAGEMENT", modules: ["user", "position", "roles_permissions", "reporting"] },
+  { id: "user_management", title: "USER MANAGEMENT", modules: ["user", "position", "roles_permissions"] },
   {
     id: "settings_masters",
     title: "SETTINGS — MASTERS",
@@ -502,6 +523,7 @@ const _SEMANTIC_LAST_SEGMENT_RANK: Record<string, number> = {
   read: 0,
   create: 2,
   quick_add: 2,
+  clone: 3,
   import: 3,
   export: 3,
   bulk_action: 3,

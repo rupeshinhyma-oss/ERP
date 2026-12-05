@@ -13,7 +13,15 @@ import uuid
 from typing import Any
 
 from app.common.list_query import ListQueryParams
-from app.core.exceptions import ConflictException, NotFoundException
+from app.core.exceptions import BadRequestException, ConflictException, NotFoundException
+from app.masters.import_export import (
+    ImportSummary,
+    build_csv_export,
+    build_excel_export,
+    model_to_dict,
+    parse_rows_from_file,
+    run_import,
+)
 from app.org_structure.assignments_repository import EmployeePositionAssignmentRepository
 from app.org_structure.repository import PositionRepository
 from app.org_structure.models import EmployeePositionAssignment, OrgRecordStatus, Position, PositionAssignmentType
@@ -113,6 +121,68 @@ class PositionService:
         position = await self.get_by_id_or_raise(position_id)
         await self.repository.update(position, status=OrgRecordStatus.INACTIVE)
         return position
+
+    # --- Import / Export ------------------------------------------------------------
+    async def import_file(self, filename: str, raw_bytes: bytes) -> ImportSummary:
+        """Validate and import positions from an uploaded CSV/XLSX file."""
+        rows = parse_rows_from_file(filename, raw_bytes)
+
+        def _validate_row(raw_row: dict[str, str], row_number: int) -> dict[str, Any]:
+            normalized = {str(k).strip().lower(): (v or "").strip() for k, v in raw_row.items() if k is not None}
+            name = normalized.get("name") or normalized.get("position name") or ""
+            if not name:
+                raise BadRequestException(f"Row {row_number}: 'Position Name' is required.")
+            code = normalized.get("code") or None
+            description = normalized.get("description") or None
+            status_raw = (normalized.get("status") or "active").strip().upper()
+            if status_raw not in OrgRecordStatus.__members__:
+                raise BadRequestException(
+                    f"Row {row_number}: invalid status {status_raw!r}. Must be 'ACTIVE', 'INACTIVE', or 'ARCHIVED'."
+                )
+            return {
+                "name": name,
+                "code": code,
+                "description": description,
+                "status": OrgRecordStatus[status_raw],
+            }
+
+        async def _create(field_values: dict[str, Any]) -> Position:
+            name = field_values["name"]
+            code = field_values.get("code")
+            existing_name = await self.repository.get_by_name(name)
+            if existing_name is not None:
+                raise ConflictException(
+                    f"Position name {name!r} already exists.", details={"existing": model_to_dict(existing_name)}
+                )
+            if code:
+                existing_code = await self.repository.get_by_code(code)
+                if existing_code is not None:
+                    raise ConflictException(
+                        f"Position code {code!r} already exists.", details={"existing": model_to_dict(existing_code)}
+                    )
+            return await self.repository.create(**field_values)
+
+        return await run_import(rows, row_validator=_validate_row, row_creator=_create, dedupe_keys=("name",))
+
+    async def export_file(self, file_format: str) -> bytes:
+        """Export every position to CSV or XLSX bytes."""
+        positions = await self.repository.list_all()
+        headers = ["id", "name", "code", "description", "status", "created_at", "updated_at"]
+        rows = [
+            {
+                "id": str(p.id),
+                "name": p.name,
+                "code": p.code,
+                "description": p.description,
+                "status": p.status.value if hasattr(p.status, "value") else str(p.status),
+                "created_at": p.created_at.isoformat() if p.created_at else "",
+                "updated_at": p.updated_at.isoformat() if p.updated_at else "",
+            }
+            for p in positions
+        ]
+        if file_format == "csv":
+            return build_csv_export(headers, rows)
+        return build_excel_export(headers, rows, sheet_title="Positions")
 
     # --- Employee <-> Position assignments (Part 3) ---------------------------------
     async def list_position_holders(self, position_id: uuid.UUID) -> list[EmployeePositionAssignment]:

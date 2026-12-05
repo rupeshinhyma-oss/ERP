@@ -269,8 +269,8 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "USER MANAGEMENT",
     items: [
       { key: "users", label: "Users", path: "/users", icon: "user", permission: "user.view" },
-      { key: "positions", label: "Positions", path: "/positions", icon: "briefcase", permission: "position.view" },
-      { key: "rbac", label: "Departments & Permissions", path: "/rbac", icon: "shield", permission: "roles_permissions.view" },
+      { key: "positions", label: "Positions", path: "/positions", icon: "briefcase", anyPermissions: ["position.view", "position.manage"] },
+      { key: "rbac", label: "Departments & Permissions", path: "/rbac", icon: "shield", anyPermissions: ["roles_permissions.view", "roles_permissions.manage"] },
     ],
   },
   {

@@ -40,7 +40,7 @@ from app.org_structure.assignments_repository import DepartmentLeadershipAssignm
 from app.org_structure.dependencies import get_department_leadership_repository
 from app.org_structure.models import DepartmentLeadershipAssignment, LeadershipType, OrgRecordStatus
 from app.org_structure.schemas import LeadershipAssignmentCreate, LeadershipAssignmentRead
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 from app.rbac.repository import RoleRepository
 from app.users.repository import UserRepository
 
@@ -67,7 +67,7 @@ async def _record_action(
 async def list_department_leadership(
     department_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db_session),
     leadership_repo: DepartmentLeadershipAssignmentRepository = Depends(get_department_leadership_repository),
-    _current_user: CurrentUser = Depends(require_permission("roles_permissions.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("roles_permissions.view", "roles_permissions.manage")),
 ) -> dict:
     """List every active leadership assignment (head/managers) for this department."""
     role = await RoleRepository(db).get_by_id(department_id)
@@ -82,7 +82,7 @@ async def list_department_leadership(
 async def create_leadership_assignment(
     payload: LeadershipAssignmentCreate, request: Request, db: AsyncSession = Depends(get_db_session),
     leadership_repo: DepartmentLeadershipAssignmentRepository = Depends(get_department_leadership_repository),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """
@@ -145,7 +145,7 @@ async def create_leadership_assignment(
 async def remove_leadership_assignment(
     leadership_id: uuid.UUID, request: Request,
     leadership_repo: DepartmentLeadershipAssignmentRepository = Depends(get_department_leadership_repository),
-    current_user: CurrentUser = Depends(require_permission("roles_permissions.action")),
+    current_user: CurrentUser = Depends(require_any_permission("roles_permissions.action", "roles_permissions.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """End a department leadership assignment (marks it INACTIVE; history is preserved)."""

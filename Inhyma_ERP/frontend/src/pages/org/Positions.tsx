@@ -17,13 +17,22 @@ export function PositionsPage() {
       activeKey="positions"
       apiBase="/positions"
       permissionPrefix="position"
+      actionPermission="position.action"
+      exportPermission="position.export"
+      bulkActionPermission="position.bulk_action"
+      statusPermission="position.action"
       liveModule="positions"
       entityName="position"
       heading="Positions & Designations"
       newButtonLabel="+ New Position"
       hideQuickAdd
       searchPlaceholder="Search position name..."
-      importHeaders={[]}
+      importHeaders={[
+        { key: "name", label: "Position Name", required: true },
+        { key: "code", label: "Code" },
+        { key: "description", label: "Description" },
+        { key: "status", label: "Status" },
+      ]}
       columnHeaders={["Name", "Code", "Employees", "Status"]}
       columns={[
         { header: "Name", render: (p) => <span className="cell-primary">{p.name}</span> },
