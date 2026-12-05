@@ -171,7 +171,7 @@ export function AuthCallbackPage() {
             animation: "spin 0.8s linear infinite",
           }}
         />
-        <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>Signing you in…</div>
+        <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>ERP loading</div>
       </div>
     </div>
   );

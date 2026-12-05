@@ -8,7 +8,7 @@
 
 import { Auth } from "./auth";
 import { apiPost } from "./api";
-import { clearEcosystemCookie, getEcosystemCookie, isExplicitlyLoggedOut, setEcosystemCookie, type EcosystemSessionData, verifyCentralEcosystemSession } from "./ecosystemSession";
+import { clearEcosystemCookie, getEcosystemCookie, isExplicitlyLoggedOut, requestEcosystemExchangeCode, setEcosystemCookie, type EcosystemSessionData, verifyCentralEcosystemSession } from "./ecosystemSession";
 
 import type { TokenPair } from "@/types";
 
@@ -17,6 +17,7 @@ export interface SsoHandoverPayload {
   user: string;
   email: string;
   session_id?: string;
+  exchange_code?: string;
   allowed_erps?: string[];
   ts: number;
   sig: string;
@@ -166,7 +167,7 @@ export const ECOSYSTEM_ERPS = getEcosystemErps();
  * Creates an SSO handover URL for switching to another ERP or Global Control Panel.
  * Carries the unified session_id across origins.
  */
-export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string): string {
+export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string, exchangeCode?: string | null): string {
   const safeBaseUrl = sanitizeEnvMatchedUrl(targetBaseUrl);
   if (!safeBaseUrl) return "#";
 
@@ -193,6 +194,9 @@ export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string)
     ts: Date.now(),
     sig: SSO_SIGNATURE,
   };
+  if (exchangeCode) {
+    payload.exchange_code = exchangeCode;
+  }
 
   try {
     const url = new URL(safeBaseUrl, window.location.origin);
@@ -656,6 +660,19 @@ export type SwitchPlan = { ok: true; url: string } | { ok: false; message: strin
  * Check BEFORE leaving the page that a switch can work: the address must be configured for this environment,
  * the sign-in must be a central session, and that session must not have ended.
  */
+async function obtainSwitchExchangeCode(sid: string): Promise<string | null> {
+  const directCode = await requestEcosystemExchangeCode(sid);
+  if (directCode) return directCode;
+  if (!Auth.isLoggedIn()) return null;
+  try {
+    const res = await apiPost<{ exchange_code?: string | null }>("/auth/ecosystem-exchange-code", { session_id: sid });
+    const code = res?.data?.exchange_code;
+    return typeof code === "string" && code ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function planSwitch(targetBaseUrl: string, targetPath?: string): Promise<SwitchPlan> {
   const safeBaseUrl = sanitizeEnvMatchedUrl(targetBaseUrl);
   if (!safeBaseUrl) {
@@ -672,9 +689,10 @@ export async function planSwitch(targetBaseUrl: string, targetPath?: string): Pr
   if (state.revoked === true) {
     return { ok: false, sessionEnded: true, message: "Your session has ended. Please sign in again." };
   }
+  const exchangeCode = await obtainSwitchExchangeCode(sid);
   let url = "";
   try {
-    url = createSsoHandoverUrl(safeBaseUrl, targetPath);
+    url = createSsoHandoverUrl(safeBaseUrl, targetPath, exchangeCode);
   } catch {
     url = "";
   }

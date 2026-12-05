@@ -126,8 +126,8 @@ export function Login() {
         style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc", color: "#334155", fontFamily: "inherit" }}
       >
         <div style={{ textAlign: "center" }}>
-          <div style={{ fontSize: "18px", fontWeight: 600 }}>Signing you in…</div>
-          <div style={{ marginTop: "6px", fontSize: "13px", color: "#64748b" }}>Connecting to the ERP. This can take a few seconds.</div>
+          <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0061f2", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+          <div style={{ fontSize: "14px", color: "#64748b", fontWeight: 500 }}>ERP loading</div>
         </div>
       </div>
     );

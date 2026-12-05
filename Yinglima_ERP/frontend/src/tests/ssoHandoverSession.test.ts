@@ -217,9 +217,30 @@ describe("planSwitch: say what is wrong BEFORE leaving the page", () => {
   it("returns a handover URL for a live central session", async () => {
     signIn("S3");
     vi.spyOn(ecosystemModule, "verifyCentralEcosystemSession").mockResolvedValue({ active: true, revoked: false } as never);
+    vi.spyOn(ecosystemModule, "requestEcosystemExchangeCode").mockResolvedValue("code-from-cookie");
     const plan = await planSwitch("http://localhost:5174/dashboard");
     expect(plan.ok).toBe(true);
     expect(plan.ok && plan.url).toContain("sso_handover=");
+    if (plan.ok) {
+      const hashParams = new URLSearchParams(new URL(plan.url).hash.replace(/^#/, ""));
+      const payload = JSON.parse(atob(hashParams.get("sso_handover")!));
+      expect(payload.exchange_code).toBe("code-from-cookie");
+    }
+  });
+
+  it("falls back to spoke backend /auth/ecosystem-exchange-code when ERP_Main cookie minting returns null", async () => {
+    signIn("S4");
+    vi.spyOn(ecosystemModule, "verifyCentralEcosystemSession").mockResolvedValue({ active: true, revoked: false } as never);
+    vi.spyOn(ecosystemModule, "requestEcosystemExchangeCode").mockResolvedValue(null);
+    const postSpy = vi.spyOn(apiModule, "apiPost").mockResolvedValue({ success: true, data: { exchange_code: "code-from-spoke-backend" } } as never);
+    const plan = await planSwitch("http://localhost:5170/dashboard");
+    expect(plan.ok).toBe(true);
+    expect(postSpy).toHaveBeenCalledWith("/auth/ecosystem-exchange-code", { session_id: "S4" });
+    if (plan.ok) {
+      const hashParams = new URLSearchParams(new URL(plan.url).hash.replace(/^#/, ""));
+      const payload = JSON.parse(atob(hashParams.get("sso_handover")!));
+      expect(payload.exchange_code).toBe("code-from-spoke-backend");
+    }
   });
 });
 

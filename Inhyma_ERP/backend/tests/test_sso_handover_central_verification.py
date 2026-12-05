@@ -65,6 +65,7 @@ def _user() -> User:
 def _deps(user: User | None):
     result = MagicMock()
     result.scalars.return_value.first.return_value = user
+    result.all.return_value = []
     db = MagicMock()
     db.execute = AsyncMock(return_value=result)
     auth = MagicMock()
@@ -191,6 +192,8 @@ async def test_valid_central_session_with_access_signs_in(monkeypatch):
     verify = _central(monkeypatch, allowed_erps=[ERP_KEY, "control-plane"])
     out, auth = await _call(_token())
     assert out["data"]["access_token"] == "access-token"
+    assert isinstance(out["data"]["user"]["hrms_effective_modules"], list)
+    assert out["data"]["user"]["hrms_assigned_location_ids"] == []
     auth.issue_session_for_federated_user.assert_awaited_once()
     verify.assert_awaited_once()
 
@@ -227,3 +230,37 @@ async def test_resending_the_same_email_or_editing_other_fields_is_allowed():
     svc.user_repository.get_by_id = AsyncMock(return_value=_user())
     await user_routes.enforce_central_identity(svc, uuid.uuid4(), UserUpdate(email="ADMIN@example.com"))  # same, any case
     await user_routes.enforce_central_identity(svc, uuid.uuid4(), UserUpdate(first_name="Renamed"))  # no email field
+
+
+@pytest.mark.asyncio
+async def test_mint_ecosystem_exchange_code_succeeds_for_own_session_and_blocks_other_sessions(monkeypatch):
+    from app.auth.routes import EcosystemExchangeCodeRequest, mint_ecosystem_exchange_code
+    from app.auth.service import CurrentUser
+
+    sid = "22222222-2222-4222-8222-222222222222"
+    other_sid = "33333333-3333-4333-8333-333333333333"
+    mint_mock = AsyncMock(return_value="signed-code-123")
+    monkeypatch.setattr(auth_routes, "request_exchange_code_from_erp_main", mint_mock)
+
+    cu = CurrentUser(id=uuid.uuid4(), username="admin", session_id=sid)
+    out = await mint_ecosystem_exchange_code(
+        payload=EcosystemExchangeCodeRequest(session_id=sid),
+        request=_request(),
+        current_user=cu,
+    )
+    assert out["data"]["exchange_code"] == "signed-code-123"
+    mint_mock.assert_awaited_once_with(sid)
+
+    with pytest.raises(ForbiddenException):
+        await mint_ecosystem_exchange_code(
+            payload=EcosystemExchangeCodeRequest(session_id=other_sid),
+            request=_request(),
+            current_user=cu,
+        )
+
+    with pytest.raises(UnauthorizedException):
+        await mint_ecosystem_exchange_code(
+            payload=EcosystemExchangeCodeRequest(session_id="ihm-sess-123"),
+            request=_request(),
+            current_user=CurrentUser(id=uuid.uuid4(), username="admin", session_id=""),
+        )

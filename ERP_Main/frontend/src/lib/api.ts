@@ -169,6 +169,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
   try {
     const response = await fetch(url, {
       ...fetchOptions,
+      credentials: fetchOptions.credentials ?? "include",
       headers,
       signal: controller.signal,
     });

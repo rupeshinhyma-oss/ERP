@@ -141,12 +141,12 @@ describe("AppShell: a single-ERP user whose ERP refused the sign-in", () => {
     expect(screen.getByRole("alert").textContent).toContain("ERP_Main grants access to ['erp_09']");
     expect(screen.getByText("Try again")).toBeDefined();
     expect(screen.getByText("Sign out")).toBeDefined();
-    expect(screen.queryByText(/Redirecting directly to your authorized ERP/)).toBeNull();
+    expect(screen.queryByText(/ERP loading/)).toBeNull();
   });
 
   it("still shows the redirect message when there is no error", async () => {
     await mountWith("");
-    expect(screen.getByText(/Redirecting directly to your authorized ERP/)).toBeDefined();
+    expect(screen.getByText(/ERP loading/)).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
@@ -210,7 +210,7 @@ describe("AppShell: where a signed-in Global User belongs is ERP_Main's live dec
     await mount({ mode: "dashboard", target: { key: "control-plane", name: "ERP Dashboard", url: "https://erp.example.com/dashboard" }, erps: [] }, [member("inhyma")]);
     await waitFor(() => expect(screen.getByText("Dashboard Content")).toBeDefined());
     expect(assign).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Redirecting directly to your authorized ERP/)).toBeNull();
+    expect(screen.queryByText(/ERP loading/)).toBeNull();
   });
 
   it("several ERPs -> stays on the dashboard to switch, no redirect", async () => {

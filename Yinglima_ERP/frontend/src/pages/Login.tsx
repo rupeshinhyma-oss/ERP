@@ -1,6 +1,7 @@
 import {
   bindCentralSessionWithExchangeCode,
   establishCentralEcosystemSession,
+  requestEcosystemExchangeCode,
   setEcosystemCookie,
 } from "@/lib/ecosystemSession";
 /**
@@ -155,8 +156,8 @@ export function LoginPage() {
         style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc", color: "#334155", fontFamily: "inherit" }}
       >
         <div style={{ textAlign: "center" }}>
-          <div style={{ fontSize: "18px", fontWeight: 600 }}>Signing you in…</div>
-          <div style={{ marginTop: "6px", fontSize: "13px", color: "#64748b" }}>Connecting to the ERP. This can take a few seconds.</div>
+          <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0284c7", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+          <div style={{ fontSize: "14px", color: "#64748b", fontWeight: 500 }}>ERP loading</div>
         </div>
       </div>
     );
@@ -214,18 +215,20 @@ export function LoginPage() {
 
       if (central) {
         const route = routeForCentralSession(ERP_KEY, central);
-        if (route.kind === "redirect") {
-          // Not an ERP they were granted (or they have several / none): send them where they belong.
-          window.location.href = route.url;
-          return;
-        }
-        if (route.kind === "none") {
+        if (route.kind === "redirect" || route.kind === "none") {
+          const freshCode = central.exchange_code || (await requestEcosystemExchangeCode(central.session_id));
+          const handoffSession = freshCode ? { ...central, exchange_code: freshCode } : central;
+          if (route.kind === "redirect") {
+            const freshRoute = routeForCentralSession(ERP_KEY, handoffSession);
+            window.location.href = freshRoute.kind === "redirect" ? freshRoute.url : route.url;
+            return;
+          }
           // No ERP access (or no known address for where they belong): the ERP Dashboard -- never a guessed address.
-          const dashboard = controlPlaneUrl(central);
+          const dashboard = controlPlaneUrl(handoffSession);
           if (!dashboard) {
             throw new Error("This account cannot open this ERP, and the ERP Dashboard address is not configured. Please contact your administrator.");
           }
-          window.location.href = createSsoHandoverUrlFromSession(dashboard, central);
+          window.location.href = createSsoHandoverUrlFromSession(dashboard, handoffSession);
           return;
         }
         // This ERP is allowed.  If the local password did not match (for example a password change that has

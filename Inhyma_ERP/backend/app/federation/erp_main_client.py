@@ -422,6 +422,33 @@ async def open_central_session(email: str | None) -> dict[str, Any] | None:
         return None
 
 
+async def request_exchange_code_from_erp_main(session_id: str) -> str | None:
+    """Mint a single-use exchange_code at ERP_Main server-to-server for switching out of this ERP."""
+    try:
+        headers = _service_headers()
+        sid = (session_id or "").strip()
+        if not headers or not sid or sid.startswith(("loc-", "ihm-sess-", "ylm-sess-", "local-")):
+            return None
+        timeout = httpx.Timeout(connect=1.5, read=3.0, write=3.0, pool=3.0)
+        async with _client_for_erp_main(timeout) as http_client:
+            for base_url in erp_main_api_base_urls():
+                try:
+                    url = f"{base_url}/global/ecosystem-session/exchange-code"
+                    response = await send_to_erp_main(http_client, "POST", url, json={"session_id": sid})
+                    if response.status_code == 200:
+                        body = response.json()
+                        data = body.get("data", body) if isinstance(body, dict) else None
+                        code = data.get("exchange_code") if isinstance(data, dict) else None
+                        return str(code) if code else None
+                    if response.status_code in (401, 403, 404):
+                        return None
+                except httpx.HTTPError:
+                    continue
+        return None
+    except Exception:
+        return None
+
+
 async def push_session_signout_to_erp_main(session_id: str) -> bool:
     """
     A person signed out of THIS ERP.  Tell ERP_Main so it ends THIS session (dashboard + the other ERPs it used).

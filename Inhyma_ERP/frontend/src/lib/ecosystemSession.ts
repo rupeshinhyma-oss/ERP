@@ -474,6 +474,34 @@ export async function bindCentralSessionWithExchangeCode(params: {
   }
 }
 
+/**
+ * Mints a fresh single-use exchange_code using ERP_Main's HttpOnly session cookie so switching back to
+ * ERP Dashboard (`ERP_Main`) succeeds without re-entering credentials.
+ */
+export async function requestEcosystemExchangeCode(sessionId: string): Promise<string | null> {
+  const apiUrl = getCentralAuthApi();
+  if (!apiUrl || isLocalOnlySessionId(sessionId) || isCentralSessionUnauthorized(sessionId)) return null;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+  try {
+    const res = await fetch(`${apiUrl}/exchange-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ session_id: sessionId }),
+      signal: controller?.signal,
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const data = body?.data ?? body;
+    return typeof data?.exchange_code === "string" && data.exchange_code ? data.exchange_code : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 type CentralCheck = { active: boolean; revoked?: boolean; session?: EcosystemSessionData };
 const inflightVerify = new Map<string, Promise<CentralCheck>>();
 

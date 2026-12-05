@@ -48,6 +48,7 @@ from app.federation.erp_main_client import (
     open_central_session,
     push_password_to_erp_main,
     push_session_signout_to_erp_main,
+    request_exchange_code_from_erp_main,
     verify_ecosystem_session,
 )
 from app.core.responses import build_success_response
@@ -487,3 +488,30 @@ async def sso_handover_login(
 
     data = _token_response(access_token, refresh_token, user=profile).model_dump(mode="json")
     return build_success_response(data=data, request_id=request.state.request_id)
+
+
+class EcosystemExchangeCodeRequest(BaseModel):
+    session_id: str | None = None
+
+
+@router.post("/ecosystem-exchange-code", summary="Mint a single-use ERP_Main exchange code for switching")
+async def mint_ecosystem_exchange_code(
+    payload: EcosystemExchangeCodeRequest,
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Issue a short-lived single-use exchange_code at ERP_Main for the caller's own central session."""
+    from app.core.exceptions import ForbiddenException
+
+    requested_sid = (payload.session_id or "").strip()
+    token_sid = (current_user.session_id or "").strip()
+    sid = requested_sid or token_sid
+    if not sid or sid.startswith(("loc-", "ihm-sess-", "ylm-sess-", "local-")):
+        raise UnauthorizedException("Only central ecosystem sessions can obtain an exchange code.")
+    if token_sid and sid != token_sid:
+        raise ForbiddenException("Cannot request an exchange code for another session.")
+    code = await request_exchange_code_from_erp_main(sid)
+    return build_success_response(
+        data={"session_id": sid, "exchange_code": code},
+        request_id=request.state.request_id,
+    )
