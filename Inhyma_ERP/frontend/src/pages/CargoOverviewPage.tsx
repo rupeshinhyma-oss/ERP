@@ -46,18 +46,6 @@ export interface CargoOverviewPageProps {
   initialData?: CargoOverviewListResponse;
 }
 
-const GRANULAR_CARGO_PERMS = [
-  "cargo_overview.view",
-  "cargo_overview.export",
-  "cargo_overview.finance.view",
-  "cargo_overview.gallery.view",
-  "cargo_overview.gallery.upload",
-  "cargo_overview.gallery.delete",
-  "cargo_overview.cargo_status.view",
-  "cargo_overview.cargo_status.edit",
-  "cargo_overview.product_summary.view",
-] as const;
-
 function useCargoPermissions() {
   const { profile, isSuperAdmin } = useAuth();
   return useMemo(() => {
