@@ -343,4 +343,22 @@ describe("Companies Cascading Address Selection (State -> District -> City)", ()
       expect(screen.getByDisplayValue("24BBBBB0000B1Z5")).toBeTruthy();
     });
   });
+
+  it("Quick Add: enforces a 15-character uppercase limit on GST No Of Company", async () => {
+    render(
+      <BrowserRouter>
+        <CompaniesPage />
+      </BrowserRouter>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ QUICK ADD/i }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Add Company" })).toBeTruthy());
+
+    const gstInput = document.getElementById("quick_tax_id_number") as HTMLInputElement;
+    expect(gstInput.getAttribute("maxlength")).toBe("15");
+
+    fireEvent.change(gstInput, { target: { value: "24aaaaa0000a1z5extra" } });
+    expect(gstInput.value).toBe("24AAAAA0000A1Z5");
+    expect(gstInput.value.length).toBe(15);
+  });
 });

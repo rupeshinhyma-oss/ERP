@@ -1,7 +1,7 @@
 # Enterprise ERP System — Unified Architecture, Feature & Technical Manual
 
 > **System Version:** 1.0.0 (Production)  
-> **Last Updated:** December 3, 2026  
+> **Last Updated:** December 5, 2026  
 > **Architectural Pattern:** Modular Async Monolith (FastAPI) + React 18 SPA (Vite) + Real-Time WebSocket Event Bus  
 > **Target Audience:** Systems Architects, Software Engineers, DevOps, and Autonomous AI Coding Assistants.  
 > **Scope:** Complete end-to-end technical reference containing all system features, data models, API endpoints, background workers, frontend architecture, and developer integration guidelines.
@@ -832,7 +832,7 @@ A user may be assigned any number of Roles simultaneously (`POST /users/{id}/rol
   - `GET /api/v1/companies/export`: Export company database to Excel / CSV (`company.export | company.manage`; `Imp / Exp` wrapper renders only when `company.import`, `company.export`, or `company.manage` is granted).
   - Route & Column Isolation (`Companies.tsx`, `App.tsx`): `+ QUICK ADD` (`company.quick_add`), `+ ADD NEW` (`company.create`), selection checkboxes & `Bulk Actions` (`company.bulk_action`), `ACTION` Edit column (`company.update`), `GRADE` inline select (`company.grade_edit`), `POTENTIAL` inline select (`company.potential_edit`), and legacy `/user/addEdit` + `/user/addedit` route guards (`anyPermissions={["company.view", "company.create", "company.update", "company.manage"]}`) are strictly enforced with zero `supplier.*` permission leakage.
 - **Features & Data Architecture:**
-  - **Comprehensive Legal & Tax Identifiers:** B2B corporate directory tracking Legal Name, Trade Name, GSTIN, PAN, TAN, and IEC codes.
+  - **Comprehensive Legal & Tax Identifiers:** B2B corporate directory tracking Legal Name, Trade Name, GSTIN (enforced 15-character uppercase limit on both the `+ QUICK ADD` drawer `quick_tax_id_number` and full profile `tax_id_number` inputs), PAN, TAN, and IEC codes.
   - **Commercial Terms & Rating:** Multi-tier company classifications, payment credit limits, credit terms (Net 30, Net 60, Advance), Grade (A-D), and Revenue Potential (High/Medium/Low).
   - **Extended Corporate Intelligence (Release 2026-09-29):**
     - `pincode`: 6-digit postal code for precision geographic indexing.

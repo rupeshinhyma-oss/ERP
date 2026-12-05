@@ -7312,6 +7312,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                   id="quick_tax_id_number"
                   data-testid="quick-tax-id"
                   type="text"
+                  maxLength={15}
                   autoComplete="off"
                   style={{
                     flex: 1,
@@ -7327,7 +7328,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                   }}
                   value={quickForm.tax_id_number}
                   onChange={(e) => {
-                    setQuickForm((p) => ({ ...p, tax_id_number: e.target.value.toUpperCase() }));
+                    setQuickForm((p) => ({ ...p, tax_id_number: e.target.value.toUpperCase().slice(0, 15) }));
                     if (quickErrors.tax_id_number) setQuickErrors((p) => ({ ...p, tax_id_number: "" }));
                   }}
                 />

@@ -4,7 +4,7 @@
 > **Location:** Root Workspace (`/MODULES_AND_FEATURES_TEST_MANUAL.md`)  
 > **Purpose:** Exhaustive reference catalog detailing every single module, page layout, table column, action button, modal window, drawer, form tab, and form field across the entire ERP. Designed for developers, QA testers, and autonomous AI agents to execute manual and automated regression tests before and after code changes.  
 > **Strict Policy:** When developing or modifying features, no existing module, form, or field listed in this document may be removed, broken, or regressed.  
-> **Last Updated:** November 21, 2026
+> **Last Updated:** December 5, 2026
 
 ---
 
@@ -1676,7 +1676,7 @@ Checklist to execute:
   - Grant `company.bulk_action` -> selection checkboxes and `Bulk Actions` (`Bulk Activate` / `Bulk Inactive`) appear without requiring `company.update` or `company.delete`. Verify `supplier.*` grants no access to Companies.
 - [ ] Verify company list loads with correct pagination, search filters, and grade/potential badges.
 - [ ] Verify changing Grade or Potential directly from the table dropdown updates immediately via PATCH without page reload.
-- [ ] Verify creating a company requires legal name and validates GSTIN/PAN formatting.
+- [ ] Verify creating a company requires legal name and validates GSTIN/PAN formatting, and that `GST No Of Company *` (`quick_tax_id_number`) in the `+ QUICK ADD` drawer enforces a 15-character uppercase limit (`maxLength={15}` and 15-char truncation on change).
 - [ ] Verify creating and editing a company persists all 10 extended intelligence fields:
   - `pincode`: Validates numeric 6-digit postal code.
   - `district_id`: Linked properly via cascading dropdown.
