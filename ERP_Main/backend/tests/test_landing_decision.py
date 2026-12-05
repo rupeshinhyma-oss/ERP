@@ -76,7 +76,7 @@ async def _setup(client, admin_client, monkeypatch, grants):
     for key, url in (("yinglima", "https://yl.example.com/dashboard"), ("inhyma", "https://inh.example.com/dashboard")):
         r = await admin_client.post("/api/v1/global/erps", json={"key": key, "name": key, "display_name": key.title() + " ERP", "status": "ACTIVE", "base_url": url})
         erps[key] = r.json()["data"]["id"]
-    u = await admin_client.post("/api/v1/global/users", json={"display_name": "User B", "primary_email": "userb@gmail.com", "external_identity_id": None})
+    u = await admin_client.post("/api/v1/global/users", json={"display_name": "User B", "primary_email": "userb@gmail.com", "external_identity_id": None, "phone": "+919000000062"})
     uid = u.json()["data"]["id"]
     await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": "Str0ng!Passw0rd", "role": ""}})
     for key in grants:
@@ -144,7 +144,7 @@ async def test_local_environment_never_emits_hosted_render_db_urls_and_uses_env_
 
     u = await admin_client.post(
         "/api/v1/global/users",
-        json={"display_name": "User D", "primary_email": "userd@gmail.com", "external_identity_id": None},
+        json={"display_name": "User D", "primary_email": "userd@gmail.com", "external_identity_id": None, "phone": "+919000000063"},
     )
     uid = u.json()["data"]["id"]
     await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": "Str0ng!Passw0rd", "role": ""}})
@@ -186,7 +186,7 @@ async def test_production_environment_uses_render_env_urls_and_rejects_localhost
 
     u = await admin_client.post(
         "/api/v1/global/users",
-        json={"display_name": "Prod User", "primary_email": "produser@gmail.com", "external_identity_id": None},
+        json={"display_name": "Prod User", "primary_email": "produser@gmail.com", "external_identity_id": None, "phone": "+919000000064"},
     )
     uid = u.json()["data"]["id"]
     await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": "Str0ng!Passw0rd", "role": ""}})

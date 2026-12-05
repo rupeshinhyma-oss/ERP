@@ -94,7 +94,7 @@ class PlatformAuthService:
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many login attempts. Please wait and try again.",
             )
-        admin = await self.repository.get_by_email(email)
+        admin = await self.repository.get_by_identifier(email)
         if admin is None or not admin.is_active or not verify_password(password, admin.password_hash):
             await self.audit.record(
                 event_type=AuditEventType.PLATFORM_ADMIN_LOGIN_FAILED,
@@ -102,7 +102,7 @@ class PlatformAuthService:
                 actor_label=email,
             )
             await self.repository.db.commit()
-            raise UnauthorizedException("Invalid email or password.")
+            raise UnauthorizedException("Invalid email, phone number, or password.")
         _platform_admin_login_limiter.reset(rate_key)
         # BUG-001: Safe conditional Argon2id upgrade on successful legacy login.
         stored_hash = admin.password_hash
@@ -145,10 +145,13 @@ class PlatformAuthService:
         existing = await self.repository.get_by_email(payload.email)
         if existing is not None:
             raise ConflictException(f"A platform admin with email {payload.email!r} already exists.")
+        if payload.phone and await self.repository.phone_exists(payload.phone):
+            raise ConflictException(f"A platform admin with phone number {payload.phone!r} already exists.")
 
         admin = PlatformAdmin(
             email=payload.email,
             display_name=payload.display_name,
+            phone=payload.phone,
             password_hash=hash_password(payload.password),
             role=payload.role,
         )

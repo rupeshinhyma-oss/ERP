@@ -54,7 +54,7 @@ async def _erp(c, key):
 
 
 async def _user(c, email, erp_ids=()):
-    uid = (await c.post("/api/v1/global/users", json={"display_name": "U", "primary_email": email})).json()["data"]["id"]
+    uid = (await c.post("/api/v1/global/users", json={"display_name": "U", "primary_email": email, "phone": f"+919{sum((i+1)*(i+7)*ord(ch) for i, ch in enumerate(email)) % 10**9:09d}"})).json()["data"]["id"]
     await c.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": PW}})
     for e in erp_ids:
         await c.post(f"/api/v1/global/users/{uid}/provision", json={"erp_instance_id": e})

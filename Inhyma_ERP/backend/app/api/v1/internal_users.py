@@ -145,8 +145,11 @@ async def provision_local_user(
     rbac_service: RBACService = Depends(get_rbac_service),
 ) -> dict:
     """Provision a minimal local user record or return existing."""
+    from app.users.phone import normalize_phone
+
     req_id = getattr(request.state, "request_id", "-")
     email_clean = payload.email.strip().lower()
+    clean_phone = normalize_phone(payload.phone)
     stmt = select(User).where(func.lower(User.email) == email_clean)
     existing = (await db.execute(stmt)).scalars().first()
     if existing:
@@ -156,6 +159,8 @@ async def provision_local_user(
         existing.status = UserStatus.ACTIVE
         if payload.display_name and payload.display_name.strip():
             existing.display_name = payload.display_name.strip()
+        if clean_phone and not await UserRepository(db).phone_exists(clean_phone, exclude_user_id=existing.id):
+            existing.phone = clean_phone
         if payload.password:
             from app.auth.security import hash_password
             existing.password_hash = hash_password(payload.password)
@@ -166,6 +171,7 @@ async def provision_local_user(
                 "local_user_id": str(existing.id),
                 "username": existing.username,
                 "email": existing.email,
+                "phone": existing.phone,
                 "display_name": existing.display_name,
                 "created": False,
             },
@@ -184,7 +190,6 @@ async def provision_local_user(
 
     first = payload.first_name or payload.display_name.split()[0]
     last = payload.last_name or (payload.display_name.split()[-1] if len(payload.display_name.split()) > 1 else None)
-    clean_phone = payload.phone.strip() if payload.phone and payload.phone.strip() else None
     temp_pass = f"Tmp!{secrets.token_urlsafe(12)}"
 
     system_actor_id = await _system_actor_id(db)
@@ -207,6 +212,7 @@ async def provision_local_user(
             "local_user_id": str(user.id),
             "username": user.username,
             "email": user.email,
+            "phone": user.phone,
             "created": True,
         },
         request_id=req_id,
@@ -387,4 +393,4 @@ async def logout_local_user(
         data={"logged_out": True, "local_user_id": str(user.id)},
         request_id=req_id,
     )
-
+

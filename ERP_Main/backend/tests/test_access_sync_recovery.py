@@ -54,7 +54,7 @@ def flaky():
 
 
 async def _setup(admin_client, email: str, erp_key: str, local_id: str):
-    u = await admin_client.post("/api/v1/global/users", json={"display_name": "U", "primary_email": email})
+    u = await admin_client.post("/api/v1/global/users", json={"display_name": "U", "primary_email": email, "phone": f"+919{sum((i+1)*(i+7)*ord(ch) for i, ch in enumerate(email)) % 10**9:09d}"})
     uid = u.json()["data"]["id"]
     e = await admin_client.post(
         "/api/v1/global/erps",

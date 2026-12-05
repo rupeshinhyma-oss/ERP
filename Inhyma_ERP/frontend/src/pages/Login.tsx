@@ -53,7 +53,11 @@ function LoginIllustration() {
 
 const BRAND_CACHE_KEY = "erp_brand_name";
 
-import { establishCentralEcosystemSession, setEcosystemCookie } from "@/lib/ecosystemSession";
+import {
+  bindCentralSessionWithExchangeCode,
+  establishCentralEcosystemSession,
+  setEcosystemCookie,
+} from "@/lib/ecosystemSession";
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -184,7 +188,11 @@ export function LoginPage() {
 
     const ERP_KEY = "inhyma";
     const typed = identifier.trim();
-    const email = typed.includes("@") ? typed : `${typed}@example.com`;
+    const email = typed.includes("@")
+      ? typed
+      : typed.toLowerCase() === "admin"
+        ? "admin@example.com"
+        : typed;
 
     try {
       // 1. Local sign-in on THIS ERP (works for anyone provisioned here).
@@ -220,14 +228,27 @@ export function LoginPage() {
       //    Always prove identity with `password` on password login (passing `existing_session_id`
       //    only when the ERP already opened a central session so it reuses that same session id
       //    without triggering an avoidable 401 on an uncookied POST /establish).
-      const central = await establishCentralEcosystemSession({
-        email,
-        password,
-        source_erp: ERP_KEY,
-        ...(tokens?.session_mode === "central" && tokens.session_id
-          ? { existing_session_id: tokens.session_id }
-          : {}),
-      });
+      //    When this ERP already opened the central session, bind the browser with ERP_Main's single-use exchange
+      //    code instead: no password goes to ERP_Main (its password can differ from this ERP's, which made the
+      //    password check fail with 401 and left the browser without the session cookie).
+      const boundCentral =
+        tokens?.session_mode === "central" && tokens.session_id && tokens.central_exchange_code
+          ? await bindCentralSessionWithExchangeCode({
+            session_id: tokens.session_id,
+            email: tokens.central_email || tokens.user?.email || email,
+            exchange_code: tokens.central_exchange_code,
+          })
+          : null;
+      const central =
+        boundCentral ??
+        (await establishCentralEcosystemSession({
+          email,
+          password,
+          source_erp: ERP_KEY,
+          ...(tokens?.session_mode === "central" && tokens.session_id
+            ? { existing_session_id: tokens.session_id }
+            : {}),
+        }));
 
       if (central) {
         const route = routeForCentralSession(ERP_KEY, central);
@@ -320,7 +341,7 @@ export function LoginPage() {
       });
       setForgotMessage(
         res?.data?.message ||
-          "If an account matches that username or email, an administrator has been notified to reset your password."
+        "If an account matches that username or email, an administrator has been notified to reset your password."
       );
     } catch (err) {
       setForgotError(err);

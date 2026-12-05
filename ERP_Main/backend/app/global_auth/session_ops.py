@@ -41,10 +41,14 @@ async def ensure_admin_mirror_user(db: AsyncSession, admin: PlatformAdmin) -> Gl
         mirror = GlobalUser(
             primary_email=email,
             display_name=admin.display_name or "Super Admin",
+            phone=getattr(admin, "phone", None),
             status=GlobalUserStatus.ACTIVE,
             metadata_json={"role": "super_admin" if admin.role == PlatformAdminRole.SUPER_ADMIN else "admin"},
         )
         db.add(mirror)
+        await db.flush()
+    elif getattr(admin, "phone", None) and not mirror.phone:
+        mirror.phone = admin.phone
         await db.flush()
     return mirror
 

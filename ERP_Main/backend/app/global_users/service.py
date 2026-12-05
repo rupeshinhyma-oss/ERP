@@ -69,10 +69,12 @@ class GlobalUserService:
         self.membership_service = membership_service
 
     async def create(self, payload: GlobalUserCreate, *, actor: PlatformAdmin) -> GlobalUser:
-        """Create a new Global User. Rejects a duplicate `primary_email` with 409 Conflict."""
+        """Create a new Global User. Rejects duplicate `primary_email` or `phone` with 409 Conflict."""
         existing = await self.repository.get_by_email(payload.primary_email)
         if existing is not None:
             raise ConflictException(f"A Global User with email {payload.primary_email!r} already exists.")
+        if await self.repository.phone_exists(payload.phone):
+            raise ConflictException(f"A Global User with phone number {payload.phone!r} already exists.")
 
         from app.global_users.password_sync import strip_sensitive_metadata
 
@@ -83,6 +85,7 @@ class GlobalUserService:
         user = GlobalUser(
             display_name=payload.display_name,
             primary_email=payload.primary_email,
+            phone=payload.phone,
             external_identity_id=payload.external_identity_id,
             metadata_json=safe_meta,
         )
@@ -106,7 +109,7 @@ class GlobalUserService:
             actor_label=actor.email,
             target_type="global_user",
             target_id=created.id,
-            details={"primary_email": created.primary_email},
+            details={"primary_email": created.primary_email, "phone": created.phone},
         )
         return created
 
@@ -140,6 +143,7 @@ class GlobalUserService:
         updates = payload.model_dump(exclude_unset=True, by_alias=False)
         old_email = user.primary_email
         old_display_name = user.display_name
+        old_phone = user.phone
         incoming_meta = updates.get("metadata") if "metadata" in updates else None
         pwd = (incoming_meta or {}).get("default_password") or (incoming_meta or {}).get("password")
         if "metadata" in updates:
@@ -150,6 +154,12 @@ class GlobalUserService:
             existing = await self.repository.get_by_email(updates["primary_email"])
             if existing is not None:
                 raise ConflictException(f"A Global User with email {updates['primary_email']!r} already exists.")
+        if "phone" in updates:
+            if updates["phone"] is None:
+                updates.pop("phone")
+            elif updates["phone"] != user.phone:
+                if await self.repository.phone_exists(updates["phone"], exclude_user_id=user.id):
+                    raise ConflictException(f"A Global User with phone number {updates['phone']!r} already exists.")
         for field, value in updates.items():
             setattr(user, field, value)
         await self.repository.create(user)  # flush + refresh
@@ -166,6 +176,8 @@ class GlobalUserService:
             admin.email = user.primary_email
             if user.display_name:
                 admin.display_name = user.display_name
+            if user.phone:
+                admin.phone = user.phone
             await self.repository.db.flush()
 
         # If a new password was provided in the update payload, hash and sync credential + PlatformAdmin login
@@ -193,8 +205,9 @@ class GlobalUserService:
 
         password_changed = bool(pwd)
         display_name_changed = bool(user.display_name and user.display_name != old_display_name)
-        if password_changed or display_name_changed:
-            # Keep every ERP the person can use on the SAME display_name / password.
+        phone_changed = bool(user.phone and user.phone != old_phone)
+        if password_changed or display_name_changed or phone_changed:
+            # Keep every ERP the person can use on the SAME display_name / phone / password.
             from app.global_users.password_sync import push_password_to_memberships
 
             await push_password_to_memberships(

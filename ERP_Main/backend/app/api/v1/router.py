@@ -24,6 +24,7 @@ from app.federation.routes import flow_router as federation_flow_router
 from app.global_audit.routes import router as global_audit_router
 from app.global_auth.routes import router as global_auth_router
 from app.global_auth.ecosystem_session import router as ecosystem_session_router
+from app.global_auth.token_refresh import router as token_refresh_router
 from app.global_users.password_sync import router as password_sync_router
 from app.global_users.session_internal import router as session_internal_router
 from app.global_users.routes import router as global_users_router
@@ -42,6 +43,7 @@ api_router = APIRouter()
 
 api_router.include_router(health_router)
 api_router.include_router(platform_auth_router)
+api_router.include_router(token_refresh_router)
 api_router.include_router(global_auth_router)
 api_router.include_router(ecosystem_session_router)
 api_router.include_router(password_sync_router)

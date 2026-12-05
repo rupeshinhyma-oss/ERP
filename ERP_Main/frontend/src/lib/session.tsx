@@ -122,23 +122,24 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
     };
   }, []);
 
-  // Login handler supporting Global Users first, then Platform Admin fallback
+  // Login handler supporting Global Users first, then Platform Admin fallback (email or phone number)
   const login = useCallback(
     async (identifier: string, password: string) => {
-      const email = identifier.trim();
+      const loginId = identifier.trim();
       let globalUserLoginSuccess = false;
 
       // 1. Attempt Global User Login
       try {
         const res = await apiPost<GlobalLoginResponse>("/global/user-auth/login", {
-          email,
+          identifier: loginId,
+          email: loginId,
           password,
         });
         const loginData = (res as { data?: GlobalLoginResponse })?.data || res;
 
         if (loginData?.access_token) {
           const ecosystem = await establishCentralEcosystemSession({
-            email,
+            email: loginId,
             password,
             source_erp: "control-plane",
             existing_session_id: loginData.session_id,
@@ -186,7 +187,8 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
       if (!globalUserLoginSuccess) {
         try {
           const res = await apiPost<TokenPair>("/global/auth/login", {
-            email,
+            identifier: loginId,
+            email: loginId,
             password,
           });
           const adminTokens = (res as { data?: TokenPair })?.data || res;
@@ -195,7 +197,7 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
             // The admin token already belongs to ONE central session (adminTokens.session_id).  Reuse that exact id so
             // the id kept in the browser, the id inside the token and the id sent to the ERPs are all the same login.
             const ecosystem = await establishCentralEcosystemSession({
-              email,
+              email: loginId,
               password,
               source_erp: "control-plane",
               existing_session_id: adminTokens.session_id || undefined,

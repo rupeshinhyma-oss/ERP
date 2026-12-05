@@ -274,7 +274,9 @@ class UserService:
         if not password or not password.strip():
             raise ConflictException("A password is required for a user with login access.")
 
-        phone_clean = phone.strip() if phone and phone.strip() else None
+        from app.users.phone import normalize_phone
+
+        phone_clean = normalize_phone(phone)
 
         if username and await self.user_repository.username_exists(username):
             raise ConflictException("A user with that username already exists.")
@@ -374,8 +376,13 @@ class UserService:
             raise ConflictException("A user with that email already exists.")
 
         phone = fields.get("phone")
-        if phone and isinstance(phone, str) and await self.user_repository.phone_exists(phone, exclude_user_id=user_id):
-            raise ConflictException("A user with that phone number already exists.")
+        if phone and isinstance(phone, str):
+            from app.users.phone import normalize_phone
+
+            phone_clean = normalize_phone(phone)
+            if phone_clean and await self.user_repository.phone_exists(phone_clean, exclude_user_id=user_id):
+                raise ConflictException("A user with that phone number already exists.")
+            fields["phone"] = phone_clean
 
         employee_code = fields.get("employee_code")
         if employee_code and isinstance(employee_code, str) and await self.user_repository.employee_code_exists(employee_code, exclude_user_id=user_id):

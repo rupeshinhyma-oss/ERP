@@ -3,7 +3,7 @@
 **Service Base URL:** `http://localhost:8002/api/v1`  
 **Authentication Scheme:** Bearer JWT (HS256) & WebSocket Query Tokens  
 **Standard Response Envelope:** `{ "success": true, "data": ..., "meta": ..., "error": null }`  
-**Last Updated:** November 27, 2026
+**Last Updated:** December 4, 2026
 
 > **Universal Cross-Module Active-Only Extraction & Filtering Convention:**
 > - **Management Lists vs Cross-Module Lookups:** Unfiltered management endpoints (`GET /api/v1/masters/*`, `/companies`, `/suppliers`, `/buyers`, `/users`, `/positions`, and `/hrms/setup/*` with default `active_only=false`) return **both** `Active` and `Inactive` rows so each module's own `Active` / `Inactive` tabs and status toggles remain functional. Conversely, every cross-module picker/lookup endpoint (`/api/v1/masters/*/lookup`, `/api/v1/masters/*/dropdown`, `/companies/lookup`, `/companies/sales-persons`, `/users/all?active_only=true`, `/positions/all?active_only=true`, `/inquiries/consignment-codes`, `/inquiries/companies`, `/hrms/setup/*?active_only=true`, `/products/machine-spares/universal-view`, and `/search`) returns **`Active` records only**.
@@ -113,7 +113,7 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 | Method | Endpoint URI | Description | Auth Required |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/internal/users/check` | Inspect whether a user already exists locally by email or username | Internal Service Bearer |
-| `POST` | `/api/v1/internal/users/provision` | Provision minimal local account or reactivate/re-sync existing local account (including idempotent `display_name` & optional password sync from `ERP_Main`) | Internal Service Bearer |
+| `POST` | `/api/v1/internal/users/provision` | Provision minimal local account or reactivate/re-sync existing local account (including idempotent `display_name`, collision-safe `phone` sync, & optional password sync from `ERP_Main`) | Internal Service Bearer |
 | `POST` | `/api/v1/internal/users/{id}/access` | Block (`allow_login: false`) or restore (`allow_login: true`) local authentication | Internal Service Bearer |
 | `POST` | `/api/v1/internal/users/{id}/deprovision` | Soft-delete user and revoke all active sessions upon ERP_Main deprovisioning | Internal Service Bearer |
 | `DELETE`| `/api/v1/internal/users/{id}` | Idempotent alias for user deprovisioning | Internal Service Bearer |
@@ -215,8 +215,8 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 | Method | Endpoint URI | Description | Auth Required |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/auth/login` | Local credential authentication (email / phone / internal username) returning token pair & `ProfileResponse` (`display_name` & `full_name` primary) | Public |
-| `GET` | `/api/v1/auth/profile` | Retrieve current authenticated user's `ProfileResponse` (`display_name`, `full_name`, roles, permissions) | Authenticated |
+| `POST` | `/api/v1/auth/login` | Local credential authentication (email / phone with digit-normalization / internal username) returning `TokenResponse` (token pair, `session_id`, `session_mode`, optional single-use `central_exchange_code` & `central_email` when `session_mode == "central"`, and `ProfileResponse` with `display_name` & `full_name` primary) | Public |
+| `GET` | `/api/v1/auth/profile` | Retrieve current authenticated user's `ProfileResponse` (`display_name`, `full_name`, `roles`, `permissions`, `hrms_effective_modules`, `hrms_assigned_location_ids`) | Authenticated |
 | `POST` | `/api/v1/auth/sso-handover` | Authenticate incoming SSO handover token with mandatory live central session verification against ERP_Main and `display_name`-enriched `ProfileResponse` | Public / Handover Token |
 | `POST` | `/api/v1/auth/change-password` | Update current user's password and asynchronously push to ERP_Main | Authenticated |
 | `POST` | `/api/v1/users/{id}/reset-password` | Administrative password reset and automatic fanout push to ERP_Main | `user.manage` |
@@ -230,15 +230,17 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 ## Session-scoped tokens and per-session revocation
 
-- Login (`POST /api/v1/auth/login`), refresh and SSO handover replies include `session_id` and `session_mode` (`"central"`: ERP_Main knows the session, switching ERPs works; `"local"`: this ERP only, used when ERP_Main was unreachable at login).
+- Login (`POST /api/v1/auth/login`), refresh and SSO handover replies include `session_id` and `session_mode` (`"central"`: ERP_Main knows the session, switching ERPs works; `"local"`: this ERP only, used when ERP_Main was unreachable at login). Refresh tokens default to `REFRESH_TOKEN_EXPIRE_DAYS=365` (1–365 days) while access tokens stay `30` minutes (1–120).
+- Direct sign-in browser cookie binding: when `open_central_session()` succeeds on `POST /api/v1/auth/login`, `TokenResponse` includes single-use `central_exchange_code` and `central_email` (both `null` for `"local"` sessions). `Login.tsx` calls `bindCentralSessionWithExchangeCode()` -> `ERP_Main POST /global/ecosystem-session/exchange` (`bind_only: true`, `credentials: "include"`, never sending a password or minting an ERP_Main dashboard token) so the browser receives ERP_Main's HttpOnly `ihm_eco_sid` cookie even when ERP_Main's password differs from this ERP's, falling back to `establishCentralEcosystemSession()` only if binding returns `null`.
 - Every access and refresh token carries `sid`. `POST /api/v1/auth/logout` revokes the token's session here and reports it to ERP_Main, which ends it everywhere that login was used. Other logins of the same person keep working.
 - `POST /api/v1/internal/sessions/{session_id}/revoke` (service credential: `Authorization: Bearer <credential>`): called by ERP_Main to end one session. Idempotent. All tokens of that session stop working and its live WebSockets are closed.
+- Outbound federation resilience: `send_to_erp_main()` (`app/federation/erp_main_client.py`) automatically tries `ERP_MAIN_SERVICE_CREDENTIAL`, `ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS`, and `FEDERATION_SERVICE_CREDENTIAL` on `401` and remembers the last accepted credential.
 - A token without `sid` (issued before this release) keeps working and can only be ended with the per-user force logout (`POST /api/v1/internal/users/{id-or-email}/logout`).
-- Safety net: the ERP asks ERP_Main about central sessions at most every 45 seconds and ends a revoked one itself; if ERP_Main is unreachable the session is kept (fail-open).
+- Safety net: the ERP asks ERP_Main about central sessions at most every 45 seconds and ends a revoked one itself; if ERP_Main is unreachable the session is kept (fail-open). On the browser side, `verifyCentralEcosystemSession()` deduplicates concurrent callers per `session_id` via `inflightVerify`, and `rememberSignOutReason()` (`lib/api.ts`) stores the server's `401` termination reason in `sessionStorage["ihm_login_notice"]` without overwriting an existing notice.
 - `POST /api/v1/auth/sso-handover`:
-  - `401 Unauthorized`: Returned when the central session ended, does not match, or when the user account is soft-deleted (`deleted_at IS NOT NULL`) or disabled (`is_active=False`) in this ERP's local database ("This account was deleted or disabled in this ERP. Ask an administrator to restore it.").
+  - `401 Unauthorized`: Returned when the central session ended, does not match, when ERP_Main refuses this ERP's service credential/address check (`EcosystemSessionRejected`, surfacing the exact refusal reason once without retries and keeping the central cookie), or when the user account is soft-deleted (`deleted_at IS NOT NULL`) or disabled (`is_active=False`) in this ERP's local database ("This account was deleted or disabled in this ERP. Ask an administrator to restore it.").
   - `403 Forbidden`: Returned when the user has no permissions or organization access to this ERP.
-  - **`503 Service Unavailable`**: Returned when ERP_Main cannot be reached during handover verification after exhaustive candidate trials and the 40s wake-up budget (retryable by frontend).
+  - **`503 Service Unavailable`**: Returned when ERP_Main cannot be reached during handover verification (`EcosystemSessionUnavailable`) after exhaustive candidate trials and the 40s wake-up budget (retryable by frontend).
   - Stale session fallback: If ERP_Main remains unreachable, an active session verified within `SSO_HANDOVER_STALE_OK_SECONDS` (900s) is accepted from memory cache (`_from_cache: True`).
 
 ---
@@ -333,9 +335,11 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 | `POST` | `/api/v1/auth/sso-handover` | Exchange central ecosystem session token for spoke JWT token pair | Public / Central Token |
 | `GET` | `/api/v1/auth/verify-session` | Validate session token, profile claims, and ecosystem access permissions | Authenticated |
 
-> **Canonical ERP Key Matching Engine (`erp_keys.py`):**
+> **Canonical ERP Key Matching Engine (`erp_keys.py`) & Multi-Credential Verification (`erp_main_client.py`):**
 > - Normalizes keys via lowercase, alphanumeric stripping (e.g. `inhyma-erp` $\rightarrow$ `inhyma`).
-> - Prevents access denial from casing or suffix differences between ERP_Main registry and spoke apps.
+> - `send_to_erp_main()` presents `ERP_MAIN_SERVICE_CREDENTIAL`, then `ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS`, then `FEDERATION_SERVICE_CREDENTIAL` (skipping placeholders) until ERP_Main accepts one, and caches the accepted credential first.
+> - Configuration/credential refusals (`401`/`403` or definite non-`200` from ERP_Main) raise `EcosystemSessionRejected`, returning `401 Unauthorized` with the exact diagnostic reason (no retry storm, central session cookie preserved); only transient network/`429`/`5xx` outages (`EcosystemSessionUnavailable`) return retryable `503 Service Unavailable`.
+> - Spoke JWT refresh tokens default to a 1-year TTL (`REFRESH_TOKEN_EXPIRE_DAYS=365`, capped `1–365`) while access tokens remain short-lived (`ACCESS_TOKEN_EXPIRE_MINUTES=30`).
 
 ---
 
@@ -382,10 +386,13 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 ---
 
-## 19. Communication — Internal Feed, Announcements & 1:1 Direct Messages (`/feed`)
+## 19. Communication — Internal Feed, Announcements, Private Media/Voice Notes & 1:1 Direct Messages (`/feed`)
 
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/feed/media/upload` | Upload private attachment (`<= 15 MB`) or voice note (`<= 10 MB`, `duration_seconds <= 3600`, max `10` items per post/DM) with strict extension/MIME/magic-byte & XSS/executable rejection (`feed_media`, Migration `z9z5e6f7a8b9`) | `feed.interact \| feed.create \| feed.manage` |
+| `GET` | `/api/v1/feed/media/{media_id}` | Stream or download (`?download=true`) authorized Feed attachment/voice note with `200`/`206`/`416` HTTP Range support, `Content-Encoding: identity`, `Cache-Control: private, no-store, no-transform`, and `Content-Security-Policy: sandbox` | `feed.view` |
+| `DELETE` | `/api/v1/feed/media/{media_id}` | Delete a staged or own attached Feed media item | `feed.interact \| feed.create \| feed.manage` |
 | `POST` | `/api/v1/feed/posts` | Create new feed post/announcement with department (`feed_post_departments`) or explicit recipient (`is_explicit`) targeting | `feed.create` |
 | `GET` | `/api/v1/feed/posts` | List scoped feed posts with pagination (`page`, `page_size`), search, and dynamic department + explicit-recipient privacy checks | `feed.view` |
 | `GET` | `/api/v1/feed/posts/{post_id}` | Detailed visible post record, comments, reaction aggregations, and viewer status | `feed.view` |
@@ -438,7 +445,7 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 > **HRMS Setup Active-Only Extraction, Seed Idempotency & RBAC Bootstrap Notes:**
 > - **Cross-Module `?active_only=true` vs Setup Management (`active_only=false`):** HRMS Setup endpoints (`/api/v1/hrms/setup/{locations,leave-types,expense-categories,holidays,leave-plans}`) return both active and inactive rows by default (`active_only=false`) for `/hrms/setup`, and accept `?active_only=true` when consumed by Leave (`/hrms/leave`), Asset Management (`/hrms/assets`), and Expense Management (`/hrms/expenses`), backed by server-side active-status validation on mutations.
 > - **Soft-Delete Non-Recreation (`ensure_seeds()`):** HRMS setup endpoints inspect total row counts including soft-deleted rows (`deleted_at IS NOT NULL`) so user-deleted defaults never re-create on subsequent calls.
-> - **Canonical RBAC System Roles (`/api/v1/rbac/roles`):** Bootstrap seeding (`scripts/seed.py`) provisions strictly three `is_system=True` roles—`super_admin` (`Admin`, holding all `420/420` unique permissions across `425` bootstrap entries), `user` (`User`), and `technician` (`Technician`, fixed field-service department to which admins assign `User` accounts)—with zero hardcoded business departments. All permission grant/revoke/bulk mutations (`POST`/`DELETE /rbac/roles/{id}/permissions`, `PUT /rbac/roles/{id}/permissions/bulk`, `PUT /rbac/users/{id}/permissions/bulk`, `/rbac/clone`, and `POST`/`DELETE /users/{id}/roles`) commit and publish `PERMISSIONS_UPDATED` over WebSocket (`user:{id}`) so connected clients sync `/auth/profile` immediately, while `AuthService.verify_access_token` prevents zero-permission DB users from inheriting stale JWT claims. On `/rbac` and `/users`, permission matrices group modules to match left-sidebar `nav.ts` sections (`NAV_PERMISSION_SECTIONS`) with real-time search filtering (`filterNavPermissionSections`).
+> - **Canonical RBAC System Roles (`/api/v1/rbac/roles`):** Bootstrap seeding (`scripts/seed.py`) provisions strictly three `is_system=True` roles—`super_admin` (`Admin`, holding all `461/461` unique active permissions across `461` entries, including `crm.leads.{create,update}` and `hrms.assets.own_view`), `user` (`User`), and `technician` (`Technician`, fixed field-service department to which admins assign `User` accounts)—with zero hardcoded business departments. All permission grant/revoke/bulk mutations (`POST`/`DELETE /rbac/roles/{id}/permissions`, `PUT /rbac/roles/{id}/permissions/bulk`, `PUT /rbac/users/{id}/permissions/bulk`, `/rbac/clone`, and `POST`/`DELETE /users/{id}/roles`) commit and publish `PERMISSIONS_UPDATED` over WebSocket (`user:{id}`) so connected clients sync `/auth/profile` immediately, while `AuthService.verify_access_token` prevents zero-permission DB users from inheriting stale JWT claims and `hrms_locations.allowed_hrms_modules` (`z9z6f7a8b9c0`) constrains location-assigned employee HRMS module visibility via `resolve_hrms_visibility_for_profile()`. On `/rbac` and `/users`, permission matrices group modules to match left-sidebar `nav.ts` sections (`NAV_PERMISSION_SECTIONS`) with real-time search filtering (`filterNavPermissionSections`).
 
 ---
 
@@ -468,10 +475,10 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/financial-planning` | Aggregates live entries, dual-currency KPIs (`INR` `₹` default + `USD` `$`), and active `payment_terms_options` across confirmed `ImportPurchase` (`confirmed`, `received`, `closed` -> Supplier + `Total Taxes (INR)` rows), confirmed `LocalPurchase` (`confirmed` -> Supplier row), and `Acc. Confirmed` `SaleOrder` (`acc_confirmed` and downstream active stages -> Customer row), merged with `financial_planning_entries` overlays; strictly shows `Pending` rows for `financial_planning.view` and `Cleared` rows for `financial_planning.cleared.view` unless `.manage` or legacy read applies | `financial_planning.{view,cleared.view,manage} \| report.view \| purchase.view \| importpurchase.{view,manage} \| saleorder.{view,accounts,approve}` |
-| `POST` | `/api/v1/financial-planning/upload` | Multipart upload for invoice, customs/BOE challan, or payment receipt (`financial-planning` bucket / `uploads/private/financial_planning`) | `financial_planning.{update_terms,record_payment,attach_invoice,manage} \| report.view \| purchase.{view,create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
-| `PATCH` | `/api/v1/financial-planning/entries/{entry_key}/terms` | Upsert `payment_terms`, `due_date`, `remarks`, and optional `payment_attachment_url` on `financial_planning_entries` (`entry_key = {source_module}:{uuid}:{role}`) | `financial_planning.{update_terms,manage} \| report.view \| purchase.{view,create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
-| `POST` | `/api/v1/financial-planning/entries/{entry_key}/record-payment` | Record partial or full settlement (`amount > 0` and `<= balance_amount`), append immutable entry to `payments_history`, and transition `Pending` -> `Cleared` when balance reaches `0` | `financial_planning.{record_payment,manage} \| report.view \| purchase.{view,create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
-| `PATCH` | `/api/v1/financial-planning/entries/{entry_key}/attachment` | Attach or replace `invoice` or `payment` document URL on a Financial Planning entry | `financial_planning.{attach_invoice,manage} \| report.view \| purchase.{view,create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
+| `POST` | `/api/v1/financial-planning/upload` | Multipart upload for invoice, customs/BOE challan, or payment receipt (`financial-planning` bucket / `uploads/private/financial_planning`) | `financial_planning.{update_terms,record_payment,attach_invoice,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
+| `PATCH` | `/api/v1/financial-planning/entries/{entry_key}/terms` | Upsert `payment_terms`, `due_date`, `remarks`, and optional `payment_attachment_url` on `financial_planning_entries` (`entry_key = {source_module}:{uuid}:{role}`) | `financial_planning.{update_terms,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
+| `POST` | `/api/v1/financial-planning/entries/{entry_key}/record-payment` | Record partial or full settlement (`amount > 0` and `<= balance_amount`), append immutable entry to `payments_history`, and transition `Pending` -> `Cleared` when balance reaches `0` | `financial_planning.{record_payment,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
+| `PATCH` | `/api/v1/financial-planning/entries/{entry_key}/attachment` | Attach or replace `invoice` or `payment` document URL on a Financial Planning entry | `financial_planning.{attach_invoice,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
 
 ---
 
@@ -479,13 +486,13 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/cargo-overview` | List Cargo Overview consignments (`stage=all\|pending\|cleared`, `warehouse`, `search`) and active `warehouses`, merging `cargo_overviews` overlays with pluggable `CargoDataExtractor` records (redacts unpermitted section payloads) | `cargo_overview.{view,export,finance.view,gallery.*,cargo_status.*,product_summary.view} \| report.view` |
-| `GET` | `/api/v1/cargo-overview/detail` | Retrieve unified Detail View payload (`?key=...`) containing Metadata Strip, Finance Planning (`INR` `₹` / `USD` `$`), 22-slot Consignment Gallery, 12-item Cargo Status Checklist, and Product Summary (redacts unpermitted sections) | `cargo_overview.{view,export,finance.view,gallery.*,cargo_status.*,product_summary.view} \| report.view` |
-| `POST` | `/api/v1/cargo-overview` | Create or upsert a `CargoOverview` record (`consignment_key`, `batch_no`, `warehouse`, dates, forwarder/agent, `finance_lines`, `products`) | `cargo_overview.cargo_status.edit \| report.view` |
-| `PATCH` | `/api/v1/cargo-overview/checklist` | Update Yes/No checklist toggles, `cargo_remarks`, `etd_origin_date`, `eta_port_date`, `expected_arrival_date`, `forwarder_name`, `clearing_agent_name`, and `batch_no` (`?key=...`) | `cargo_overview.cargo_status.edit \| report.view` |
-| `POST` | `/api/v1/cargo-overview/documents` | Multipart upload to one of the 22 Consignment Gallery slots (`?key=...&slot_key=...`) via `save_uploaded_file` (`cargo-overview` Supabase bucket or `/uploads/private/cargo_overview/`) | `cargo_overview.gallery.upload \| report.view` |
-| `DELETE` | `/api/v1/cargo-overview/documents` | Delete a manually uploaded document from a Consignment Gallery slot (`?key=...&slot_key=...`) and clean up stored file | `cargo_overview.gallery.delete \| report.view` |
-| `GET` | `/api/v1/cargo-overview/export` | Export filtered Cargo Overview list summary as UTF-8 BOM `.csv` with unpermitted section columns masked | `cargo_overview.export \| report.view` |
+| `GET` | `/api/v1/cargo-overview` | List Cargo Overview consignments (`stage=all\|pending\|cleared`, `warehouse`, `search`) and active `warehouses`, merging `cargo_overviews` overlays with pluggable `CargoDataExtractor` records (redacts unpermitted section payloads) | `cargo_overview.{view,export,finance.view,gallery.*,cargo_status.*,product_summary.view,manage} \| report.view` |
+| `GET` | `/api/v1/cargo-overview/detail` | Retrieve unified Detail View payload (`?key=...`) containing Metadata Strip, Finance Planning (`INR` `₹` / `USD` `$`), 22-slot Consignment Gallery, 12-item Cargo Status Checklist, and Product Summary (redacts unpermitted sections) | `cargo_overview.{view,export,finance.view,gallery.*,cargo_status.*,product_summary.view,manage} \| report.view` |
+| `POST` | `/api/v1/cargo-overview` | Create or upsert a `CargoOverview` record (`consignment_key`, `batch_no`, `warehouse`, dates, forwarder/agent, `finance_lines`, `products`) | `cargo_overview.cargo_status.edit \| cargo_overview.manage` |
+| `PATCH` | `/api/v1/cargo-overview/checklist` | Update Yes/No checklist toggles, `cargo_remarks`, `etd_origin_date`, `eta_port_date`, `expected_arrival_date`, `forwarder_name`, `clearing_agent_name`, and `batch_no` (`?key=...`) | `cargo_overview.cargo_status.edit \| cargo_overview.manage` |
+| `POST` | `/api/v1/cargo-overview/documents` | Multipart upload to one of the 22 Consignment Gallery slots (`?key=...&slot_key=...`) via `save_uploaded_file` (`cargo-overview` Supabase bucket or `/uploads/private/cargo_overview/`) | `cargo_overview.gallery.upload \| cargo_overview.manage` |
+| `DELETE` | `/api/v1/cargo-overview/documents` | Delete a manually uploaded document from a Consignment Gallery slot (`?key=...&slot_key=...`) and clean up stored file | `cargo_overview.gallery.delete \| cargo_overview.manage` |
+| `GET` | `/api/v1/cargo-overview/export` | Export filtered Cargo Overview list summary as UTF-8 BOM `.csv` with unpermitted section columns masked | `cargo_overview.export \| cargo_overview.manage \| report.view` |
 
 ---
 
@@ -499,6 +506,16 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 | `PUT` | `/api/v1/rbac/roles/{role_id}/permissions/bulk` | Atomically replace all direct permissions on a department (`Select Group` / `Deselect Group` / `Select All` / `Deselect All`; rejects `super_admin` and deprecated codes) and publish `PERMISSIONS_UPDATED` | `roles_permissions.action` |
 | `PUT` | `/api/v1/rbac/users/{user_id}/permissions/bulk` | Atomically replace per-user direct `ALLOW`/`DENY` overrides (`GRANT`/`DENY` diff vs role defaults) and publish `PERMISSIONS_UPDATED` | `roles_permissions.action` |
 | `POST` / `DELETE` | `/api/v1/users/{user_id}/roles` (`/{role_id}`) | Assign or remove a department role on a user, commit, and publish `PERMISSIONS_UPDATED` on `user:{user_id}` | `user.action` |
+
+---
+
+## 25. System Database Backups (`/system/backups`)
+
+| Method | Endpoint URI | Description | Permission Gate |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/system/backups` | List daily 8:00 PM automated backups and manually triggered database backup archives (`uploads/backups/`, 30-day retention) | `system.view` |
+| `POST` | `/api/v1/system/backups` | Trigger an immediate database backup off the event loop (`asyncio.to_thread`) and return archive metadata (`503` on dump error) | `system.manage` |
+| `GET` | `/api/v1/system/backups/{filename}` | Download a specific backup archive with path-traversal protection (`is_relative_to(BACKUP_DIR)`), `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff` | `system.manage` |
 
 
 

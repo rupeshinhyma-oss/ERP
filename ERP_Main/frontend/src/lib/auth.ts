@@ -153,6 +153,12 @@ export const Auth = {
     notifyExpiry();
   },
 
+  /** Swap in a renewed access token (same login, same session id) without touching the profile. */
+  replaceAccessToken(token: string, expiresAt?: string | null): void {
+    localStorage.setItem(ACCESS_TOKEN_KEY, token);
+    if (expiresAt) localStorage.setItem(EXPIRES_AT_KEY, expiresAt);
+  },
+
   clear(): void {
     localStorage.removeItem(ACCESS_TOKEN_KEY);
     localStorage.removeItem(PROFILE_KEY);

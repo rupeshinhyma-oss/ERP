@@ -87,7 +87,8 @@ describe("Wave 1A Frontend Security Remediations (AUD-001, AUD-002, AUD-010)", (
     );
     const onUnauth = vi.fn();
     setUnauthorizedHandler(onUnauth);
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    // The request is refused AND the server refuses to renew the token (session revoked): sign out.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       new Response(JSON.stringify({ detail: "Token revoked" }), {
         status: 401,
         headers: { "Content-Type": "application/json" },

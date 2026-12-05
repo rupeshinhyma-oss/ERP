@@ -47,6 +47,7 @@ class GlobalUser(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
     primary_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    phone: Mapped[str | None] = mapped_column(String(30), unique=True, nullable=True, index=True)
     status: Mapped[GlobalUserStatus] = mapped_column(
         SAEnum(GlobalUserStatus, name="global_user_status", native_enum=False, length=20),
         default=GlobalUserStatus.ACTIVE,

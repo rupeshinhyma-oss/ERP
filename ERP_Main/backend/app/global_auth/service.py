@@ -103,12 +103,14 @@ class GlobalAuthService:
         existing = await self.user_repository.get_by_email(payload.email)
         if existing is not None:
             raise ConflictException(f"A Global User with email {payload.email!r} already exists.")
+        if payload.phone and await self.user_repository.phone_exists(payload.phone):
+            raise ConflictException(f"A Global User with phone number {payload.phone!r} already exists.")
 
         violations = validate_password_strength(payload.password)
         if violations:
             raise ForbiddenException("Password does not meet the required strength policy.", details=violations)
 
-        user = GlobalUser(display_name=payload.display_name, primary_email=payload.email)
+        user = GlobalUser(display_name=payload.display_name, primary_email=payload.email, phone=payload.phone)
         created_user = await self.user_repository.create(user)
 
         credential = GlobalUserCredential(
@@ -135,11 +137,12 @@ class GlobalAuthService:
 
         Returns (global_user, access_token, expires_at, session_id).
         """
-        rate_key = f"{ip_address or 'unknown'}:{payload.email}"
+        login_identifier = payload.resolved_identifier
+        rate_key = f"{ip_address or 'unknown'}:{login_identifier.lower()}"
         if not _login_limiter.check_and_record(rate_key):
             raise ForbiddenException("Too many login attempts. Please try again later.")
 
-        user = await self.user_repository.get_by_email(payload.email)
+        user = await self.user_repository.get_by_identifier(login_identifier)
         credential = await self.credential_repository.get_by_global_user_id(user.id) if user else None
 
         if user is None or credential is None or user.status != GlobalUserStatus.ACTIVE or _is_locked(credential):
@@ -148,7 +151,7 @@ class GlobalAuthService:
             await self.audit.record(
                 event_type=AuditEventType.GLOBAL_LOGIN_FAILURE,
                 actor_type=AuditActorType.SYSTEM,
-                actor_label=payload.email,
+                actor_label=login_identifier,
             )
             # Explicitly commit here (not just flush): the exception
             # raised immediately below would otherwise make
@@ -161,7 +164,7 @@ class GlobalAuthService:
             # transaction" in this codebase, and it exists for exactly
             # this reason: a failure path that itself needs durable state.
             await self.credential_repository.db.commit()
-            raise UnauthorizedException("Invalid email or password.")
+            raise UnauthorizedException("Invalid email, phone number, or password.")
 
         if not verify_password(payload.password, credential.password_hash):
             await self._record_failed_attempt(credential)
@@ -169,10 +172,10 @@ class GlobalAuthService:
                 event_type=AuditEventType.GLOBAL_LOGIN_FAILURE,
                 actor_type=AuditActorType.SYSTEM,
                 actor_id=user.id,
-                actor_label=payload.email,
+                actor_label=login_identifier,
             )
             await self.credential_repository.db.commit()  # see comment above
-            raise UnauthorizedException("Invalid email or password.")
+            raise UnauthorizedException("Invalid email, phone number, or password.")
 
         # Successful login: clear lockout state and the rate-limit bucket.
         stored_hash = credential.password_hash

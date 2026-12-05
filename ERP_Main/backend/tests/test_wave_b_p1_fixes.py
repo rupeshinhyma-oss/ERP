@@ -43,7 +43,7 @@ async def test_bug012_access_tokens_are_short_lived():
     cfg = Settings(_env_file=None)
     assert cfg.PLATFORM_ACCESS_TOKEN_EXPIRE_MINUTES == 30
     assert cfg.GLOBAL_ACCESS_TOKEN_EXPIRE_MINUTES == 30
-    assert cfg.GLOBAL_SESSION_MAX_LIFETIME_HOURS == 168
+    assert cfg.GLOBAL_SESSION_MAX_LIFETIME_HOURS == 8760  # a login lasts 1 year; tokens renew silently within it
 
     # Legacy 10-year value in env is clamped to 30 min
     clamped = Settings(_env_file=None, PLATFORM_ACCESS_TOKEN_EXPIRE_MINUTES=5256000, GLOBAL_ACCESS_TOKEN_EXPIRE_MINUTES=5256000)

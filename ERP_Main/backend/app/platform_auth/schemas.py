@@ -5,16 +5,32 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
+from app.global_users.phone import validate_phone
 from app.platform_auth.models import PlatformAdminRole
 
 
 class PlatformLoginRequest(BaseModel):
-    """Login payload for a platform administrator."""
+    """Login payload for a platform administrator (accepts email or phone number)."""
 
-    email: EmailStr
+    identifier: str | None = Field(default=None, min_length=1, max_length=255)
+    email: str | None = Field(default=None, min_length=1, max_length=255)
     password: str = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _ensure_identifier(self) -> "PlatformLoginRequest":
+        clean = (self.identifier or self.email or "").strip()
+        if not clean:
+            raise ValueError("Email or phone number is required.")
+        self.identifier = clean
+        if not self.email:
+            self.email = clean
+        return self
+
+    @property
+    def resolved_identifier(self) -> str:
+        return (self.identifier or self.email or "").strip()
 
 
 class PlatformLoginResponse(BaseModel):
@@ -38,8 +54,16 @@ class PlatformAdminCreate(BaseModel):
 
     email: EmailStr
     display_name: str = Field(..., min_length=1, max_length=200)
+    phone: str | None = Field(default=None, min_length=6, max_length=30)
     password: str = Field(..., min_length=8, max_length=200)
     role: PlatformAdminRole = PlatformAdminRole.PLATFORM_ADMIN
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _validate_optional_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_phone(value)
 
 
 class PlatformAdminRead(BaseModel):
@@ -48,6 +72,7 @@ class PlatformAdminRead(BaseModel):
     id: uuid.UUID
     email: str
     display_name: str
+    phone: str | None = None
     role: PlatformAdminRole
     is_active: bool
     permissions: list[str] = Field(default_factory=list)

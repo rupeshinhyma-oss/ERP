@@ -169,6 +169,24 @@ async def test_a_temporarily_unreachable_control_plane_is_a_retryable_503_not_a_
 
 
 @pytest.mark.asyncio
+async def test_erp_main_refusing_this_erps_credential_is_a_401_with_the_reason_not_a_503(monkeypatch):
+    """A wrong service credential is a configuration problem: say so (no retry loop, no 'temporarily unavailable')."""
+    from app.federation.erp_main_client import EcosystemSessionRejected
+
+    reason = "ERP_Main at http://erp-main/api/v1 answered HTTP 401: Invalid service credential: no match."
+    monkeypatch.setattr(auth_routes, "verify_ecosystem_session", AsyncMock(side_effect=EcosystemSessionRejected(reason)))
+    db, auth, rbac, audit = _deps(_user())
+    with pytest.raises(UnauthorizedException) as err:
+        await sso_handover_login(
+            payload=SsoHandoverRequest(email=EMAIL, sso_token=_token(), target_erp=ERP_KEY),
+            request=_request(), db=db, auth_service=auth, rbac_service=rbac, context=MagicMock(), audit_service=audit,
+        )
+    assert err.value.status_code == 401
+    assert "refused this ERP's sign-in check" in err.value.message and "Invalid service credential" in err.value.message
+    auth.issue_session_for_federated_user.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_valid_central_session_with_access_signs_in(monkeypatch):
     verify = _central(monkeypatch, allowed_erps=[ERP_KEY, "control-plane"])
     out, auth = await _call(_token())

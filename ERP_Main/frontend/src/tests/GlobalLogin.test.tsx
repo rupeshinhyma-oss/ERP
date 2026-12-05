@@ -119,6 +119,69 @@ describe("Global Login Page", () => {
     });
   });
 
+  it("allows logging in with a mobile phone number and password", async () => {
+    const postSpy = vi.spyOn(apiModule, "apiPost").mockImplementation((endpoint: string) => {
+      if (endpoint === "/global/user-auth/login") {
+        return Promise.resolve({
+          data: {
+            access_token: "phone-global-token",
+            token_type: "bearer",
+            expires_at: new Date(Date.now() + 3600000).toISOString(),
+            session_id: "sess-phone-1",
+          },
+        });
+      }
+      return Promise.resolve({ data: null });
+    });
+
+    vi.spyOn(apiModule, "apiGet").mockImplementation((endpoint: string) => {
+      if (endpoint === "/global/user-auth/me") {
+        return Promise.resolve({
+          data: {
+            id: "user-phone-1",
+            display_name: "Phone User",
+            primary_email: "phoneuser@example.com",
+            phone: "+91 9876543210",
+            status: "ACTIVE",
+          },
+        });
+      }
+      if (endpoint.includes("/memberships")) {
+        return Promise.resolve({ data: [] });
+      }
+      return Promise.resolve({ data: null });
+    });
+
+    render(
+      <MemoryRouter>
+        <GlobalSessionProvider>
+          <Login />
+        </GlobalSessionProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText("Username, Email or Mobile Number"), {
+      target: { value: "9876543210" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "SecurePass123!" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "/global/user-auth/login",
+        expect.objectContaining({
+          identifier: "9876543210",
+          password: "SecurePass123!",
+        })
+      );
+      expect(Auth.isLoggedIn()).toBe(true);
+      expect(Auth.getAccessToken()).toBe("phone-global-token");
+    });
+  });
+
   it("displays ErrorBanner when authentication fails", async () => {
     vi.spyOn(apiModule, "apiPost").mockRejectedValue(new Error("Invalid email or password."));
 

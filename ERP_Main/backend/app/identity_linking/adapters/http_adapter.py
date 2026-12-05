@@ -224,6 +224,7 @@ class HttpErpProvisioningAdapter(BaseErpProvisioningAdapter):
         username: str | None = None,
         first_name: str | None = None,
         last_name: str | None = None,
+        phone: str | None = None,
         target_organization_id: str | None = None,
         password: str | None = None,
         correlation_id: str | None = None,
@@ -247,6 +248,8 @@ class HttpErpProvisioningAdapter(BaseErpProvisioningAdapter):
             "last_name": last_name or (display_name.split()[-1] if len(display_name.split()) > 1 else None),
             "target_organization_id": target_organization_id,
         }
+        if phone and phone.strip():
+            payload["phone"] = phone.strip()
         if password:
             payload["password"] = password
 

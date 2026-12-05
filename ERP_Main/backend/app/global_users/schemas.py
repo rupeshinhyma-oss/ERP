@@ -9,6 +9,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.global_users.models import GlobalUserStatus
 from app.global_users.password_sync import strip_sensitive_metadata
+from app.global_users.phone import validate_phone
 
 
 class GlobalUserCreate(BaseModel):
@@ -16,8 +17,19 @@ class GlobalUserCreate(BaseModel):
 
     display_name: str = Field(..., min_length=1, max_length=200)
     primary_email: EmailStr
+    phone: str = Field(
+        ...,
+        min_length=6,
+        max_length=30,
+        description="Compulsory mobile/phone number used for login and synced to provisioned ERPs.",
+    )
     external_identity_id: str | None = Field(default=None, max_length=255)
     metadata: dict | None = None
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _validate_required_phone(cls, value: str) -> str:
+        return validate_phone(value)
 
 
 class GlobalUserUpdate(BaseModel):
@@ -32,8 +44,16 @@ class GlobalUserUpdate(BaseModel):
 
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
     primary_email: EmailStr | None = None
+    phone: str | None = Field(default=None, min_length=6, max_length=30)
     external_identity_id: str | None = Field(default=None, max_length=255)
     metadata: dict | None = None
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _validate_optional_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_phone(value)
 
 
 class GlobalUserStatusUpdate(BaseModel):
@@ -48,6 +68,7 @@ class GlobalUserRead(BaseModel):
     id: uuid.UUID
     display_name: str
     primary_email: str
+    phone: str | None = None
     status: GlobalUserStatus
     external_identity_id: str | None
     metadata: dict | None = Field(validation_alias="metadata_json", serialization_alias="metadata")

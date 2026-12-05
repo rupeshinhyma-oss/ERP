@@ -58,6 +58,7 @@ async def test_aud001_no_plaintext_password_in_db_or_api(admin_client):
         json={
             "display_name": "Secret Free",
             "primary_email": "aud001@example.com",
+            "phone": "+919000000092",
             "metadata": {"default_password": "PlainText!999", "department": "ops"},
         },
     )

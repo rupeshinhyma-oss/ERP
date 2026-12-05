@@ -588,7 +588,9 @@ async function runIncomingSsoHandover(): Promise<HandoverResult> {
     const transient = status === undefined || status >= 500;
     if (!transient) Auth.clear();
     const failureReason = String((err as { message?: string })?.message || "").trim();
-    const accountProblem = /no account exists|deleted or disabled in this erp|account is not active|must explicitly grant access/i.test(failureReason);
+    // A refused sign-in check is a configuration problem, not an ended session: show the reason, keep the session.
+
+    const accountProblem = /no account exists|deleted or disabled in this erp|account is not active|must explicitly grant access|refused this ERP's sign-in check/i.test(failureReason);
     const centralSessionEnded = status === 401 && !accountProblem;
 
     let notice: string;

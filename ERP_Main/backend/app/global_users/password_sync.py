@@ -64,9 +64,23 @@ async def push_password_to_memberships(
             continue
         try:
             adapter = get_adapter_registry().get_adapter(erp)
-            res = await adapter.provision_local_user(
-                erp, email=user.primary_email, display_name=user.display_name, password=new_password
-            )
+            kwargs: dict[str, Any] = {
+                "email": user.primary_email,
+                "display_name": user.display_name,
+                "password": new_password,
+            }
+            if user.phone:
+                import inspect
+
+                try:
+                    sig = inspect.signature(adapter.provision_local_user)
+                    if "phone" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        kwargs["phone"] = user.phone
+                except Exception:
+                    pass
+            res = await adapter.provision_local_user(erp, **kwargs)
             (result["synced"] if res is not None else result["failed"]).append(erp.key)
         except Exception:
             logger.warning("Password push to ERP %s failed; sign-in falls back to a central check.", erp.key)
@@ -104,13 +118,34 @@ class PasswordSyncRequest(BaseModel):
 
 
 def _verify_erp_caller(authorization: str | None, erp_key: str | None) -> str:
-    """Authenticate an ERP with the shared per-ERP service credential (same secret ERP_Main uses toward it)."""
+    """
+    Authenticate an ERP by its service credential.
+
+    Any credential configured for that ERP is accepted (its own credential, the _PREVIOUS one during a rotation, or
+    the shared fallback when it has none of its own) -- see `Settings.get_accepted_service_credentials_for_erp`.
+    Every candidate is compared in constant time, and the error says which kind of problem it is.
+    """
     key = (erp_key or "").strip().lower()
-    expected = settings.get_service_credential_for_erp(key) if key else ""
     presented = (authorization or "")
     presented = presented[7:].strip() if presented.lower().startswith("bearer ") else ""
-    if not key or not expected or not presented or not hmac.compare_digest(presented.encode(), expected.encode()):
-        raise UnauthorizedException("Invalid service credential.")
+    if not key:
+        raise UnauthorizedException("Invalid service credential: the X-ERP-Key header is missing.")
+    accepted = settings.get_accepted_service_credentials_for_erp(key)
+    if not accepted:
+        raise UnauthorizedException(
+            f"Invalid service credential: ERP_Main has no credential configured for ERP '{key}'."
+        )
+    if not presented:
+        raise UnauthorizedException("Invalid service credential: no bearer credential was sent.")
+    matched = False
+    for candidate in accepted:
+        # No early exit: the time taken does not reveal which (if any) candidate matched.
+        matched = hmac.compare_digest(presented.encode(), candidate.encode()) or matched
+    if not matched:
+        raise UnauthorizedException(
+            f"Invalid service credential: the credential sent by ERP '{key}' does not match any credential "
+            f"ERP_Main has for it."
+        )
     return key
 
 

@@ -106,6 +106,7 @@ export function clearCentralSessionUnauthorized(sessionId?: string | null): void
 export function resetEcosystemSessionCachesForTests(): void {
   unauthorizedCentralSids.clear();
   establishedCentralCache.clear();
+  inflightVerify.clear();
 }
 
 const isLoopbackHost = (hostname: string): boolean => {
@@ -440,9 +441,57 @@ export async function establishCentralEcosystemSession(params: {
 }
 
 /**
- * Validates whether an ecosystem session is currently active or revoked.
+ * After a direct sign-in on this ERP, ERP_Main opened the session server-to-server, so this browser has no ERP_Main
+ * session cookie yet.  Bind it with the single-use exchange code from the login response -- no password is sent to
+ * ERP_Main (its password may differ from this ERP's), and no ERP_Main dashboard token is issued.  Without the cookie
+ * every later browser-side session check would be refused with 401.
  */
-export async function verifyCentralEcosystemSession(sessionId: string): Promise<{ active: boolean; revoked?: boolean; session?: EcosystemSessionData }> {
+export async function bindCentralSessionWithExchangeCode(params: {
+  session_id: string;
+  email: string;
+  exchange_code: string;
+}): Promise<EcosystemSessionData | null> {
+  const apiUrl = getCentralAuthApi();
+  if (!apiUrl || isLocalOnlySessionId(params.session_id) || !params.exchange_code) return null;
+  try {
+    const res = await fetch(`${apiUrl}/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ ...params, bind_only: true }),
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const session: EcosystemSessionData | undefined = (body?.data ?? body)?.session;
+    if (!session?.session_id) return null;
+    clearCentralSessionUnauthorized(session.session_id);
+    establishedCentralCache.set(session.session_id, session);
+    setEcosystemCookie(session);
+    broadcastEcosystemEvent({ type: "LOGIN", session });
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+type CentralCheck = { active: boolean; revoked?: boolean; session?: EcosystemSessionData };
+const inflightVerify = new Map<string, Promise<CentralCheck>>();
+
+/**
+ * Validates whether an ecosystem session is currently active or revoked.
+ * Simultaneous callers (session poller, SSO bridge, app shell) share ONE request per session id, so a refused
+ * check shows up once in the console instead of once per caller.
+ */
+export function verifyCentralEcosystemSession(sessionId: string): Promise<CentralCheck> {
+  const pending = inflightVerify.get(sessionId);
+  if (pending) return pending;
+  const run = verifyCentralEcosystemSessionOnce(sessionId);
+  inflightVerify.set(sessionId, run);
+  run.finally(() => inflightVerify.delete(sessionId));
+  return run;
+}
+
+async function verifyCentralEcosystemSessionOnce(sessionId: string): Promise<CentralCheck> {
   const apiUrl = getCentralAuthApi();
   // Local standalone sessions (ihm-sess-*, ylm-sess-*, loc-*, local-*) and uncookied/terminal
   // sessions must NOT be hammered against ERP_Main with repeated 401/404 requests.

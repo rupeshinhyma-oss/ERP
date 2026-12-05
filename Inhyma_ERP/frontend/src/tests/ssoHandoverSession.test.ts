@@ -69,6 +69,17 @@ describe("switching ERPs: a fresh handover always wins, and every failure explai
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  it("ERP_Main refusing this ERP's credential shows the real reason once, and keeps the central session", async () => {
+    setEcosystemCookie({ session_id: "LIVE", email: "u@x.com", display_name: "U", role: "global_user", user_type: "global_user", allowed_erps: ["*"] } as never);
+    const reason = "ERP_Main refused this ERP's sign-in check, so your session could not be confirmed. Invalid service credential.";
+    const post = vi.spyOn(apiModule, "apiPost").mockRejectedValue(Object.assign(new Error(reason), { status: 401 }));
+    expect(await processIncomingSsoHandover()).toBe("not-logged-in");
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem("ihm_login_notice")).toBe(reason);
+    expect(sessionStorage.getItem("ihm_login_notice")).not.toMatch(/temporarily unavailable|session has ended/i);
+    expect(getEcosystemCookie()?.session_id).toBe("LIVE");
+  });
+
   it("a transient failure is retried once", async () => {
     const post = vi.spyOn(apiModule, "apiPost").mockRejectedValueOnce(Object.assign(new Error("waking up"), { status: 503 })).mockResolvedValueOnce(tokens("RETRY") as never);
     arrive(ticket("RETRY"));

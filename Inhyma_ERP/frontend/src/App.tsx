@@ -14,7 +14,7 @@
  * /dashboard. It is now imported and routed below.
  */
 
-import { lazy, Suspense, useEffect, useRef, type ComponentType } from "react";
+import { useEffect, useRef } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { setUnauthorizedHandler } from "@/lib/api";
 import { LEGACY_REDIRECTS } from "@/lib/nav";
@@ -24,38 +24,8 @@ import { useAuth } from "@/lib/hooks";
 import { LoginPage } from "@/pages/Login";
 import { AuthCallbackPage } from "@/pages/AuthCallback";
 import { DashboardPage } from "@/pages/Dashboard";
+import { FeedPage } from "@/pages/FeedPage";
 import { ForbiddenPage } from "@/pages/Forbidden";
-
-// Helper to lazily load named page exports without changing page modules.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function lazyNamed<M extends Record<string, any>, K extends keyof M>(
-  loader: () => Promise<M>,
-  exportName: K
-) {
-  return lazy(async () => ({
-    default: (await loader())[exportName] as ComponentType<any>,
-  }));
-}
-
-function RouteLoadingFallback() {
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        minHeight: "40vh",
-        color: "#64748b",
-        fontSize: "14px",
-        fontWeight: 500,
-      }}
-    >
-      Loading...
-    </div>
-  );
-}
 
 export function HrmsRouteGuard({
   permission,
@@ -79,98 +49,96 @@ export function HrmsRouteGuard({
   return <>{children}</>;
 }
 
+import { OrganizationPage } from "@/pages/Organization";
+import { AuditPage } from "@/pages/Audit";
+import { UsersPage } from "@/pages/Users";
+import { ProfilePage } from "@/pages/Profile";
+import { RbacPage } from "@/pages/Rbac";
+import { PositionsPage } from "@/pages/org/Positions";
+import { CompaniesPage } from "@/pages/Companies";
+import { LeadsPage } from "@/pages/LeadsPage";
+import FollowUpsPage from "@/pages/FollowUpsPage";
+import { SuppliersPage } from "@/pages/Suppliers";
+import { ProformaInvoicesPage } from "@/pages/ProformaInvoicesPage";
+import { ProformaInvoicePdfPage } from "@/pages/ProformaInvoicePdfPage";
+import { SalesOrderPdfPage } from "@/pages/SalesOrderPdfPage";
+import { GatePassPdfPage } from "@/pages/GatePassPdfPage";
+import { SaleProcessListPage } from "@/pages/sales/SaleProcessList";
+import { SaleProcessFormPage } from "@/pages/sales/SaleProcessForm";
+import { DiscountPaymentsPage } from "@/pages/sales/DiscountPaymentsPage";
+import { LocalPurchasePage } from "@/pages/purchase/LocalPurchasePage";
+import { LocalPurchasePdfPage } from "@/pages/LocalPurchasePdfPage";
+import { ImportPurchasePage } from "@/pages/purchase/ImportPurchasePage";
+import { ImportPurchasePdfPage } from "@/pages/ImportPurchasePdfPage";
+import { TasksPage } from "@/pages/tasks/TasksPage";
+import { TechnicalTasksPage } from "@/pages/technicalTasks/TechnicalTasksPage";
+import { TechnicalTaskDetailPage } from "@/pages/technicalTasks/TechnicalTaskDetailPage";
+import { PaymentsPage } from "@/pages/PaymentsPage";
+import { GeneralReportsPage } from "@/pages/GeneralReportsPage";
+import { FinancialPlanningReportPage } from "@/pages/FinancialPlanningReportPage";
+import { CargoOverviewPage } from "@/pages/CargoOverviewPage";
+import { TechnicalTaskTypesPage } from "@/pages/masters/TechnicalTaskTypes";
+import { TechnicianOperationsPage } from "@/pages/TechnicianOperationsPage";
+import { AttendancePage } from "@/pages/hrms/AttendancePage";
+import { LeavePage } from "@/pages/hrms/LeavePage";
+import { ExpensesPage } from "@/pages/hrms/ExpensesPage";
+import { SiteVisitPage } from "@/pages/hrms/SiteVisitPage";
+import { PayrollPage } from "@/pages/hrms/PayrollPage";
+import { SetupPage } from "@/pages/hrms/SetupPage";
+import { AssetPage } from "@/pages/hrms/AssetPage";
+import { PipelineSetupPage } from "@/pages/crm/PipelineSetupPage";
+import { SalespersonDistributionPage } from "@/pages/crm/SalespersonDistributionPage";
+import { CrmLeadsPage } from "@/pages/crm/CrmLeadsPage";
+
+import { CountriesPage } from "@/pages/masters/Countries";
+import { StatesPage } from "@/pages/masters/States";
+import { DistrictsPage } from "@/pages/masters/Districts";
+import { CitiesPage } from "@/pages/masters/Cities";
+import { CompanyListPage } from "@/pages/masters/CompanyList";
+import { CurrenciesPage } from "@/pages/masters/Currencies";
+import { UomPage } from "@/pages/masters/Uom";
+import { BrandsPage } from "@/pages/masters/Brands";
+import { SupplierTypesPage } from "@/pages/masters/SupplierTypes";
+import { BuyerTypesPage } from "@/pages/masters/BuyerTypes";
+import { CategoriesPage } from "@/pages/masters/Categories";
+import { SubCategoriesPage } from "@/pages/masters/SubCategories";
+import { ProductsPage } from "@/pages/masters/Products";
+import { PriceListPage } from "@/pages/PriceListPage";
+import { TaxesPage } from "@/pages/masters/Taxes";
+import { AdditionalChargesPage } from "@/pages/masters/AdditionalCharges";
+import { SocialMediaPage } from "@/pages/masters/SocialMedia";
+import { AgentTypesPage } from "@/pages/masters/AgentTypes";
+import { CompanyCategoriesPage } from "@/pages/masters/CompanyCategories";
+import { CompanySectorsPage } from "@/pages/masters/CompanySectors";
+import { WarehousesPage } from "@/pages/masters/Warehouses";
+import { BillingCompaniesPage } from "@/pages/masters/BillingCompanies";
+import { BanksPage } from "@/pages/masters/Banks";
+import { TransportPage } from "@/pages/masters/Transport";
+import { PaymentTermsPage } from "@/pages/masters/PaymentTerms";
+import { LeadSourcesPage } from "@/pages/masters/LeadSources";
+import { AdjustmentPurposesPage } from "@/pages/masters/AdjustmentPurposes";
+import { CallTypesPage } from "@/pages/masters/CallTypes";
 import { NetworkStatusNotifier } from "@/components/NetworkStatusNotifier";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { LiveConnectionLifecycle } from "@/lib/live/liveConnectionLifecycle";
+import { ProductGalleryPage } from "@/pages/ProductGallery";
+import { TrashPage } from "@/pages/Trash";
+import PublicSupplierQuotePage from "@/pages/PublicSupplierQuotePage";
 import { initGlobalPasteSanitizer } from "@/lib/pasteSanitizer";
 import { initGlobalAutocompleteBlocker } from "@/lib/autocompleteBlocker";
 import { processIncomingSsoHandover } from "@/lib/ssoBridge";
-
-const FeedPage = lazyNamed(() => import("@/pages/FeedPage"), "FeedPage");
-const OrganizationPage = lazyNamed(() => import("@/pages/Organization"), "OrganizationPage");
-const AuditPage = lazyNamed(() => import("@/pages/Audit"), "AuditPage");
-const UsersPage = lazyNamed(() => import("@/pages/Users"), "UsersPage");
-const ProfilePage = lazyNamed(() => import("@/pages/Profile"), "ProfilePage");
-const RbacPage = lazyNamed(() => import("@/pages/Rbac"), "RbacPage");
-const PositionsPage = lazyNamed(() => import("@/pages/org/Positions"), "PositionsPage");
-const CompaniesPage = lazyNamed(() => import("@/pages/Companies"), "CompaniesPage");
-const LeadsPage = lazyNamed(() => import("@/pages/LeadsPage"), "LeadsPage");
-const FollowUpsPage = lazy(() => import("@/pages/FollowUpsPage"));
-const SuppliersPage = lazyNamed(() => import("@/pages/Suppliers"), "SuppliersPage");
-const ProformaInvoicesPage = lazyNamed(() => import("@/pages/ProformaInvoicesPage"), "ProformaInvoicesPage");
-const ProformaInvoicePdfPage = lazyNamed(() => import("@/pages/ProformaInvoicePdfPage"), "ProformaInvoicePdfPage");
-const SalesOrderPdfPage = lazyNamed(() => import("@/pages/SalesOrderPdfPage"), "SalesOrderPdfPage");
-const GatePassPdfPage = lazyNamed(() => import("@/pages/GatePassPdfPage"), "GatePassPdfPage");
-const SaleProcessListPage = lazyNamed(() => import("@/pages/sales/SaleProcessList"), "SaleProcessListPage");
-const SaleProcessFormPage = lazyNamed(() => import("@/pages/sales/SaleProcessForm"), "SaleProcessFormPage");
-const DiscountPaymentsPage = lazyNamed(() => import("@/pages/sales/DiscountPaymentsPage"), "DiscountPaymentsPage");
-const LocalPurchasePage = lazyNamed(() => import("@/pages/purchase/LocalPurchasePage"), "LocalPurchasePage");
-const LocalPurchasePdfPage = lazyNamed(() => import("@/pages/LocalPurchasePdfPage"), "LocalPurchasePdfPage");
-const ImportPurchasePage = lazyNamed(() => import("@/pages/purchase/ImportPurchasePage"), "ImportPurchasePage");
-const ImportPurchasePdfPage = lazyNamed(() => import("@/pages/ImportPurchasePdfPage"), "ImportPurchasePdfPage");
-const TasksPage = lazyNamed(() => import("@/pages/tasks/TasksPage"), "TasksPage");
-const TechnicalTasksPage = lazyNamed(() => import("@/pages/technicalTasks/TechnicalTasksPage"), "TechnicalTasksPage");
-const TechnicalTaskDetailPage = lazyNamed(() => import("@/pages/technicalTasks/TechnicalTaskDetailPage"), "TechnicalTaskDetailPage");
-const PaymentsPage = lazyNamed(() => import("@/pages/PaymentsPage"), "PaymentsPage");
-const GeneralReportsPage = lazyNamed(() => import("@/pages/GeneralReportsPage"), "GeneralReportsPage");
-const FinancialPlanningReportPage = lazyNamed(() => import("@/pages/FinancialPlanningReportPage"), "FinancialPlanningReportPage");
-const CargoOverviewPage = lazyNamed(() => import("@/pages/CargoOverviewPage"), "CargoOverviewPage");
-const TechnicalTaskTypesPage = lazyNamed(() => import("@/pages/masters/TechnicalTaskTypes"), "TechnicalTaskTypesPage");
-const TechnicianOperationsPage = lazyNamed(() => import("@/pages/TechnicianOperationsPage"), "TechnicianOperationsPage");
-const AttendancePage = lazyNamed(() => import("@/pages/hrms/AttendancePage"), "AttendancePage");
-const LeavePage = lazyNamed(() => import("@/pages/hrms/LeavePage"), "LeavePage");
-const ExpensesPage = lazyNamed(() => import("@/pages/hrms/ExpensesPage"), "ExpensesPage");
-const SiteVisitPage = lazyNamed(() => import("@/pages/hrms/SiteVisitPage"), "SiteVisitPage");
-const PayrollPage = lazyNamed(() => import("@/pages/hrms/PayrollPage"), "PayrollPage");
-const SetupPage = lazyNamed(() => import("@/pages/hrms/SetupPage"), "SetupPage");
-const AssetPage = lazyNamed(() => import("@/pages/hrms/AssetPage"), "AssetPage");
-const PipelineSetupPage = lazyNamed(() => import("@/pages/crm/PipelineSetupPage"), "PipelineSetupPage");
-const SalespersonDistributionPage = lazyNamed(() => import("@/pages/crm/SalespersonDistributionPage"), "SalespersonDistributionPage");
-const CrmLeadsPage = lazyNamed(() => import("@/pages/crm/CrmLeadsPage"), "CrmLeadsPage");
-
-const CountriesPage = lazyNamed(() => import("@/pages/masters/Countries"), "CountriesPage");
-const StatesPage = lazyNamed(() => import("@/pages/masters/States"), "StatesPage");
-const DistrictsPage = lazyNamed(() => import("@/pages/masters/Districts"), "DistrictsPage");
-const CitiesPage = lazyNamed(() => import("@/pages/masters/Cities"), "CitiesPage");
-const CompanyListPage = lazyNamed(() => import("@/pages/masters/CompanyList"), "CompanyListPage");
-const CurrenciesPage = lazyNamed(() => import("@/pages/masters/Currencies"), "CurrenciesPage");
-const UomPage = lazyNamed(() => import("@/pages/masters/Uom"), "UomPage");
-const BrandsPage = lazyNamed(() => import("@/pages/masters/Brands"), "BrandsPage");
-const SupplierTypesPage = lazyNamed(() => import("@/pages/masters/SupplierTypes"), "SupplierTypesPage");
-const BuyerTypesPage = lazyNamed(() => import("@/pages/masters/BuyerTypes"), "BuyerTypesPage");
-const CategoriesPage = lazyNamed(() => import("@/pages/masters/Categories"), "CategoriesPage");
-const SubCategoriesPage = lazyNamed(() => import("@/pages/masters/SubCategories"), "SubCategoriesPage");
-const ProductsPage = lazyNamed(() => import("@/pages/masters/Products"), "ProductsPage");
-const PriceListPage = lazyNamed(() => import("@/pages/PriceListPage"), "PriceListPage");
-const TaxesPage = lazyNamed(() => import("@/pages/masters/Taxes"), "TaxesPage");
-const AdditionalChargesPage = lazyNamed(() => import("@/pages/masters/AdditionalCharges"), "AdditionalChargesPage");
-const SocialMediaPage = lazyNamed(() => import("@/pages/masters/SocialMedia"), "SocialMediaPage");
-const AgentTypesPage = lazyNamed(() => import("@/pages/masters/AgentTypes"), "AgentTypesPage");
-const CompanyCategoriesPage = lazyNamed(() => import("@/pages/masters/CompanyCategories"), "CompanyCategoriesPage");
-const CompanySectorsPage = lazyNamed(() => import("@/pages/masters/CompanySectors"), "CompanySectorsPage");
-const WarehousesPage = lazyNamed(() => import("@/pages/masters/Warehouses"), "WarehousesPage");
-const BillingCompaniesPage = lazyNamed(() => import("@/pages/masters/BillingCompanies"), "BillingCompaniesPage");
-const BanksPage = lazyNamed(() => import("@/pages/masters/Banks"), "BanksPage");
-const TransportPage = lazyNamed(() => import("@/pages/masters/Transport"), "TransportPage");
-const PaymentTermsPage = lazyNamed(() => import("@/pages/masters/PaymentTerms"), "PaymentTermsPage");
-const LeadSourcesPage = lazyNamed(() => import("@/pages/masters/LeadSources"), "LeadSourcesPage");
-const AdjustmentPurposesPage = lazyNamed(() => import("@/pages/masters/AdjustmentPurposes"), "AdjustmentPurposesPage");
-const CallTypesPage = lazyNamed(() => import("@/pages/masters/CallTypes"), "CallTypesPage");
-const ProductGalleryPage = lazyNamed(() => import("@/pages/ProductGallery"), "ProductGalleryPage");
-const TrashPage = lazyNamed(() => import("@/pages/Trash"), "TrashPage");
-const PublicSupplierQuotePage = lazy(() => import("@/pages/PublicSupplierQuotePage"));
-const ProductStockPage = lazyNamed(() => import("@/pages/ProductStockPage"), "ProductStockPage");
-const StockTransactionDetailPage = lazyNamed(() => import("@/pages/StockTransactionDetailPage"), "StockTransactionDetailPage");
-const ProductReorderPage = lazyNamed(() => import("@/pages/ProductReorderPage"), "ProductReorderPage");
-const DeletedOrdersPage = lazyNamed(() => import("@/pages/DeletedOrdersPage"), "DeletedOrdersPage");
-const StockAdjustmentPage = lazyNamed(() => import("@/pages/StockAdjustmentPage"), "StockAdjustmentPage");
-const AdjustmentOrderPdfPage = lazyNamed(() => import("@/pages/AdjustmentOrderPdfPage"), "AdjustmentOrderPdfPage");
-const AddAdjustmentOrderPage = lazyNamed(() => import("@/pages/AddAdjustmentOrderPage"), "AddAdjustmentOrderPage");
-const StockTransferPage = lazyNamed(() => import("@/pages/StockTransferPage"), "StockTransferPage");
-const TransferOrderPdfPage = lazyNamed(() => import("@/pages/TransferOrderPdfPage"), "TransferOrderPdfPage");
-const AddTransferOrderPage = lazyNamed(() => import("@/pages/AddTransferOrderPage"), "AddTransferOrderPage");
-const AgentsPage = lazyNamed(() => import("@/pages/AgentsPage"), "AgentsPage");
-const IndustrialZonesPage = lazyNamed(() => import("@/pages/IndustrialZonesPage"), "IndustrialZonesPage");
+import { ProductStockPage } from "@/pages/ProductStockPage";
+import { StockTransactionDetailPage } from "@/pages/StockTransactionDetailPage";
+import { ProductReorderPage } from "@/pages/ProductReorderPage";
+import { DeletedOrdersPage } from "@/pages/DeletedOrdersPage";
+import { StockAdjustmentPage } from "@/pages/StockAdjustmentPage";
+import { AdjustmentOrderPdfPage } from "@/pages/AdjustmentOrderPdfPage";
+import { AddAdjustmentOrderPage } from "@/pages/AddAdjustmentOrderPage";
+import { StockTransferPage } from "@/pages/StockTransferPage";
+import { TransferOrderPdfPage } from "@/pages/TransferOrderPdfPage";
+import { AddTransferOrderPage } from "@/pages/AddTransferOrderPage";
+import { AgentsPage } from "@/pages/AgentsPage";
+import { IndustrialZonesPage } from "@/pages/IndustrialZonesPage";
 
 export function App() {
   const navigate = useNavigate();
@@ -223,8 +191,7 @@ export function App() {
         page's crashed state.
       */}
       <ErrorBoundary key={location.pathname} title="This page ran into a problem.">
-        <Suspense fallback={<RouteLoadingFallback />}>
-          <Routes>
+        <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/auth/callback" element={<AuthCallbackPage />} />
           <Route path="/quote/:token" element={<PublicSupplierQuotePage />} />
@@ -572,8 +539,7 @@ export function App() {
           ))}
 
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
-        </Suspense>
+        </Routes>
       </ErrorBoundary>
     </>
   );

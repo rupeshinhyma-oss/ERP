@@ -52,6 +52,7 @@ from app.global_auth.security import (
 )
 from app.global_auth.session_ops import ensure_admin_mirror_user, parse_session_id
 from app.global_users.models import GlobalUser, GlobalUserStatus
+from app.global_users.phone import looks_like_phone, normalize_phone, pick_unique_phone_match
 from app.platform_auth.models import PlatformAdmin, PlatformAdminRole
 from app.platform_auth.security import (
     InvalidPlatformTokenError,
@@ -322,9 +323,30 @@ async def _authorize_session_access(
             erp_key = _verify_erp_caller(auth_header, x_erp_key)
             return {"kind": "service", "erp_key": erp_key, "is_admin": True}
         except Exception as exc:
-            raise _unauthorized("Invalid service credential.") from exc
+            # Keep the precise reason (missing key / nothing configured / no match) for the calling ERP's diagnostics.
+            raise _unauthorized(getattr(exc, "message", None) or "Invalid service credential.") from exc
 
     owner_email = await _session_owner_email(db, session_id)
+
+    # A dashboard token that has simply run out (30 minutes) or cannot be read must not hide a valid session cookie:
+    # remember why it was unusable and fall through to the cookie check (step 3) instead of refusing outright.
+    unusable_token_reason: Optional[str] = None
+    if auth_header.lower().startswith("bearer "):
+        _raw = auth_header[7:].strip()
+        _readable = False
+        if _raw:
+            try:
+                decode_platform_access_token(_raw)
+                _readable = True
+            except InvalidPlatformTokenError:
+                try:
+                    decode_global_access_token(_raw)
+                    _readable = True
+                except InvalidGlobalTokenError:
+                    pass
+        if not _readable:
+            unusable_token_reason = "Invalid or expired authentication token." if _raw else "Missing bearer token."
+            auth_header = ""
 
     # 2. Bearer JWT (PlatformAdmin OR GlobalUser)
     if auth_header.lower().startswith("bearer "):
@@ -423,7 +445,7 @@ async def _authorize_session_access(
             detail="Session cookie does not authorize access to another session.",
         )
 
-    raise _unauthorized("Authentication is required to access or modify ecosystem sessions.")
+    raise _unauthorized(unusable_token_reason or "Authentication is required to access or modify ecosystem sessions.")
 
 
 def _utc(dt: datetime) -> datetime:
@@ -730,11 +752,24 @@ async def establish_ecosystem_session(
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     admin_conditions = [func.lower(PlatformAdmin.email) == email_clean]
+    clean_phone = normalize_phone(raw_identifier)
+    if clean_phone:
+        admin_conditions.append(PlatformAdmin.phone == clean_phone)
     for key in search_keys:
         admin_conditions.append(func.lower(PlatformAdmin.display_name) == key)
         if not any(ch in key for ch in ("%", "_")):
             admin_conditions.append(func.lower(PlatformAdmin.email).like(f"{_escape_like_prefix(key)}@%", escape="\\"))
     admin = await db.scalar(select(PlatformAdmin).where(or_(*admin_conditions)))
+    if admin is None and looks_like_phone(raw_identifier):
+        all_admins = (await db.execute(select(PlatformAdmin).where(PlatformAdmin.phone.is_not(None)))).scalars().all()
+        admin = pick_unique_phone_match(all_admins, raw_identifier, lambda a: a.phone)
+        if admin is None:
+            mirror_users = (await db.execute(select(GlobalUser).where(GlobalUser.phone.is_not(None)))).scalars().all()
+            matched_mirror = pick_unique_phone_match(mirror_users, raw_identifier, lambda u: u.phone)
+            if matched_mirror is not None:
+                admin = await db.scalar(
+                    select(PlatformAdmin).where(func.lower(PlatformAdmin.email) == matched_mirror.primary_email.lower())
+                )
 
     if admin is not None and admin.is_active and verify_platform_password(password, admin.password_hash):
         # BUG-001: Conditional Argon2id rehash on successful legacy PlatformAdmin login
@@ -760,10 +795,14 @@ async def establish_ecosystem_session(
         mirror = await db.scalar(select(GlobalUser).where(func.lower(GlobalUser.primary_email) == email_clean))
         if mirror is not None and mirror.status == GlobalUserStatus.ACTIVE:
             global_user_id = mirror.id
+            if getattr(admin, "phone", None) and not mirror.phone:
+                mirror.phone = admin.phone
+                await db.flush()
         elif admin is not None:
             mirror = GlobalUser(
                 primary_email=email_clean,
                 display_name=admin.display_name or "Super Admin",
+                phone=getattr(admin, "phone", None),
                 status=GlobalUserStatus.ACTIVE,
                 metadata_json={"role": "super_admin" if admin.role == PlatformAdminRole.SUPER_ADMIN else "admin"},
             )
@@ -772,6 +811,8 @@ async def establish_ecosystem_session(
             global_user_id = mirror.id
     else:
         user_conditions = [func.lower(GlobalUser.primary_email) == email_clean]
+        if clean_phone:
+            user_conditions.append(GlobalUser.phone == clean_phone)
         for key in search_keys:
             user_conditions.append(func.lower(GlobalUser.display_name) == key)
             if not any(ch in key for ch in ("%", "_")):
@@ -779,6 +820,9 @@ async def establish_ecosystem_session(
                     func.lower(GlobalUser.primary_email).like(f"{_escape_like_prefix(key)}@%", escape="\\")
                 )
         user = await db.scalar(select(GlobalUser).where(or_(*user_conditions)))
+        if user is None and looks_like_phone(raw_identifier):
+            phone_users = (await db.execute(select(GlobalUser).where(GlobalUser.phone.is_not(None)))).scalars().all()
+            user = pick_unique_phone_match(phone_users, raw_identifier, lambda u: u.phone)
 
         if user is not None and user.status == GlobalUserStatus.ACTIVE:
             from app.global_users.password_sync import strip_sensitive_metadata
@@ -1015,6 +1059,13 @@ class ExchangeSessionRequest(BaseModel):
         default=None,
         description="Signed, short-lived, single-use exchange authorization code bound to user + session (required).",
     )
+    bind_only: bool = Field(
+        default=False,
+        description=(
+            "Only bind this browser to the session (set the HttpOnly session cookie) and return the session; do not "
+            "sign in to ERP_Main or mint a dashboard token.  Used by an ERP right after a direct sign-in there."
+        ),
+    )
 
 
 @router.post("/exchange", summary="Sign the right person in to ERP_Main using a signed single-use exchange code")
@@ -1046,6 +1097,18 @@ async def exchange_ecosystem_session(
         raise _unauthorized("Your central session is no longer active. Please sign in again.")
     if claims.get("utype") and live.get("user_type") and claims.get("utype") != live.get("user_type"):
         raise _unauthorized("Exchange code principal type mismatch.")
+
+    if payload.bind_only:
+        # An ERP signed this person in directly and ERP_Main opened the session server-to-server: this browser has
+        # no session cookie yet.  Bind it (the single-use code proves it is this person's browser) so the browser's
+        # own session checks work -- no password re-check here, and no ERP_Main dashboard token is issued.
+        live_exp = (
+            _utc(datetime.fromisoformat(live["expires_at"]))
+            if live.get("expires_at")
+            else now + timedelta(hours=settings.GLOBAL_SESSION_MAX_LIFETIME_HOURS)
+        )
+        _set_httponly_session_cookie(response, payload.session_id, email, live_exp)
+        return build_success_response({"session": _public(live)}, request_id=_request_id(request))
 
     if live.get("user_type") == "platform_admin":
         admin = await _active_platform_admin(db, email)

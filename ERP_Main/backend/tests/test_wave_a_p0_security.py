@@ -278,7 +278,7 @@ async def test_bug003_exchange_rejects_anonymous_bare_session_invalid_expired_wr
 async def test_bug003_get_and_revoke_require_authorization_and_audit_hides_raw_session_id(admin_client):
     # Create two normal users
     for email in ("alice@example.com", "bob@example.com"):
-        r = await admin_client.post("/api/v1/global/users", json={"display_name": email, "primary_email": email})
+        r = await admin_client.post("/api/v1/global/users", json={"display_name": email, "primary_email": email, "phone": f"+919{sum((i+1)*(i+7)*ord(ch) for i, ch in enumerate(email)) % 10**9:09d}"})
         uid = r.json()["data"]["id"]
         await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": PW}})
 

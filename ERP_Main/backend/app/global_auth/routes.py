@@ -107,6 +107,7 @@ async def get_me(
         id=user.id,
         display_name=user.display_name,
         primary_email=user.primary_email,
+        phone=user.phone,
         status=user.status.value if hasattr(user.status, "value") else str(user.status),
         metadata=meta,
         role=role or "NONE",

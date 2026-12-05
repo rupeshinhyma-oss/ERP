@@ -30,6 +30,7 @@ export interface GlobalUser {
   display_name: string;
   primary_email: string;
   email?: string;
+  phone?: string | null;
   status: GlobalUserStatus;
   is_active?: boolean;
   is_suspended?: boolean;
@@ -124,6 +125,7 @@ export interface PlatformAdmin {
   id: string;
   email: string;
   display_name: string;
+  phone?: string | null;
   role: string;
   is_active: boolean;
   permissions?: string[];
@@ -348,6 +350,7 @@ export interface GlobalUserProfile {
   display_name: string;
   primary_email: string;
   email?: string;
+  phone?: string | null;
   status: string;
   metadata?: Record<string, unknown> | null;
   role?: string | null;

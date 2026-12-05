@@ -18,7 +18,7 @@ import pytest
 async def _create_user_and_erp(admin_client, *, email: str, erp_key: str):
     """Shared setup: one Global User and one ERP instance, both created via the API."""
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Test User", "primary_email": email}
+        "/api/v1/global/users", json={"display_name": "Test User", "primary_email": email, "phone": f"+919{sum((i+1)*(i+7)*ord(ch) for i, ch in enumerate(email)) % 10**9:09d}"}
     )
     erp_resp = await admin_client.post(
         "/api/v1/global/erps", json={"key": erp_key, "name": erp_key, "display_name": erp_key, "status": "ACTIVE"}
@@ -60,7 +60,7 @@ async def test_retrieve_membership(admin_client):
 async def test_list_user_memberships_across_two_erps(admin_client):
     """The same Global User can hold one membership in Yinglima and another in Inhyma."""
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Cross ERP User", "primary_email": "cross@example.com"}
+        "/api/v1/global/users", json={"display_name": "Cross ERP User", "primary_email": "cross@example.com", "phone": "+919000000023"}
     )
     user_id = user_resp.json()["data"]["id"]
 
@@ -119,10 +119,10 @@ async def test_duplicate_local_user_binding_rejected(admin_client):
     erp_id = erp_resp.json()["data"]["id"]
 
     user1 = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "U1", "primary_email": "u1@example.com"}
+        "/api/v1/global/users", json={"display_name": "U1", "primary_email": "u1@example.com", "phone": "+919000000024"}
     )
     user2 = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "U2", "primary_email": "u2@example.com"}
+        "/api/v1/global/users", json={"display_name": "U2", "primary_email": "u2@example.com", "phone": "+919000000025"}
     )
     user1_id = user1.json()["data"]["id"]
     user2_id = user2.json()["data"]["id"]
@@ -156,7 +156,7 @@ async def test_unknown_global_user_rejected(admin_client):
 async def test_unknown_erp_rejected(admin_client):
     """Linking a nonexistent ERP id returns 404."""
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "U", "primary_email": "u-unknown-erp@example.com"}
+        "/api/v1/global/users", json={"display_name": "U", "primary_email": "u-unknown-erp@example.com", "phone": "+919000000026"}
     )
     user_id = user_resp.json()["data"]["id"]
 

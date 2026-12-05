@@ -293,12 +293,25 @@ export function broadcastEcosystemEvent(event: { type: "LOGIN" | "LOGOUT"; sessi
 /* Central API Interaction                                            */
 /* ------------------------------------------------------------------ */
 
+/** True when the token's own `exp` has passed (unreadable tokens count as expired). */
+function _tokenExpired(token: string): boolean {
+  try {
+    const part = token.split(".")[1];
+    const exp = Number(JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")))?.exp);
+    return !Number.isFinite(exp) || exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
+
 function _centralAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   try {
     if (typeof localStorage !== "undefined") {
       const tok = localStorage.getItem("erp_main_access_token") || localStorage.getItem("access_token");
-      if (tok) {
+      // A token that ran out (30 minutes) is left off: the session cookie alone proves the session, and a stale
+      // token in the header only earned a 401 on every background check.
+      if (tok && !_tokenExpired(tok)) {
         headers.Authorization = `Bearer ${tok}`;
       }
     }
@@ -342,10 +355,23 @@ export async function establishCentralEcosystemSession(params: {
   return null;
 }
 
+type CentralCheck = { active: boolean; revoked?: boolean; session?: EcosystemSessionData };
+const inflightVerify = new Map<string, Promise<CentralCheck>>();
+
 /**
  * Validates whether an ecosystem session is currently active or revoked.
+ * Simultaneous callers (session watcher, SSO bridge, switcher) share ONE request per session id.
  */
-export async function verifyCentralEcosystemSession(sessionId: string): Promise<{ active: boolean; revoked?: boolean; session?: EcosystemSessionData }> {
+export function verifyCentralEcosystemSession(sessionId: string): Promise<CentralCheck> {
+  const pending = inflightVerify.get(sessionId);
+  if (pending) return pending;
+  const run = verifyCentralEcosystemSessionOnce(sessionId);
+  inflightVerify.set(sessionId, run);
+  run.finally(() => inflightVerify.delete(sessionId));
+  return run;
+}
+
+async function verifyCentralEcosystemSessionOnce(sessionId: string): Promise<CentralCheck> {
   const apiUrl = getCentralAuthApi();
   // Local standalone sessions (ihm-sess-*) are strictly internal to an ERP
   // and must NEVER be queried against ERP_Main or considered revoked.

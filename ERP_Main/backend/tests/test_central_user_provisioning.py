@@ -131,7 +131,7 @@ async def _create_test_erp(admin_client, key: str = "inhyma") -> str:
 async def _create_test_global_user(admin_client, email: str, name: str = "Test User") -> str:
     resp = await admin_client.post(
         "/api/v1/global/users",
-        json={"primary_email": email, "display_name": name},
+        json={"primary_email": email, "display_name": name, "phone": f"+919{sum((i+1)*(i+7)*ord(ch) for i, ch in enumerate(email)) % 10**9:09d}"},
     )
     assert resp.status_code == 201, resp.text
     return resp.json()["data"]["id"]

@@ -63,14 +63,91 @@ export function invokeUnauthorizedHandler(): void {
 
 interface RequestOptions extends RequestInit {
   timeoutMs?: number;
+  /** Internal: set on the single retry after a silent token renewal. */
+  _afterRefresh?: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Silent access-token renewal                                         */
+/* ------------------------------------------------------------------ */
+// Access tokens last 30 minutes; the login itself (the central session) lasts 1 year.  Before a token runs out, and
+// once after any 401, the dashboard asks POST /global/auth/refresh for a new token bound to the same session.  Only
+// a definite "no" from the server (session signed out / ended / account disabled) logs the user out; a network
+// problem never does.
+
+const REFRESH_ENDPOINT = "/global/auth/refresh";
+const RENEW_BEFORE_EXPIRY_MS = 2 * 60 * 1000;
+
+type RefreshOutcome = "ok" | "rejected" | "unavailable";
+let refreshInFlight: Promise<RefreshOutcome> | null = null;
+
+function tokenExpiryMs(token: string): number | null {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const json = atob(part.replace(/-/g, "+").replace(/_/g, "/"));
+    const exp = Number(JSON.parse(json)?.exp);
+    return Number.isFinite(exp) ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function tokenNeedsRenewal(token: string): boolean {
+  const exp = tokenExpiryMs(token);
+  return exp !== null && exp - Date.now() <= RENEW_BEFORE_EXPIRY_MS;
+}
+
+/** Renew the access token once for everyone waiting (concurrent requests share one call). */
+export function refreshAccessToken(): Promise<RefreshOutcome> {
+  if (refreshInFlight) return refreshInFlight;
+  const current = Auth.getAccessToken();
+  if (!current) return Promise.resolve("rejected");
+  refreshInFlight = (async (): Promise<RefreshOutcome> => {
+    try {
+      const res = await fetch(`${API_BASE}${REFRESH_ENDPOINT}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${current}` },
+      });
+      if (res.status === 401 || res.status === 403) {
+        // Another tab may have renewed (or signed in again) meanwhile: its token is still good.
+        return Auth.getAccessToken() && Auth.getAccessToken() !== current ? "ok" : "rejected";
+      }
+      if (!res.ok) return "unavailable";
+      const body = await res.json();
+      const data = body?.data ?? body;
+      if (!data?.access_token) return "unavailable";
+      if (Auth.getAccessToken() === current) {
+        Auth.replaceAccessToken(data.access_token, data.expires_at);
+      }
+      return "ok";
+    } catch {
+      return "unavailable";
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
 }
 
 async function request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = 30000, ...fetchOptions } = options;
+  const { timeoutMs = 30000, _afterRefresh = false, ...fetchOptions } = options;
 
   const url = endpoint.startsWith("http")
     ? endpoint
     : `${API_BASE}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+
+  const isAuthFlow =
+    endpoint.includes("/auth/login") ||
+    endpoint.includes("/user-auth/login") ||
+    endpoint.includes("/ecosystem-session/") ||
+    endpoint.includes(REFRESH_ENDPOINT);
+
+  // Renew a token that is about to run out before using it (saves a 401 round trip).
+  const existing = Auth.getAccessToken();
+  if (existing && !isAuthFlow && !_afterRefresh && tokenNeedsRenewal(existing)) {
+    await refreshAccessToken();
+  }
 
   const headers = new Headers(fetchOptions.headers || {});
   if (!headers.has("Content-Type") && !(fetchOptions.body instanceof FormData)) {
@@ -99,13 +176,17 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     clearTimeout(timeoutId);
 
     if (response.status === 401) {
-      const isAuthFlow =
-        endpoint.includes("/auth/login") ||
-        endpoint.includes("/user-auth/login") ||
-        endpoint.includes("/ecosystem-session/");
       if (!isAuthFlow && Auth.isLoggedIn()) {
-        Auth.clear();
-        invokeUnauthorizedHandler();
+        // The 30-minute token ran out: renew it once and repeat this request.  Log out only when the server
+        // definitely refuses renewal (session signed out / ended / account disabled), never on a network hiccup.
+        const outcome = _afterRefresh ? "rejected" : await refreshAccessToken();
+        if (outcome === "ok") {
+          return request<T>(endpoint, { ...options, _afterRefresh: true });
+        }
+        if (outcome === "rejected") {
+          Auth.clear();
+          invokeUnauthorizedHandler();
+        }
       }
       throw new ApiError("Unauthorized request.", 401, "UNAUTHORIZED");
     }

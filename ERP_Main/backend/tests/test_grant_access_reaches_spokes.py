@@ -12,7 +12,7 @@ async def test_granting_inhyma_access_is_seen_by_spokes_immediately_even_for_an_
         r = await admin_client.post("/api/v1/global/erps", json={"key": key, "name": key, "display_name": key.title() + " ERP", "status": "ACTIVE"})
         erps[key] = r.json()["data"]["id"]
     # create global user B (admin creates) with a password
-    r = await admin_client.post("/api/v1/global/users", json={"display_name": "User B", "primary_email": "userb@gmail.com", "external_identity_id": None})
+    r = await admin_client.post("/api/v1/global/users", json={"display_name": "User B", "primary_email": "userb@gmail.com", "external_identity_id": None, "phone": "+919000000053"})
     uid = r.json()["data"]["id"]
     r = await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": "Str0ng!Passw0rd", "role": ""}})
     out["create_user"] = (r.status_code,)

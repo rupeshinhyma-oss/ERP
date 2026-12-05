@@ -5,7 +5,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+from app.global_users.phone import validate_phone
 
 
 class GlobalRegisterRequest(BaseModel):
@@ -22,14 +24,37 @@ class GlobalRegisterRequest(BaseModel):
 
     display_name: str = Field(..., min_length=1, max_length=200)
     email: EmailStr
+    phone: str | None = Field(default=None, min_length=6, max_length=30)
     password: str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _validate_optional_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_phone(value)
 
 
 class GlobalLoginRequest(BaseModel):
-    """Login payload for a Global User."""
+    """Login payload for a Global User (accepts email or phone number via `identifier` or `email`)."""
 
-    email: EmailStr
+    identifier: str | None = Field(default=None, min_length=1, max_length=255)
+    email: str | None = Field(default=None, min_length=1, max_length=255)
     password: str = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _ensure_identifier(self) -> "GlobalLoginRequest":
+        clean = (self.identifier or self.email or "").strip()
+        if not clean:
+            raise ValueError("Email or phone number is required.")
+        self.identifier = clean
+        if not self.email:
+            self.email = clean
+        return self
+
+    @property
+    def resolved_identifier(self) -> str:
+        return (self.identifier or self.email or "").strip()
 
 
 class GlobalLoginResponse(BaseModel):
@@ -47,6 +72,7 @@ class GlobalUserProfile(BaseModel):
     id: uuid.UUID
     display_name: str
     primary_email: str
+    phone: str | None = None
     status: str
     metadata: dict | None = Field(default=None, validation_alias="metadata_json", serialization_alias="metadata")
     role: str | None = None

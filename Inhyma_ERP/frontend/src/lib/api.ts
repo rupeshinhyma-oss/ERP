@@ -137,6 +137,24 @@ export function setForbiddenHandler(handler: ForbiddenHandler | null): void {
   forbiddenHandler = handler;
 }
 
+/**
+ * Keep the server's reason for ending the session (e.g. "This session was signed out") so the login page can say
+ * why the person is there, instead of silently showing an empty login form.  Never overwrites a notice already set.
+ */
+export function rememberSignOutReason(message?: string | null): void {
+  try {
+    if (typeof sessionStorage === "undefined" || sessionStorage.getItem("ihm_login_notice")) return;
+    const text = (message || "").trim();
+    const notice =
+      !text || /invalid or expired access token|unauthorized request/i.test(text)
+        ? "Your session has expired. Please sign in again."
+        : text;
+    sessionStorage.setItem("ihm_login_notice", notice);
+  } catch {
+    /* storage unavailable: the login page simply shows no notice */
+  }
+}
+
 export function handleSessionExpired(force = true): void {
   if (!force) return;
   Auth.clear();
@@ -384,6 +402,7 @@ async function performRequestOnce<T>(path: string, options: RequestInit): Promis
 
   if (response.status === 401) {
     if (!isLoginFlowPath(path)) {
+      rememberSignOutReason(body?.message);
       handleSessionExpired();
     }
     const message = body?.message || defaultMessageForStatus(401);

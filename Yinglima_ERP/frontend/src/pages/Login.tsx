@@ -1,4 +1,8 @@
-import { establishCentralEcosystemSession, setEcosystemCookie } from "@/lib/ecosystemSession";
+import {
+  bindCentralSessionWithExchangeCode,
+  establishCentralEcosystemSession,
+  setEcosystemCookie,
+} from "@/lib/ecosystemSession";
 /**
  * Sign-in page. Exact replica of INHYMA ERP Login Page.
  */
@@ -188,7 +192,16 @@ export function LoginPage() {
       //    the ERP, or the local password did not match) fall back to proving identity with the password, as before.
       //    Every password login is its own session: a session id of another login is never reused.
       let central: Awaited<ReturnType<typeof establishCentralEcosystemSession>> = null;
-      if (tokens?.session_mode === "central" && tokens.session_id) {
+      //    Best: bind this browser with ERP_Main's single-use exchange code (no password goes to ERP_Main, whose
+      //    password can differ from this ERP's -- that mismatch is what made the old checks fail with 401).
+      if (tokens?.session_mode === "central" && tokens.session_id && tokens.central_exchange_code) {
+        central = await bindCentralSessionWithExchangeCode({
+          session_id: tokens.session_id,
+          email: tokens.central_email || tokens.user?.email || email,
+          exchange_code: tokens.central_exchange_code,
+        });
+      }
+      if (!central && tokens?.session_mode === "central" && tokens.session_id) {
         central = await establishCentralEcosystemSession({
           email,
           source_erp: ERP_KEY,

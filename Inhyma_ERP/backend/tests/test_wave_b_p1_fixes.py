@@ -217,11 +217,11 @@ async def test_bug011_health_integration_recognizes_super_admin_jwt(isolated_db:
 async def test_bug012_inhyma_access_token_short_lived():
     cfg = Settings(_env_file=None)
     assert cfg.ACCESS_TOKEN_EXPIRE_MINUTES == 30
-    assert cfg.REFRESH_TOKEN_EXPIRE_DAYS == 30
+    assert cfg.REFRESH_TOKEN_EXPIRE_DAYS == 365  # stay signed in 1 year; access tokens renew through it
 
     clamped = Settings(_env_file=None, ACCESS_TOKEN_EXPIRE_MINUTES=5256000, REFRESH_TOKEN_EXPIRE_DAYS=3650)
     assert clamped.ACCESS_TOKEN_EXPIRE_MINUTES == 30
-    assert clamped.REFRESH_TOKEN_EXPIRE_DAYS == 30
+    assert clamped.REFRESH_TOKEN_EXPIRE_DAYS == 365
 
     issued = create_access_token(uuid.uuid4(), permissions=[])
     claims = decode_token(issued.token, expected_type=TokenType.ACCESS)

@@ -46,7 +46,7 @@ async def login(
 ) -> dict:
     """Authenticate a platform admin and issue a short-lived control-plane session token."""
     _admin, token, expires_at, session_id = await service.login_with_session(
-        email=payload.email,
+        email=payload.resolved_identifier,
         password=payload.password,
         ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
