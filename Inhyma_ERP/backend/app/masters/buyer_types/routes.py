@@ -18,12 +18,13 @@ from app.core.responses import build_success_response
 from app.masters.buyer_types.dependencies import get_buyer_type_service
 from app.masters.buyer_types.schemas import (
     BuyerTypeCreate,
+    BuyerTypeLookupRead,
     BuyerTypeRead,
     BuyerTypeUpdate,
     ImportSummaryRead,
 )
 from app.masters.buyer_types.service import BuyerTypeService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/buyer-types", tags=["Masters - Buyer Types"])
 
@@ -62,7 +63,7 @@ async def create_buyer_type(
     payload: BuyerTypeCreate,
     request: Request,
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.create")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.create", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.create(**payload.model_dump())
@@ -84,7 +85,7 @@ async def list_buyer_types(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    _current_user: CurrentUser = Depends(require_permission("buyertype.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("buyertype.view", "buyertype.manage")),
 ) -> dict:
     items, total = await service.list_paginated(query)
     meta = PageMeta.build(page=query.page.page, page_size=query.page.page_size, total_records=total).as_meta_dict()
@@ -92,12 +93,24 @@ async def list_buyer_types(
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
 
 
+@router.get("/lookup", summary="Lightweight id/name lookup for buyer types (no buyertype.view required)")
+async def lookup_buyer_types(
+    request: Request,
+    service: BuyerTypeService = Depends(get_buyer_type_service),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Return active buyer types for dropdown/name resolution."""
+    items = await service.list_all_cached()
+    data = [BuyerTypeLookupRead.model_validate(i).model_dump(mode="json") for i in items]
+    return build_success_response(data=data, request_id=request.state.request_id)
+
+
 @router.get("/export", summary="Export buyer types to CSV/Excel")
 async def export_buyer_types(
     request: Request,
     format: str = "csv",
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.export")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.export", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     file_format = format.lower()
@@ -122,7 +135,7 @@ async def import_buyer_types(
     request: Request,
     file: UploadFile = File(...),
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.import")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.import", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     raw_bytes = await file.read()
@@ -144,7 +157,7 @@ async def get_buyer_type(
     buyer_type_id: uuid.UUID,
     request: Request,
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("buyertype.view", "buyertype.update", "buyertype.manage")),
 ) -> dict:
     """Fetch a single buyer type by ID (authenticated lookup)."""
     item = await service.get_by_id_or_raise(buyer_type_id)
@@ -158,7 +171,7 @@ async def update_buyer_type(
     payload: BuyerTypeUpdate,
     request: Request,
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.update", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.update(buyer_type_id, **payload.model_dump(exclude_unset=True))
@@ -181,7 +194,7 @@ async def activate_buyer_type(
     buyer_type_id: uuid.UUID,
     request: Request,
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.update", "buyertype.bulk_action", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.activate(buyer_type_id)
@@ -204,7 +217,7 @@ async def deactivate_buyer_type(
     buyer_type_id: uuid.UUID,
     request: Request,
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.update", "buyertype.bulk_action", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.deactivate(buyer_type_id)
@@ -226,7 +239,7 @@ async def delete_buyer_type(
     buyer_type_id: uuid.UUID,
     request: Request,
     service: BuyerTypeService = Depends(get_buyer_type_service),
-    current_user: CurrentUser = Depends(require_permission("buyertype.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("buyertype.delete", "buyertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.get_by_id_or_raise(buyer_type_id)

@@ -12,6 +12,7 @@ from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
 from app.auth.dependencies import get_current_user
+from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -29,7 +30,7 @@ from app.masters.billing_companies.schemas import (
     ImportSummaryRead,
 )
 from app.masters.billing_companies.service import BillingCompanyService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/billing-companies", tags=["Masters - Billing Companies"])
 
@@ -117,7 +118,7 @@ async def create_billing_company(
     payload: BillingCompanyCreate,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.create")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.create", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -150,7 +151,7 @@ async def list_billing_companies(
     request: Request,
     query_params: ListQueryParams = Depends(get_list_query_params),
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.view")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.view", "billingcompany.manage")),
 ) -> dict:
     """Return a paginated list of billing company entries."""
     items, total = await service.list_paginated(query_params)
@@ -163,7 +164,7 @@ async def list_billing_companies(
 async def lookup_billing_companies(
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.view")),
+    _current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Return cached minimal billing company list for dropdown selectors."""
     items = await service.list_all_cached()
@@ -175,7 +176,7 @@ async def lookup_billing_companies(
 async def export_billing_companies(
     format: str = "csv",
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.export")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.export", "billingcompany.manage")),
 ) -> Response:
     """Stream an exported file containing all billing company records."""
     fmt = format.lower().strip()
@@ -201,7 +202,7 @@ async def import_billing_companies(
     request: Request,
     file: UploadFile = File(...),
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.import")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.import", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk-import billing company records from a CSV or XLSX file."""
@@ -226,7 +227,7 @@ async def get_billing_company(
     company_id: uuid.UUID,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.view")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.view", "billingcompany.update", "billingcompany.manage")),
 ) -> dict:
     """Fetch details of a single billing company record."""
     item = await service.get_by_id_or_raise(company_id)
@@ -239,7 +240,7 @@ async def update_billing_company(
     payload: BillingCompanyUpdate,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.update")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.update", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -273,7 +274,7 @@ async def activate_billing_company(
     company_id: uuid.UUID,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.update")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.update", "billingcompany.bulk_action", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -307,7 +308,7 @@ async def deactivate_billing_company(
     company_id: uuid.UUID,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.update")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.update", "billingcompany.bulk_action", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -340,7 +341,7 @@ async def delete_billing_company(
     company_id: uuid.UUID,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.delete", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -371,7 +372,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.bulk_action", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of billing company IDs."""
@@ -404,7 +405,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: BillingCompanyService = Depends(get_billing_company_service),
-    current_user: CurrentUser = Depends(require_permission("billingcompany.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("billingcompany.delete", "billingcompany.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of billing company IDs."""

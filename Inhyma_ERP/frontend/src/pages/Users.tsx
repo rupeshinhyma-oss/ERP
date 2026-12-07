@@ -1065,7 +1065,7 @@ export function UsersPage() {
       });
   }
 
-  const canManage = hasPermission("user.action") || isSuperAdmin;
+  const canManage = hasPermission("user.action") || hasPermission("user.manage") || isSuperAdmin;
 
   return (
     <AppShell activeKey="users" pageClassName="page-users mob-fix-users">

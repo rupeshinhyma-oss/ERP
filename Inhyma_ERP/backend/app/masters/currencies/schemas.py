@@ -30,6 +30,17 @@ class CurrencyUpdate(BaseModel):
     status: RecordStatus | None = None
 
 
+class CurrencyLookupRead(BaseModel):
+    """Lightweight lookup projection, for the permission-free ``/lookup`` endpoint."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    code: str | None = None
+    symbol: str | None = None
+
+
 class CurrencyRead(BaseModel):
     """A currency, as returned by the API."""
 

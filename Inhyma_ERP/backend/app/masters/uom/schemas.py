@@ -30,6 +30,16 @@ class UomUpdate(BaseModel):
     status: RecordStatus | None = None
 
 
+class UomLookupRead(BaseModel):
+    """Lightweight id/name/short_name projection, for the permission-free ``/lookup`` endpoint."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    short_name: str | None = None
+
+
 class UomRead(BaseModel):
     """A unit of measurement, as returned by the API."""
 

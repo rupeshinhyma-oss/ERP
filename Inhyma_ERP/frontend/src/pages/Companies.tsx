@@ -2435,10 +2435,13 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
       return;
     }
     let cancelled = false;
-    apiGet<{ phone_code?: string | null }>(`/masters/countries/${contactCountryId}`)
+    apiGet<Array<{ id: string; name: string; phone_code?: string | null }>>("/masters/countries/lookup")
       .then(({ data }) => {
         if (!cancelled) {
-          const code = data.phone_code ? (data.phone_code.startsWith("+") ? data.phone_code : `+${data.phone_code}`) : "";
+          const matched = (data || []).find((c) => c.id === contactCountryId);
+          const code = matched?.phone_code
+            ? (matched.phone_code.startsWith("+") ? matched.phone_code : `+${matched.phone_code}`)
+            : "";
           setContactPhoneCode(code);
         }
       })

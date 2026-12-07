@@ -182,6 +182,11 @@ export interface MasterPageProps<T extends MasterRecord> {
    */
   actionPermission?: string;
   /**
+   * Optional permission code gating Bulk Delete inside Bulk Actions
+   * independently of row delete (`canDelete`), e.g. "position.bulk_action".
+   */
+  bulkDeletePermission?: string;
+  /**
    * When true, loads full catalog in-memory once and executes instant sub-millisecond
    * client-side search, multi-field filtering, and local pagination (0ms DataTables-style).
    */
@@ -545,6 +550,7 @@ export function MasterPage<T extends MasterRecord>({
   bulkActionPermission,
   statusPermission,
   actionPermission,
+  bulkDeletePermission,
   clientSideSearch = false,
   customSearchMatcher,
   onItemsLoaded,
@@ -563,6 +569,7 @@ export function MasterPage<T extends MasterRecord>({
   const canImport = canManageAll || hasPermission(`${permissionPrefix}.import`);
   const canExport = canManageAll || (exportPermission ? hasPermission(exportPermission) : hasPermission(`${permissionPrefix}.export`));
   const canBulkAction = canManageAll || (bulkActionPermission ? hasPermission(bulkActionPermission) : hasPermission(`${permissionPrefix}.bulk_action`));
+  const canBulkDelete = canManageAll || canDelete || (bulkDeletePermission ? hasPermission(bulkDeletePermission) : false);
   const canToggleStatus = canManageAll || (statusPermission ? hasPermission(statusPermission) : canUpdate);
 
   const [rows, setRows] = useState<T[]>([]);
@@ -692,7 +699,7 @@ export function MasterPage<T extends MasterRecord>({
   useModalHistorySync(isImportOpen, () => setIsImportOpen(false));
 
   const handleImportSubmit = async () => {
-    if (!importFile) return;
+    if (!canImport || !importFile) return;
     setImportLoading(true);
     setImportError(null);
     try {
@@ -1204,7 +1211,7 @@ export function MasterPage<T extends MasterRecord>({
   }
 
   async function handleBulkDelete() {
-    if (!canDelete || !canBulkAction || !selectedIds.length) return;
+    if (!canBulkDelete || !canBulkAction || !selectedIds.length) return;
     let idsToDelete = selectedIds;
     if (canDeleteItem) {
       const blockedItems = selectedIds
@@ -2099,7 +2106,7 @@ export function MasterPage<T extends MasterRecord>({
                 selectedCount={selectedIds.length}
                 onBulkActivate={handleBulkActivate}
                 onBulkDeactivate={handleBulkDeactivate}
-                onBulkDelete={canDelete ? handleBulkDelete : undefined}
+                onBulkDelete={canBulkDelete ? handleBulkDelete : undefined}
               />
             )}
           </div>

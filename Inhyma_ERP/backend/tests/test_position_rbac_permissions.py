@@ -40,9 +40,11 @@ async def pos_db():
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     async with session_factory() as s:
         pos = Position(id=uuid.uuid4(), name="Sales Engineer", code="SE", status=OrgRecordStatus.ACTIVE)
+        staff = User(id=uuid.uuid4(), username="staff_user", display_name="Staff User")
         s.add(pos)
+        s.add(staff)
         await s.commit()
-        yield s, pos.id
+        yield s, pos.id, staff.id
     await engine.dispose()
 
 
@@ -60,7 +62,7 @@ async def test_position_7_permission_seed_and_deprecated_legacy_codes(pos_db):
     assert "position.update" in DEPRECATED_PERMISSION_CODES
     assert "position.delete" in DEPRECATED_PERMISSION_CODES
 
-    session, pos_id = pos_db
+    session, pos_id, staff_id = pos_db
     active_perms: set[str] = set()
     app = create_application()
 
@@ -73,21 +75,52 @@ async def test_position_7_permission_seed_and_deprecated_legacy_codes(pos_db):
     )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
-        # 1. View only -> GET allowed, create/import/export/patch/activate/delete blocked
+        # 1. View only -> GET list/all/single allowed; create/import/export/patch/activate/delete blocked
         active_perms.add("position.view")
         assert (await ac.get("/api/v1/positions")).status_code == 200
         assert (await ac.get("/api/v1/positions/all")).status_code == 200
+        assert (await ac.get(f"/api/v1/positions/{pos_id}")).status_code == 200
         assert (await ac.post("/api/v1/positions", json={"name": "Blocked"})).status_code == 403
         assert (await ac.get("/api/v1/positions/export?format=csv")).status_code == 403
         assert (await ac.patch(f"/api/v1/positions/{pos_id}", json={"name": "Blocked"})).status_code == 403
         assert (await ac.post(f"/api/v1/positions/{pos_id}/deactivate")).status_code == 403
         assert (await ac.delete(f"/api/v1/positions/{pos_id}")).status_code == 403
 
+        # 1b. Unauthenticated/unrelated permissions cannot read single position
+        active_perms.clear()
+        active_perms.add("brand.view")
+        assert (await ac.get(f"/api/v1/positions/{pos_id}")).status_code == 403
+        assert (await ac.get("/api/v1/positions/all")).status_code == 403
+
+        # 1c. User-management permissions can read position dropdowns & holder lookups for /users
+        active_perms.clear()
+        active_perms.add("user.view")
+        assert (await ac.get("/api/v1/positions/all")).status_code == 200
+        assert (await ac.get(f"/api/v1/positions/holders-for-user/{staff_id}")).status_code == 200
+        assert (await ac.get(f"/api/v1/positions/{pos_id}")).status_code == 403
+        assert (
+            await ac.post(
+                "/api/v1/positions/assignments",
+                json={"employee_id": str(staff_id), "position_id": str(pos_id)},
+            )
+        ).status_code == 403
+
+        active_perms.clear()
+        active_perms.add("user.action")
+        assign_res = await ac.post(
+            "/api/v1/positions/assignments",
+            json={"employee_id": str(staff_id), "position_id": str(pos_id)},
+        )
+        assert assign_res.status_code == 201
+        assignment_id = assign_res.json()["data"]["id"]
+        assert (await ac.delete(f"/api/v1/positions/assignments/{assignment_id}")).status_code == 200
+
         # 2. Add New (position.create)
         active_perms.clear()
         active_perms.add("position.create")
         create_res = await ac.post("/api/v1/positions", json={"name": "Support Lead", "code": "SL"})
         assert create_res.status_code == 201
+        created_pos_id = create_res.json()["data"]["id"]
 
         # 3. Export (position.export)
         active_perms.clear()
@@ -107,17 +140,18 @@ async def test_position_7_permission_seed_and_deprecated_legacy_codes(pos_db):
         assert imp_res.status_code == 200
         assert imp_res.json()["data"]["created"] == 1
 
-        # 5. Bulk Actions (position.bulk_action) allows activate/deactivate, not edit/delete
+        # 5. Bulk Actions (position.bulk_action) allows activate/deactivate AND bulk delete, not edit
         active_perms.clear()
         active_perms.add("position.bulk_action")
         assert (await ac.post(f"/api/v1/positions/{pos_id}/deactivate")).status_code == 200
         assert (await ac.post(f"/api/v1/positions/{pos_id}/activate")).status_code == 200
         assert (await ac.patch(f"/api/v1/positions/{pos_id}", json={"name": "Nope"})).status_code == 403
-        assert (await ac.delete(f"/api/v1/positions/{pos_id}")).status_code == 403
+        assert (await ac.delete(f"/api/v1/positions/{created_pos_id}")).status_code == 200
 
-        # 6. Actions (position.action) allows edit, activate/deactivate, and delete
+        # 6. Actions (position.action) allows get-for-edit, edit, activate/deactivate, and delete
         active_perms.clear()
         active_perms.add("position.action")
+        assert (await ac.get(f"/api/v1/positions/{pos_id}")).status_code == 200
         assert (await ac.patch(f"/api/v1/positions/{pos_id}", json={"name": "Senior Sales Engineer"})).status_code == 200
         assert (await ac.delete(f"/api/v1/positions/{pos_id}")).status_code == 200
 

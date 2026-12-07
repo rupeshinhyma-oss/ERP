@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
+from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -30,7 +31,7 @@ from app.masters.banks.schemas import (
     ImportSummaryRead,
 )
 from app.masters.banks.service import BankService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import assert_user_has_any_permission, require_any_permission
 
 router = APIRouter(prefix="/masters/banks", tags=["Masters - Banks"])
 
@@ -116,7 +117,7 @@ async def create_bank(
     payload: BankCreate,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.create")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.create", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -149,7 +150,7 @@ async def list_banks(
     request: Request,
     query_params: ListQueryParams = Depends(get_list_query_params),
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.view")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.view", "bank.manage")),
 ) -> dict:
     """Return a paginated list of bank entries."""
     items, total = await service.list_paginated(query_params)
@@ -162,7 +163,7 @@ async def list_banks(
 async def lookup_banks(
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.view")),
+    _current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Return cached minimal bank list for dropdown selectors."""
     items = await service.list_all_cached()
@@ -174,7 +175,7 @@ async def lookup_banks(
 async def export_banks(
     format: str = "csv",
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.export")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.export", "bank.manage")),
 ) -> Response:
     """Stream an exported file containing all bank records."""
     fmt = format.lower().strip()
@@ -200,7 +201,7 @@ async def import_banks(
     request: Request,
     file: UploadFile = File(...),
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.import")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.import", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk-import bank records from a CSV or XLSX file."""
@@ -225,13 +226,15 @@ async def bulk_action(
     payload: BulkActionRequest,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.bulk_action", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
     """Perform bulk operations (delete, activate, deactivate) on selected banks."""
     action = payload.action.lower()
+    if action == "delete":
+        assert_user_has_any_permission(current_user, "bank.delete", "bank.manage")
     affected = 0
     for bank_id in payload.ids:
         if action == "delete":
@@ -286,7 +289,7 @@ async def get_bank(
     bank_id: uuid.UUID,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.view")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.view", "bank.update", "bank.manage")),
 ) -> dict:
     """Fetch details of a single bank record."""
     item = await service.get_by_id_or_raise(bank_id)
@@ -299,7 +302,7 @@ async def update_bank(
     payload: BankUpdate,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.update")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.update", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -333,7 +336,7 @@ async def activate_bank(
     bank_id: uuid.UUID,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.update")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.update", "bank.bulk_action", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -367,7 +370,7 @@ async def deactivate_bank(
     bank_id: uuid.UUID,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.update")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.update", "bank.bulk_action", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -400,7 +403,7 @@ async def delete_bank(
     bank_id: uuid.UUID,
     request: Request,
     service: BankService = Depends(get_bank_service),
-    current_user: CurrentUser = Depends(require_permission("bank.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("bank.delete", "bank.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

@@ -1,7 +1,7 @@
 # Enterprise ERP System — Unified Architecture, Feature & Technical Manual
 
 > **System Version:** 1.0.0 (Production)  
-> **Last Updated:** December 5, 2026  
+> **Last Updated:** December 7, 2026  
 > **Architectural Pattern:** Modular Async Monolith (FastAPI) + React 18 SPA (Vite) + Real-Time WebSocket Event Bus  
 > **Target Audience:** Systems Architects, Software Engineers, DevOps, and Autonomous AI Coding Assistants.  
 > **Scope:** Complete end-to-end technical reference containing all system features, data models, API endpoints, background workers, frontend architecture, and developer integration guidelines.
@@ -1465,19 +1465,19 @@ A user may be assigned any number of Roles simultaneously (`POST /users/{id}/rol
 | **Auth** | `GET` | `/api/v1/auth/me` | Fetch profile & effective permissions | Authenticated |
 | **Auth** | `GET` | `/api/v1/auth/sessions` | List active user device sessions | Authenticated |
 | **Auth** | `DELETE`| `/api/v1/auth/sessions/{id}` | Revoke specific device session | Authenticated |
-| **Users** | `GET` | `/api/v1/users` | List paginated users with search/sort | `user.read` |
-| **Users** | `GET` | `/api/v1/users/all` | List all users (unpaginated for manager lookups) | `user.read` |
-| **Users** | `GET` | `/api/v1/users/department-manager/{role_id}` | Get active manager for a department/role | `user.read` |
+| **Users** | `GET` | `/api/v1/users` | List paginated users with search/sort | `user.view` \| `user.manage` |
+| **Users** | `GET` | `/api/v1/users/all` | List all users (unpaginated for manager lookups) | `user.view` \| `user.manage` |
+| **Users** | `GET` | `/api/v1/users/department-manager/{role_id}` | Get active manager for a department/role | `user.view` \| `user.manage` |
 | **Users** | `POST` | `/api/v1/users` | Disabled (returns 403; users are provisioned centrally via `ERP_Main`; `user.create` removed in `d3d4e5f6a7b8`) | Authenticated (`403`) |
-| **Users** | `GET` | `/api/v1/users/{id}` | Inspect user details & roles | `user.read` |
-| **Users** | `PATCH` | `/api/v1/users/{id}` | Update user profile / reporting manager | `user.update` |
-| **Users** | `POST` | `/api/v1/users/{id}/reset-password` | Generate temporary login password | `user.reset_password` |
-| **Users** | `POST` | `/api/v1/users/{id}/roles` | Assign Role/Department (with assignment_type, is_primary, effective dates) | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
-| **Users** | `POST` | `/api/v1/users/{id}/deactivate` | Deactivate a user, terminate all active sessions, and block login | `user.action` |
-| **Users** | `POST` | `/api/v1/users/{id}/activate` | Reactivate an inactive user, restoring login ability | `user.action` |
-| **Users** | `DELETE`| `/api/v1/users/{id}` | Permanently disabled (returns 400 Bad Request to preserve audit integrity) | `user.action` |
+| **Users** | `GET` | `/api/v1/users/{id}` | Inspect user details & roles | `user.view` \| `user.manage` |
+| **Users** | `PATCH` | `/api/v1/users/{id}` | Update user profile / reporting manager | `user.action` \| `user.manage` (`manager_id` only: `roles_permissions.{action,manage}`) |
+| **Users** | `POST` | `/api/v1/users/{id}/reset-password` | Generate temporary login password | `user.action` \| `user.manage` |
+| **Users** | `POST` | `/api/v1/users/{id}/roles` | Assign Role/Department (with assignment_type, is_primary, effective dates) | `user.action` \| `user.manage` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Users** | `POST` | `/api/v1/users/{id}/deactivate` | Deactivate a user, terminate all active sessions, and block login | `user.action` \| `user.manage` |
+| **Users** | `POST` | `/api/v1/users/{id}/activate` | Reactivate an inactive user, restoring login ability | `user.action` \| `user.manage` |
+| **Users** | `DELETE`| `/api/v1/users/{id}` | Permanently disabled (returns 400 Bad Request to preserve audit integrity) | `user.action` \| `user.manage` |
 | **RBAC** | `GET` | `/api/v1/rbac/roles` | List all Roles / Departments | `roles_permissions.view` \| `roles_permissions.manage` |
-| **RBAC** | `GET` | `/api/v1/rbac/users/lookup` | Lightweight user lookup for `/rbac` member/manager panels (avoids `user.view` requirement) | `roles_permissions.view` \| `roles_permissions.action` \| `roles_permissions.manage` \| `user.view` |
+| **RBAC** | `GET` | `/api/v1/rbac/users/lookup` | Lightweight user lookup for `/rbac` member/manager panels (avoids `user.view` requirement) | `roles_permissions.view` \| `roles_permissions.action` \| `roles_permissions.manage` \| `user.view` \| `user.manage` |
 | **RBAC** | `POST` | `/api/v1/rbac/roles` | Create new Role / Department (`+ ADD NEW`) | `roles_permissions.create` \| `roles_permissions.manage` |
 | **RBAC** | `PATCH` | `/api/v1/rbac/roles/{id}` | Update Role name/description/code/parent (with cycle detection) | `roles_permissions.action` \| `roles_permissions.manage` |
 | **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}` | Delete Role (selection checkboxes, bulk `DELETE`, and row Delete action) | `roles_permissions.delete` \| `roles_permissions.manage` |
@@ -1489,37 +1489,41 @@ A user may be assigned any number of Roles simultaneously (`POST /users/{id}/rol
 | **RBAC** | `POST` | `/api/v1/rbac/roles/{id}/children` | Link an additional child department (with cycle check) | `roles_permissions.action` \| `roles_permissions.manage` |
 | **RBAC** | `DELETE`| `/api/v1/rbac/roles/{id}/children/{child_id}` | Unlink a child department | `roles_permissions.action` \| `roles_permissions.manage` |
 | **RBAC** | `PUT` | `/api/v1/rbac/roles/{id}/permissions/bulk` | Atomically replace all direct permissions assigned to a Role / Department | `roles_permissions.action` \| `roles_permissions.manage` |
-| **RBAC** | `GET` | `/api/v1/rbac/permissions` | List all system permission codes | `roles_permissions.view` \| `roles_permissions.manage` \| `user.action` \| `user.view` |
-| **RBAC** | `PUT` | `/api/v1/rbac/users/{id}/permissions/bulk` | Save per-user direct permission overrides | `roles_permissions.action` \| `roles_permissions.manage` \| `user.action` |
-| **RBAC** | `GET` | `/api/v1/rbac/users/{id}/effective-permissions` | Compute effective user permissions | `roles_permissions.view` \| `roles_permissions.action` \| `roles_permissions.manage` \| `user.action` \| `user.view` |
-| **Positions** | `GET/POST`| `/api/v1/positions` | List (`position.view | position.manage`) / Create (`position.create | position.manage`) positions | `position.view` / `position.create` / `position.manage` |
+| **RBAC** | `GET` | `/api/v1/rbac/permissions` | List all system permission codes | `roles_permissions.view` \| `roles_permissions.manage` \| `user.action` \| `user.view` \| `user.manage` |
+| **RBAC** | `PUT` | `/api/v1/rbac/users/{id}/permissions/bulk` | Save per-user direct permission overrides | `roles_permissions.action` \| `roles_permissions.manage` \| `user.action` \| `user.manage` |
+| **RBAC** | `GET` | `/api/v1/rbac/users/{id}/effective-permissions` | Compute effective user permissions | `roles_permissions.view` \| `roles_permissions.action` \| `roles_permissions.manage` \| `user.action` \| `user.view` \| `user.manage` |
+| **Positions** | `GET/POST`| `/api/v1/positions`, `/positions/all` | List positions (`position.view` \| `position.manage`; `/all` also accepts `user.view` \| `user.action` \| `user.manage` for `/users` dropdowns) / Create (`position.create` \| `position.manage`) | `position.view` / `position.create` / `position.manage` |
+| **Positions** | `GET` | `/api/v1/positions/{id}` | Fetch a single position by ID | `position.view` \| `position.action` \| `position.manage` |
 | **Positions** | `GET/POST`| `/api/v1/positions/export`, `/import` | Export CSV/Excel (`position.export | position.manage`) & bulk import (`position.import | position.manage`) | `position.export` / `position.import` / `position.manage` |
-| **Positions** | `GET` | `/api/v1/positions/holders-for-user/{user_id}` | List position assignments held by a user | `position.view | position.manage` |
-| **Positions** | `PATCH/POST/DELETE`| `/api/v1/positions/{id}`, `/activate`, `/deactivate`, `/assignments[/{id}]` | Edit, delete, status toggle & employee assignment management (`activate`/`deactivate` also accept `position.bulk_action`) | `position.action | position.manage` |
-| **Reporting** | `POST` | `/api/v1/reporting` | Create a reporting relationship (rejects self/circular reporting, 409) | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
-| **Reporting** | `GET` | `/api/v1/reporting/managers/{user_id}` | List managers for a user (`Users.tsx` profile drawer) | `user.view` \| `user.action` |
-| **Reporting** | `GET` | `/api/v1/reporting/direct-reports/{user_id}` | List direct reports for a user (`Users.tsx` profile drawer) | `user.view` \| `user.action` |
-| **Reporting** | `DELETE`| `/api/v1/reporting/{id}` | Remove a reporting relationship | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
-| **Reporting** | `POST` | `/api/v1/reporting/reassign-direct-reports/{manager_id}` | Move a manager's active direct reports to someone else | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
-| **Reporting** | `POST` | `/api/v1/reporting/set-manager/{employee_id}` | Set or move an employee's primary manager | `user.action` \| `roles_permissions.action` \| `roles_permissions.manage` |
-| **Reporting** | `GET` | `/api/v1/reporting/org-chart` | Dynamic organization chart data (active PRIMARY_REPORTING edges) | `user.view` \| `user.action` |
-| **Masters** | `GET/POST`| `/api/v1/masters/brands` | Manage product brands | `brand.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/categories` | Manage product categories | `category.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/subcategories` | Manage product sub-categories | `subcategory.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/countries` | Manage country records | `country.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/states` | Manage state/province records | `state.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/cities` | Manage city records | `city.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/currencies` | Manage currencies & conversion rates | `currency.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/uom` | Manage units of measurement | `uom.*` |
+| **Positions** | `GET` | `/api/v1/positions/holders-for-user/{user_id}` | List position assignments held by a user | `position.view` \| `position.manage` \| `user.view` \| `user.action` \| `user.manage` |
+| **Positions** | `PATCH/POST/DELETE`| `/api/v1/positions/{id}`, `/activate`, `/deactivate`, `/assignments[/{id}]` | Edit, delete, status toggle & employee assignment management (`activate`/`deactivate`/single `DELETE` also accept `position.bulk_action`; `assignments` also accept `user.action` \| `user.manage`) | `position.action` \| `position.bulk_action` \| `position.manage` |
+| **Reporting** | `POST` | `/api/v1/reporting` | Create a reporting relationship (rejects self/circular reporting, 409) | `user.action` \| `user.manage` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `GET` | `/api/v1/reporting/managers/{user_id}` | List managers for a user (`Users.tsx` profile drawer) | `user.view` \| `user.action` \| `user.manage` |
+| **Reporting** | `GET` | `/api/v1/reporting/direct-reports/{user_id}` | List direct reports for a user (`Users.tsx` profile drawer) | `user.view` \| `user.action` \| `user.manage` |
+| **Reporting** | `DELETE`| `/api/v1/reporting/{id}` | Remove a reporting relationship | `user.action` \| `user.manage` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `POST` | `/api/v1/reporting/reassign-direct-reports/{manager_id}` | Move a manager's active direct reports to someone else | `user.action` \| `user.manage` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `POST` | `/api/v1/reporting/set-manager/{employee_id}` | Set or move an employee's primary manager | `user.action` \| `user.manage` \| `roles_permissions.action` \| `roles_permissions.manage` |
+| **Reporting** | `GET` | `/api/v1/reporting/org-chart` | Dynamic organization chart data (active PRIMARY_REPORTING edges) | `user.view` \| `user.action` \| `user.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/brands` | Manage product brands (`GET /lookup` is authenticated for dropdowns) | `brand.*` |
+| **Masters** | `GET/POST`| `/api/v1/masters/categories` | Manage product categories (`GET /lookup` is authenticated for dropdowns) | `category.*` |
+| **Masters** | `GET/POST`| `/api/v1/masters/subcategories` | Manage product sub-categories (`GET /lookup` includes `category_id`) | `subcategory.*` |
+| **Masters** | `GET/POST`| `/api/v1/masters/countries` | Manage country records (`GET /lookup` includes `phone_code`; `GET /{id}` accepts `country.view \| country.update \| country.manage`) | `country.*` \| `country.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/states` | Manage state/province records (`GET /lookup` includes `country_id`; `GET /{id}` requires `state.view \| state.update \| state.manage`; `activate`/`deactivate` accept `state.update \| state.bulk_action \| state.manage`) | `state.*` \| `state.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/districts` | Manage district records (`GET /lookup` includes `country_id`, `state_id`; `POST /import` enforces `district.import \| district.manage`; `GET /{id}` requires `district.view \| district.update \| district.manage`) | `district.*` \| `district.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/cities` | Manage city records (`GET /lookup` includes `country_id`, `state_id`, `district_id`; `GET /{id}` requires `city.view \| city.update \| city.manage`) | `city.*` \| `city.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/currencies` | Manage currencies & conversion rates (`GET /lookup` authenticated; `activate`/`deactivate` accept `currency.bulk_action`) | `currency.*` \| `currency.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/uom` | Manage units of measurement (`GET /lookup` authenticated; `GET /{id}` & `activate`/`deactivate` enforce 8-perm RBAC parity) | `uom.*` \| `uom.manage` |
 | **Masters** | `GET/POST`| `/api/v1/masters/hsn` | Manage HSN/SAC customs codes | `hsn.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/company-list` | Manage enterprise company/branch entities | `organizationlist.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/supplier-types` | Manage supplier classification types | `suppliertype.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/buyer-types` | Manage buyer client classification types | `buyertype.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/taxes` | Manage tax rates, GST, and HSN codes | `tax.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/additional-charges` | Manage freight, packing & forwarding, and additional charges | `additionalcharge.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/social-media` | Manage social media communication channels | `socialmedia.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/agent-types` | Manage agent classifications and partnership tiers | `agenttype.*` |
-| **Masters** | `GET/POST`| `/api/v1/masters/company-categories` | Manage corporate tiers and B2B/B2C company categories | `companycategory.*` |
+| **Masters** | `GET/POST`| `/api/v1/masters/company-list` | Manage enterprise company/branch entities (`GET /{id}` & `activate`/`deactivate` enforce `organizationlist.*` parity) | `organizationlist.*` \| `organizationlist.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/supplier-types` | Manage supplier classification types (`GET /lookup` authenticated; 8-perm RBAC parity across all routes) | `suppliertype.*` \| `suppliertype.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/buyer-types` | Manage buyer client classification types (`GET /lookup` authenticated; 8-perm RBAC parity across all routes) | `buyertype.*` \| `buyertype.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/taxes` | Manage tax rates, GST, and HSN codes (`GET /lookup` authenticated; 8-perm RBAC parity across all routes) | `tax.*` \| `tax.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/additional-charges` | Manage freight, packing & forwarding, and additional charges (`bulk-delete` requires `delete \| manage`; `activate`/`deactivate` accept `bulk_action`) | `additionalcharge.*` \| `additionalcharge.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/social-media` | Manage social media communication channels (uniform 8-perm `SETTINGS — MASTERS` RBAC & `bulk-delete` guard) | `socialmedia.*` \| `socialmedia.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/agent-types` | Manage agent classifications and partnership tiers (uniform 8-perm `SETTINGS — MASTERS` RBAC & `bulk-delete` guard) | `agenttype.*` \| `agenttype.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/company-categories` | Manage corporate tiers and B2B/B2C company categories (uniform 8-perm `SETTINGS — MASTERS` RBAC & `bulk-delete` guard) | `companycategory.*` \| `companycategory.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/company-sectors` | Manage industry sectors & verticals (uniform 8-perm `SETTINGS — MASTERS` RBAC & `bulk-delete` guard) | `companysector.*` \| `companysector.manage` |
+| **Masters** | `GET/POST`| `/api/v1/masters/warehouses`, `/billing-companies`, `/banks`, `/transports`, `/payment-terms`, `/lead-sources`, `/adjustment-purposes`, `/call-types` | Remaining `SETTINGS — MASTERS` modules with uniform 8-permission parity (`View`, `Manage All`, `Add New`, `Export`, `Import + Sample`, `Delete`, `Edit`, `Bulk Actions`), permission-free `/lookup`, `activate`/`deactivate` supporting `.bulk_action`, and `/bulk`/`/bulk-delete` enforcing `.delete \| .manage` for destructive deletes | `<prefix>.*` \| `<prefix>.manage` |
 | **Search**  | `GET` | `/api/v1/search` | Universal global topbar search across all modules | Authenticated |
 | **Products**| `GET` | `/api/v1/masters/products` | Paginated product catalog | `product.view \| product.manage` |
 | **Products**| `POST` | `/api/v1/masters/products` | Create product record | `product.create \| product.manage` |

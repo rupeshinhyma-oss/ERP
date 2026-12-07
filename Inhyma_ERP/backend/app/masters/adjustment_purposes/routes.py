@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
+from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -30,7 +31,7 @@ from app.masters.adjustment_purposes.schemas import (
     ImportSummaryRead,
 )
 from app.masters.adjustment_purposes.service import AdjustmentPurposeService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import assert_user_has_any_permission, require_any_permission
 
 router = APIRouter(tags=["Masters - Adjustment Purposes"])
 
@@ -106,7 +107,7 @@ async def list_adjustment_purposes(
     request: Request,
     params: ListQueryParams = Depends(get_list_query_params),
     service: AdjustmentPurposeService = Depends(get_adjustment_purpose_service),
-    _perm: CurrentUser = Depends(require_permission("adjustment_purpose.view")),
+    _perm: CurrentUser = Depends(require_any_permission("adjustment_purpose.view", "adjustment_purpose.manage")),
 ) -> dict:
     """Return a paginated list of adjustment purposes."""
     items, total = await service.list_paginated(params)
@@ -124,7 +125,7 @@ async def list_adjustment_purposes(
 async def dropdown_adjustment_purposes(
     request: Request,
     service: AdjustmentPurposeService = Depends(get_adjustment_purpose_service),
-    _perm: CurrentUser = Depends(require_permission("adjustment_purpose.view")),
+    _current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Return lightweight adjustment purposes list for selects/dropdowns."""
     items = await service.list_all_cached()
@@ -140,7 +141,7 @@ async def create_adjustment_purpose(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.create")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.create", "adjustment_purpose.manage")),
 ) -> dict:
     """Create a new adjustment purpose record."""
     item = await service.create(**payload.model_dump())
@@ -165,7 +166,7 @@ async def create_adjustment_purpose(
 async def export_adjustment_purposes(
     format: str = "xlsx",
     service: AdjustmentPurposeService = Depends(get_adjustment_purpose_service),
-    _perm: CurrentUser = Depends(require_permission("adjustment_purpose.export")),
+    _perm: CurrentUser = Depends(require_any_permission("adjustment_purpose.export", "adjustment_purpose.manage")),
 ) -> Response:
     """Download export file containing all adjustment purposes."""
     fmt = format.lower().strip()
@@ -190,7 +191,7 @@ async def export_adjustment_purposes(
 async def get_adjustment_purpose(
     purpose_id: uuid.UUID,
     service: AdjustmentPurposeService = Depends(get_adjustment_purpose_service),
-    _perm: CurrentUser = Depends(require_permission("adjustment_purpose.view")),
+    _perm: CurrentUser = Depends(require_any_permission("adjustment_purpose.view", "adjustment_purpose.update", "adjustment_purpose.manage")),
 ) -> dict:
     """Fetch details of a specific adjustment purpose."""
     item = await service.get_by_id_or_raise(purpose_id)
@@ -206,7 +207,7 @@ async def update_adjustment_purpose(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.update")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.update", "adjustment_purpose.manage")),
 ) -> dict:
     """Update fields of an existing adjustment purpose."""
     existing = await service.get_by_id_or_raise(purpose_id)
@@ -239,7 +240,7 @@ async def delete_adjustment_purpose(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.delete")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.delete", "adjustment_purpose.manage")),
 ) -> dict:
     """Soft-delete an adjustment purpose record."""
     item = await service.get_by_id_or_raise(purpose_id)
@@ -271,7 +272,7 @@ async def activate_adjustment_purpose(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.update")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.update", "adjustment_purpose.bulk_action", "adjustment_purpose.manage")),
 ) -> dict:
     """Set adjustment purpose status to active."""
     existing = await service.get_by_id_or_raise(purpose_id)
@@ -304,7 +305,7 @@ async def deactivate_adjustment_purpose(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.update")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.update", "adjustment_purpose.bulk_action", "adjustment_purpose.manage")),
 ) -> dict:
     """Set adjustment purpose status to inactive."""
     existing = await service.get_by_id_or_raise(purpose_id)
@@ -336,10 +337,12 @@ async def bulk_action_adjustment_purposes(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.bulk_action")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.bulk_action", "adjustment_purpose.manage")),
 ) -> dict:
     """Bulk delete, activate, or deactivate multiple adjustment purposes."""
     act = payload.action.lower()
+    if act == "delete":
+        assert_user_has_any_permission(user, "adjustment_purpose.delete", "adjustment_purpose.manage")
     affected = 0
     errors: list[str] = []
 
@@ -384,7 +387,7 @@ async def import_adjustment_purposes(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("adjustment_purpose.import")),
+    user: CurrentUser = Depends(require_any_permission("adjustment_purpose.import", "adjustment_purpose.manage")),
 ) -> dict:
     """Bulk import adjustment purposes from a CSV or Excel spreadsheet."""
     contents = await file.read()

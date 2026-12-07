@@ -455,9 +455,9 @@ export function LocalPurchasePage({ defaultAdd = false }: { defaultAdd?: boolean
 
   // dropdowns come from their masters: suppliers, and physical warehouses only (spec)
   const supplierList = useLookup<{ id: string; company_name: string }>("/suppliers", 500);
-  const warehouseList = useLookup<{ id: string; name: string; main_warehouse_id?: string | null; is_primary?: boolean; status?: string }>("/masters/warehouses", 250);
+  const warehouseList = useLookup<{ id: string; name: string; main_warehouse_id?: string | null; is_primary?: boolean; status?: string }>("/masters/warehouses/lookup", 250);
   // The product search returns only a unit id; the unit's name comes from the UOM master
-  const uomList = useLookup<{ id: string; name: string; short_name?: string | null }>("/masters/uom", 250);
+  const uomList = useLookup<{ id: string; name: string; short_name?: string | null }>("/masters/uom/lookup", 250);
   const uomMapRef = useRef(new Map<string, string>());
   uomMapRef.current = new Map(uomList.items.map((u) => [u.id, u.short_name || u.name]));
   const supplierNames = useMemo(() => supplierList.items.map((x) => x.company_name), [supplierList.items]);

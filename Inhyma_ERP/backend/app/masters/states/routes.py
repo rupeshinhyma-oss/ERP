@@ -28,7 +28,7 @@ from app.events.dispatcher import EventDispatcher
 from app.masters.states.dependencies import get_state_service
 from app.masters.states.schemas import StateLookupRead, StateRead, StateCreate, StateUpdate, ImportSummaryRead
 from app.masters.states.service import StateService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/states", tags=["Masters - States"])
 
@@ -90,7 +90,7 @@ async def create_state(
     payload: StateCreate,
     request: Request,
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.create")),
+    current_user: CurrentUser = Depends(require_any_permission("state.create", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -120,7 +120,7 @@ async def list_states(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: StateService = Depends(get_state_service),
-    _current_user: CurrentUser = Depends(require_permission("state.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("state.view", "state.manage")),
 ) -> dict:
     """List states, with search/sort/filter/pagination."""
     states, total = await service.list_paginated(query)
@@ -157,7 +157,7 @@ async def export_states(
     request: Request,
     format: str = "csv",
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.export")),
+    current_user: CurrentUser = Depends(require_any_permission("state.export", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every state as a CSV or XLSX file."""
@@ -180,7 +180,7 @@ async def import_states(
     request: Request,
     file: UploadFile = File(...),
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.import")),
+    current_user: CurrentUser = Depends(require_any_permission("state.import", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import states from an uploaded CSV/XLSX file, validating every row."""
@@ -201,7 +201,7 @@ async def get_state(
     state_id: uuid.UUID,
     request: Request,
     service: StateService = Depends(get_state_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("state.view", "state.update", "state.manage")),
 ) -> dict:
     """Fetch a single state by ID (authenticated lookup)."""
     state = await service.get_by_id_or_raise(state_id)
@@ -215,7 +215,7 @@ async def update_state(
     payload: StateUpdate,
     request: Request,
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.update")),
+    current_user: CurrentUser = Depends(require_any_permission("state.update", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -243,7 +243,7 @@ async def activate_state(
     state_id: uuid.UUID,
     request: Request,
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.update")),
+    current_user: CurrentUser = Depends(require_any_permission("state.update", "state.bulk_action", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -270,7 +270,7 @@ async def deactivate_state(
     state_id: uuid.UUID,
     request: Request,
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.update")),
+    current_user: CurrentUser = Depends(require_any_permission("state.update", "state.bulk_action", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -296,7 +296,7 @@ async def delete_state(
     state_id: uuid.UUID,
     request: Request,
     service: StateService = Depends(get_state_service),
-    current_user: CurrentUser = Depends(require_permission("state.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("state.delete", "state.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

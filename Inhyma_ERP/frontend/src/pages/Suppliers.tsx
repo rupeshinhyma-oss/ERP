@@ -552,9 +552,10 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   async function resolveCountryPhoneCode(countryId: string | null): Promise<string> {
     if (!countryId) return "+86";
     try {
-      const { data } = await apiGet<{ phone_code?: string }>(`/masters/countries/${countryId}`);
-      if (data?.phone_code) {
-        const rawCode = data.phone_code.trim().replace(/^\+/, "");
+      const { data } = await apiGet<Array<{ id: string; name: string; phone_code?: string | null }>>("/masters/countries/lookup");
+      const matched = (data || []).find((c) => c.id === countryId);
+      if (matched?.phone_code) {
+        const rawCode = matched.phone_code.trim().replace(/^\+/, "");
         return `+${rawCode}`;
       }
     } catch {
@@ -601,25 +602,9 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
 
   const fetchChinaId = useCallback(async (): Promise<string | null> => {
     try {
-      const { data } = await apiGet<{ id: string; name: string }[]>(
-        "/masters/countries" +
-        toQueryString({
-          search: "China",
-          page: 1,
-          page_size: 20,
-          sort_order: "asc",
-          status: "active",
-        })
-      );
-      const china = (data || []).find((c) => c.name.toLowerCase().includes("china"));
+      const { data: lookupData } = await apiGet<{ id: string; name: string }[]>("/masters/countries/lookup");
+      const china = (lookupData || []).find((c) => c.name.toLowerCase().includes("china"));
       if (china) return china.id;
-
-      // Fallback: list all countries
-      const { data: allData } = await apiGet<{ id: string; name: string }[]>(
-        "/masters/countries" + toQueryString({ page: 1, page_size: 250, sort_order: "asc", status: "active" })
-      );
-      const foundInAll = (allData || []).find((c) => c.name.toLowerCase().includes("china"));
-      if (foundInAll) return foundInAll.id;
     } catch (err) {
       console.error("Failed to fetch China ID:", err);
     }
@@ -654,10 +639,13 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
       return;
     }
     let cancelled = false;
-    apiGet<{ phone_code?: string | null }>(`/masters/countries/${contactCountryId}`)
+    apiGet<Array<{ id: string; name: string; phone_code?: string | null }>>("/masters/countries/lookup")
       .then(({ data }) => {
         if (!cancelled) {
-          const code = data.phone_code ? (data.phone_code.startsWith("+") ? data.phone_code : `+${data.phone_code}`) : "";
+          const matched = (data || []).find((c) => c.id === contactCountryId);
+          const code = matched?.phone_code
+            ? (matched.phone_code.startsWith("+") ? matched.phone_code : `+${matched.phone_code}`)
+            : "";
           setContactPhoneCode(code);
         }
       })

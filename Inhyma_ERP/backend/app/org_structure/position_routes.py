@@ -10,7 +10,6 @@ from fastapi.responses import Response
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
-from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -86,7 +85,9 @@ async def list_all_positions(
     request: Request,
     active_only: bool = Query(default=False),
     service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(require_any_permission("position.view", "position.manage")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("position.view", "position.manage", "user.view", "user.action", "user.manage")
+    ),
 ) -> dict:
     """Return every position, optionally restricted to active positions for assignment dropdowns."""
     positions = await service.list_all()
@@ -167,7 +168,9 @@ async def import_positions(
 @router.get("/{position_id}", summary="Get a position")
 async def get_position(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("position.view", "position.action", "position.manage")
+    ),
 ) -> dict:
     """Fetch a single position by ID."""
     position = await service.get_by_id_or_raise(position_id)
@@ -230,7 +233,7 @@ async def deactivate_position(
 @router.delete("/{position_id}", summary="Delete a position")
 async def delete_position(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.manage")),
+    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.bulk_action", "position.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Soft-delete a position. Refuses (409) if any employee currently holds it."""
@@ -256,7 +259,9 @@ async def get_position_holders(
 @router.get("/holders-for-user/{user_id}", summary="List position assignments held by a user")
 async def get_user_positions(
     user_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(require_any_permission("position.view", "position.manage")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("position.view", "position.manage", "user.view", "user.action", "user.manage")
+    ),
 ) -> dict:
     """List every position assignment held by this person, for their profile view."""
     assignments = await service.list_employee_positions(user_id)
@@ -267,7 +272,9 @@ async def get_user_positions(
 @router.post("/assignments", status_code=status.HTTP_201_CREATED, summary="Assign an employee to a position")
 async def create_position_assignment(
     payload: PositionAssignmentCreate, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.manage")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("position.action", "position.manage", "user.action", "user.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Assign an employee to a position (Part 3). An employee may hold several position assignments at once."""
@@ -285,7 +292,9 @@ async def create_position_assignment(
 @router.delete("/assignments/{assignment_id}", summary="Remove an employee's position assignment")
 async def remove_position_assignment(
     assignment_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.manage")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("position.action", "position.manage", "user.action", "user.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """End an employee's position assignment (marks it INACTIVE; history is preserved)."""

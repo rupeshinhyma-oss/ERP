@@ -27,7 +27,7 @@ from app.masters.company_categories.schemas import (
     ImportSummaryRead,
 )
 from app.masters.company_categories.service import CompanyCategoryService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/company-categories", tags=["Masters - Company Categories"])
 
@@ -89,7 +89,7 @@ async def create_company_category(
     payload: CompanyCategoryCreate,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.create")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.create", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -122,7 +122,7 @@ async def list_company_categories(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CompanyCategoryService = Depends(get_company_category_service),
-    _current_user: CurrentUser = Depends(require_permission("companycategory.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("companycategory.view", "companycategory.manage")),
 ) -> dict:
     """List company categories, with search/sort/filter/pagination."""
     items, total = await service.list_paginated(query)
@@ -136,7 +136,7 @@ async def export_company_categories(
     request: Request,
     format: str = "csv",
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.export")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.export", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every company category entry as a CSV or XLSX file."""
@@ -166,7 +166,7 @@ async def import_company_categories(
     request: Request,
     file: UploadFile = File(...),
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.import")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.import", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import company categories from an uploaded CSV or XLSX file."""
@@ -213,7 +213,7 @@ async def get_company_category(
     company_category_id: uuid.UUID,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    _current_user: CurrentUser = Depends(require_permission("companycategory.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("companycategory.view", "companycategory.update", "companycategory.manage")),
 ) -> dict:
     """Fetch a company category entry by its UUID."""
     item = await service.get_by_id_or_raise(company_category_id)
@@ -227,7 +227,7 @@ async def update_company_category(
     payload: CompanyCategoryUpdate,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.update")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.update", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -261,7 +261,7 @@ async def activate_company_category(
     company_category_id: uuid.UUID,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.update")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.update", "companycategory.bulk_action", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -294,7 +294,7 @@ async def deactivate_company_category(
     company_category_id: uuid.UUID,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.update")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.update", "companycategory.bulk_action", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -326,7 +326,7 @@ async def delete_company_category(
     company_category_id: uuid.UUID,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.delete", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -357,7 +357,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.bulk_action", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of company category IDs."""
@@ -390,7 +390,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: CompanyCategoryService = Depends(get_company_category_service),
-    current_user: CurrentUser = Depends(require_permission("companycategory.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("companycategory.delete", "companycategory.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of company category IDs."""

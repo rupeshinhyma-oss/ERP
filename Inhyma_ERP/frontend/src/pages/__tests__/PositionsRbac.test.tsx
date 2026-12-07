@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PositionsPage } from "../org/Positions";
@@ -99,6 +99,56 @@ describe("PositionsPage 7-permission RBAC & friendly labels", () => {
     expect(screen.queryByRole("button", { name: /\+ ADD NEW/i })).toBeNull();
     expect(screen.queryByText(/Imp \/ Exp/i)).toBeNull();
     expect(screen.queryByText(/Bulk Actions/i)).toBeNull();
+  });
+
+  it("shows Bulk Actions (with Bulk Activate, Bulk Inactive, Bulk Delete) when position.bulk_action is granted without position.action", async () => {
+    mockPermissions = ["position.view", "position.bulk_action"];
+    render(
+      <MemoryRouter>
+        <PositionsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText("Sales Executive")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /\+ ADD NEW/i })).toBeNull();
+    expect(screen.queryByText(/Imp \/ Exp/i)).toBeNull();
+    expect(screen.queryByTitle("Edit")).toBeNull();
+    expect(screen.queryByTitle("Delete")).toBeNull();
+
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(checkboxes[1]);
+    fireEvent.click(screen.getByRole("button", { name: /Bulk Actions/i }));
+    expect(screen.getByText(/Bulk Activate \(1\)/i)).toBeTruthy();
+    expect(screen.getByText(/Bulk Inactive \(1\)/i)).toBeTruthy();
+    expect(screen.getByText(/Bulk Delete \(1\)/i)).toBeTruthy();
+  });
+
+  it("shows Import (Sample + Import) and Export independently when position.import or position.export is granted", async () => {
+    mockPermissions = ["position.view", "position.import"];
+    const { unmount } = render(
+      <MemoryRouter>
+        <PositionsPage />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText("Sales Executive")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Import$/i }));
+    expect(screen.getByRole("menuitem", { name: "SAMPLE FILE" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "IMPORT" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "EXPORT" })).toBeNull();
+    unmount();
+
+    mockPermissions = ["position.view", "position.export"];
+    render(
+      <MemoryRouter>
+        <PositionsPage />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText("Sales Executive")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Export$/i }));
+    expect(screen.getByRole("menuitem", { name: "EXPORT" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "SAMPLE FILE" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "IMPORT" })).toBeNull();
   });
 
   it("shows Add New, Imp/Exp, Bulk Actions, and Actions independently and via position.manage", async () => {

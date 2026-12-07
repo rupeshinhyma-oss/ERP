@@ -364,7 +364,8 @@ export function SiteVisitPage() {
       perms.includes("*") ||
       perms.includes("admin") ||
       perms.includes("users.view") ||
-      perms.includes("user.view")
+      perms.includes("user.view") ||
+      perms.includes("user.manage")
     );
   }, [currentUser]);
 

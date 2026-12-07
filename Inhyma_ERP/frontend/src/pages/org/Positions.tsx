@@ -20,6 +20,7 @@ export function PositionsPage() {
       actionPermission="position.action"
       exportPermission="position.export"
       bulkActionPermission="position.bulk_action"
+      bulkDeletePermission="position.bulk_action"
       statusPermission="position.action"
       liveModule="positions"
       entityName="position"

@@ -26,9 +26,9 @@ from app.database.session import get_db_session
 from app.events.dependencies import get_event_dispatcher
 from app.events.dispatcher import EventDispatcher
 from app.masters.currencies.dependencies import get_currency_service
-from app.masters.currencies.schemas import CurrencyRead, CurrencyCreate, CurrencyUpdate, ImportSummaryRead
+from app.masters.currencies.schemas import CurrencyLookupRead, CurrencyRead, CurrencyCreate, CurrencyUpdate, ImportSummaryRead
 from app.masters.currencies.service import CurrencyService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/currencies", tags=["Masters - Currencies"])
 
@@ -90,7 +90,7 @@ async def create_currency(
     payload: CurrencyCreate,
     request: Request,
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.create")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.create", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -120,7 +120,7 @@ async def list_currencys(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CurrencyService = Depends(get_currency_service),
-    _current_user: CurrentUser = Depends(require_permission("currency.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("currency.view", "currency.manage")),
 ) -> dict:
     """List currencys, with search/sort/filter/pagination."""
     currencys, total = await service.list_paginated(query)
@@ -129,12 +129,24 @@ async def list_currencys(
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
 
 
+@router.get("/lookup", summary="Lightweight id/name lookup for currencies (no currency.view required)")
+async def lookup_currencies(
+    request: Request,
+    service: CurrencyService = Depends(get_currency_service),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Return active currencies for dropdown/name resolution."""
+    currencies = await service.list_all_cached()
+    data = [CurrencyLookupRead.model_validate(c).model_dump(mode="json") for c in currencies]
+    return build_success_response(data=data, request_id=request.state.request_id)
+
+
 @router.get("/export", summary="Export currencys to CSV/Excel")
 async def export_currencys(
     request: Request,
     format: str = "csv",
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.export")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.export", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every currency as a CSV or XLSX file."""
@@ -157,7 +169,7 @@ async def import_currencys(
     request: Request,
     file: UploadFile = File(...),
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.import")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.import", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import currencys from an uploaded CSV/XLSX file, validating every row."""
@@ -178,7 +190,7 @@ async def get_currency(
     currency_id: uuid.UUID,
     request: Request,
     service: CurrencyService = Depends(get_currency_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("currency.view", "currency.update", "currency.manage")),
 ) -> dict:
     """Fetch a single currency by ID (authenticated lookup)."""
     currency = await service.get_by_id_or_raise(currency_id)
@@ -192,7 +204,7 @@ async def update_currency(
     payload: CurrencyUpdate,
     request: Request,
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.update")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.update", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -220,7 +232,7 @@ async def activate_currency(
     currency_id: uuid.UUID,
     request: Request,
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.update")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.update", "currency.bulk_action", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -247,7 +259,7 @@ async def deactivate_currency(
     currency_id: uuid.UUID,
     request: Request,
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.update")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.update", "currency.bulk_action", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -273,7 +285,7 @@ async def delete_currency(
     currency_id: uuid.UUID,
     request: Request,
     service: CurrencyService = Depends(get_currency_service),
-    current_user: CurrentUser = Depends(require_permission("currency.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("currency.delete", "currency.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

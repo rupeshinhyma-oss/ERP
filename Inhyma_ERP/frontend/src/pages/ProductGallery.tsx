@@ -391,12 +391,12 @@ export function ProductGalleryPage() {
   // disables the delete control for another photo/product.
   const { isPending: isPhotoDeletePending, guard: guardPhotoDelete } = usePendingGuard<string>();
 
-  const categories = useLookup<ProductCategory>("/masters/product-categories", 250);
-  const subCategories = useLookup<ProductSubCategory>("/masters/product-sub-categories", 250);
-  const brands = useLookup<Brand>("/masters/brands", 250);
-  const uoms = useLookup<Uom>("/masters/uom", 250);
-  const countries = useLookup<Country>("/masters/countries", 250);
-  const cities = useLookup<City>("/masters/cities", 250);
+  const categories = useLookup<ProductCategory>("/masters/product-categories/lookup", 250);
+  const subCategories = useLookup<ProductSubCategory>("/masters/product-sub-categories/lookup", 250);
+  const brands = useLookup<Brand>("/masters/brands/lookup", 250);
+  const uoms = useLookup<Uom>("/masters/uom/lookup", 250);
+  const countries = useLookup<Country>("/masters/countries/lookup", 250);
+  const cities = useLookup<City>("/masters/cities/lookup", 250);
 
   useEffect(() => {
     fetchGalleryData();

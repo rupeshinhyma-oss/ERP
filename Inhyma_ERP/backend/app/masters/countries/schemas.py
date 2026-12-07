@@ -33,12 +33,13 @@ class CountryUpdate(BaseModel):
 
 
 class CountryLookupRead(BaseModel):
-    """Bare id/name pair, for the permission-free ``/lookup`` endpoint."""
+    """Lightweight projection, for the permission-free ``/lookup`` endpoint."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     name: str
+    phone_code: str | None = None
 
 
 class CountryRead(BaseModel):

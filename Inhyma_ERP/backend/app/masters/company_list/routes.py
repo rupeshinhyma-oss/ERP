@@ -21,7 +21,7 @@ from app.masters.company_list.schemas import (
     ImportSummaryRead,
 )
 from app.masters.company_list.service import CompanyService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/company-list", tags=["Masters - Company List"])
 
@@ -31,7 +31,7 @@ async def list_companies(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.view", "organizationlist.manage")),
 ) -> dict:
     """List companies with search/pagination."""
     companies, total = await service.list_paginated(query)
@@ -88,7 +88,7 @@ async def export_companies(
     request: Request,
     format: str = "csv",
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.export")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.export", "organizationlist.manage")),
 ) -> Response:
     """Export every organization/company as a CSV or XLSX file."""
     file_format = format.lower()
@@ -109,7 +109,7 @@ async def import_companies(
     request: Request,
     file: UploadFile = File(...),
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.import")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.import", "organizationlist.manage")),
 ) -> dict:
     """Import organizations/companies from an uploaded CSV/XLSX file, validating every row."""
     raw_bytes = await file.read()
@@ -123,7 +123,7 @@ async def get_company(
     request: Request,
     company_id: uuid.UUID,
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.view", "organizationlist.update", "organizationlist.manage")),
 ) -> dict:
     """Get a single company by ID (authenticated lookup)."""
     company = await service.get_by_id_or_raise(company_id)
@@ -136,7 +136,7 @@ async def create_company(
     request: Request,
     payload: CompanyCreate,
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.create")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.create", "organizationlist.manage")),
 ) -> dict:
     """Create a new master company."""
     company = await service.create(**payload.model_dump(exclude_unset=True))
@@ -150,7 +150,7 @@ async def update_company(
     company_id: uuid.UUID,
     payload: CompanyUpdate,
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.update")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.update", "organizationlist.manage")),
 ) -> dict:
     """Update an existing master company."""
     company = await service.update(company_id, **payload.model_dump(exclude_unset=True))
@@ -162,7 +162,7 @@ async def update_company(
 async def delete_company(
     company_id: uuid.UUID,
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.delete")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.delete", "organizationlist.manage")),
 ) -> Response:
     """Delete a company."""
     await service.delete(company_id)
@@ -175,7 +175,7 @@ async def activate_company(
     request: Request,
     company_id: uuid.UUID,
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.update")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.update", "organizationlist.bulk_action", "organizationlist.manage")),
 ) -> dict:
     """Activate a company."""
     company = await service.activate(company_id)
@@ -189,7 +189,7 @@ async def deactivate_company(
     request: Request,
     company_id: uuid.UUID,
     service: CompanyService = Depends(get_company_service),
-    _current_user: CurrentUser = Depends(require_permission("organizationlist.update")),
+    _current_user: CurrentUser = Depends(require_any_permission("organizationlist.update", "organizationlist.bulk_action", "organizationlist.manage")),
 ) -> dict:
     """Deactivate a company."""
     company = await service.deactivate(company_id)

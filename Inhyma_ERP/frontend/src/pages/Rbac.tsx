@@ -116,7 +116,7 @@ export function RbacPage() {
   const canDeleteRoles = canManageAll || hasPermission("roles_permissions.delete");
   const canCloneRoles = canManageAll || hasPermission("roles_permissions.clone");
   const canAccessUserLookup =
-    canViewRoles || canManage || canCreateRole || canDeleteRoles || canCloneRoles || hasPermission("user.view");
+    canViewRoles || canManage || canCreateRole || canDeleteRoles || canCloneRoles || hasPermission("user.view") || hasPermission("user.manage");
 
   const [allPermissions, setAllPermissions] = useState<Permission[]>([]);
   const [allRoles, setAllRoles] = useState<Role[]>([]);

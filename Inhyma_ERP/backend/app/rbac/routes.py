@@ -85,7 +85,7 @@ async def list_permissions(
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
     _current_user: CurrentUser = Depends(
-        require_any_permission("roles_permissions.view", "roles_permissions.manage", "user.action", "user.view")
+        require_any_permission("roles_permissions.view", "roles_permissions.manage", "user.action", "user.view", "user.manage")
     ),
 ) -> dict:
     """List every permission in the system."""
@@ -104,6 +104,7 @@ async def lookup_rbac_users(
             "roles_permissions.action",
             "roles_permissions.manage",
             "user.view",
+            "user.manage",
         )
     ),
 ) -> dict:
@@ -635,6 +636,7 @@ async def list_user_permissions(
             "roles_permissions.manage",
             "user.action",
             "user.view",
+            "user.manage",
         )
     ),
 ) -> dict:
@@ -656,7 +658,7 @@ async def assign_user_permission(
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action")
+        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action", "user.manage")
     ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -698,7 +700,7 @@ async def remove_user_permission(
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action")
+        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action", "user.manage")
     ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -738,7 +740,7 @@ async def set_user_permissions_bulk(
     request: Request,
     rbac_service: RBACService = Depends(get_rbac_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action")
+        require_any_permission("roles_permissions.action", "roles_permissions.manage", "user.action", "user.manage")
     ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -787,6 +789,7 @@ async def get_user_effective_permissions(
             "roles_permissions.manage",
             "user.action",
             "user.view",
+            "user.manage",
         )
     ),
 ) -> dict:

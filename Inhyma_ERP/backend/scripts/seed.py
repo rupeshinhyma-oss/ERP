@@ -60,6 +60,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     # Users
     ("user.view", "user", "users", "view", "ALL", "View user accounts; use search and the Active/Inactive tabs."),
     ("user.action", "user", "users", "manage", "ALL", "Use the Actions menu on a user row: view details, edit profile, reset password, assign role, permission overrides, activate/deactivate, suspend/unsuspend, unlock, force logout, and delete."),
+    ("user.manage", "user", "users", "manage", "ALL", "Full administrative control over Users & Accounts."),
     # HRMS Module
     ("hrms.view", "hrms", "hrms", "view", "ALL", "View HRMS modules: Attendance, Leave, Expenses, Site Visit, Payroll, Setup."),
     ("hrms.create", "hrms", "hrms", "create", "ALL", "Create leave requests, regularization requests, and HRMS records."),
@@ -93,7 +94,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("position.create", "position", "positions", "create", "ALL", "Create positions/designations (+ Add New)."),
     ("position.import", "position", "positions", "import", "ALL", "Download sample template and import positions/designations."),
     ("position.export", "position", "positions", "export", "ALL", "Export positions/designations to CSV/Excel."),
-    ("position.bulk_action", "position", "positions", "bulk_action", "ALL", "Show selection checkboxes and Bulk Actions on Positions."),
+    ("position.bulk_action", "position", "positions", "bulk_action", "ALL", "Show selection checkboxes and Bulk Actions (Bulk Activate / Bulk Inactive / Bulk Delete) on Positions."),
     ("position.action", "position", "positions", "action", "ALL", "Edit, delete, toggle status, and manage employee assignments on Positions."),
     ("position.manage", "position", "positions", "manage", "ALL", "Full administrative control over Positions & Designations."),
     # Organization Settings (Super Admin system-level)
@@ -111,6 +112,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("organizationlist.export", "organizationlist", "masters-company-list", "export", "ALL", "Export Organization List data."),
     ("organizationlist.import", "organizationlist", "masters-company-list", "import", "ALL", "Import Organization List data."),
     ("organizationlist.bulk_action", "organizationlist", "masters-company-list", "manage", "ALL", "Use Bulk Actions in the Organization List."),
+    ("organizationlist.manage", "organizationlist", "masters-company-list", "manage", "ALL", "Full administrative control over Organization List."),
     # Trash (System > Trash). Deliberately view-only by design: restoring,
     # permanently deleting, and emptying trash are NOT gated by this or any
     # other permission -- that matches how this module already behaves today
@@ -171,6 +173,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("suppliertype.export", "suppliertype", "supplier-types", "export", "ALL", "Export supplier type data."),
     ("suppliertype.import", "suppliertype", "supplier-types", "import", "ALL", "Import supplier type data."),
     ("suppliertype.bulk_action", "suppliertype", "supplier-types", "manage", "ALL", "Use Bulk Actions in the supplier type list."),
+    ("suppliertype.manage", "suppliertype", "supplier-types", "manage", "ALL", "Full administrative control over Supplier Types."),
     # Buyers (Clients)
     ("buyer.view", "buyer", "buyers", "view", "ALL", "View the buyer list and contacts; use search, filters, and the Active/Inactive tabs."),
     ("buyer.create", "buyer", "buyers", "create", "ALL", "Create buyers via Add New Buyer, and add buyer contacts."),
@@ -190,6 +193,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("buyertype.export", "buyertype", "buyer-types", "export", "ALL", "Export buyer type data."),
     ("buyertype.import", "buyertype", "buyer-types", "import", "ALL", "Import buyer type data."),
     ("buyertype.bulk_action", "buyertype", "buyer-types", "manage", "ALL", "Use Bulk Actions in the buyer type list."),
+    ("buyertype.manage", "buyertype", "buyer-types", "manage", "ALL", "Full administrative control over Buyer Types."),
     # Master Data Configurations
     ("country.view", "country", "masters-countries", "view", "ALL", "View countries."),
     ("country.create", "country", "masters-countries", "create", "ALL", "Create countries."),
@@ -198,6 +202,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("country.export", "country", "masters-countries", "export", "ALL", "Export country data."),
     ("country.import", "country", "masters-countries", "import", "ALL", "Import country data."),
     ("country.bulk_action", "country", "masters-countries", "manage", "ALL", "Use Bulk Actions in the country list."),
+    ("country.manage", "country", "masters-countries", "manage", "ALL", "Full administrative control over Countries."),
     ("state.view", "state", "masters-states", "view", "ALL", "View states."),
     ("state.create", "state", "masters-states", "create", "ALL", "Create states."),
     ("state.update", "state", "masters-states", "update", "ALL", "Update states."),
@@ -205,6 +210,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("state.export", "state", "masters-states", "export", "ALL", "Export state data."),
     ("state.import", "state", "masters-states", "import", "ALL", "Import state data."),
     ("state.bulk_action", "state", "masters-states", "manage", "ALL", "Use Bulk Actions in the state list."),
+    ("state.manage", "state", "masters-states", "manage", "ALL", "Full administrative control over States & Provinces."),
     ("district.view", "district", "masters-districts", "view", "ALL", "View districts."),
     ("district.create", "district", "masters-districts", "create", "ALL", "Create districts."),
     ("district.update", "district", "masters-districts", "update", "ALL", "Update districts."),
@@ -212,6 +218,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("district.export", "district", "masters-districts", "export", "ALL", "Export district data."),
     ("district.import", "district", "masters-districts", "import", "ALL", "Import district data."),
     ("district.bulk_action", "district", "masters-districts", "manage", "ALL", "Use Bulk Actions in the district list."),
+    ("district.manage", "district", "masters-districts", "manage", "ALL", "Full administrative control over Districts."),
     ("city.view", "city", "masters-cities", "view", "ALL", "View cities."),
     ("city.create", "city", "masters-cities", "create", "ALL", "Create cities."),
     ("city.update", "city", "masters-cities", "update", "ALL", "Update cities."),
@@ -219,6 +226,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("city.export", "city", "masters-cities", "export", "ALL", "Export city data."),
     ("city.import", "city", "masters-cities", "import", "ALL", "Import city data."),
     ("city.bulk_action", "city", "masters-cities", "manage", "ALL", "Use Bulk Actions in the city list."),
+    ("city.manage", "city", "masters-cities", "manage", "ALL", "Full administrative control over Cities."),
     ("currency.view", "currency", "masters-currencies", "view", "ALL", "View currencies."),
     ("currency.create", "currency", "masters-currencies", "create", "ALL", "Create currencies."),
     ("currency.update", "currency", "masters-currencies", "update", "ALL", "Update currencies."),
@@ -226,6 +234,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("currency.export", "currency", "masters-currencies", "export", "ALL", "Export currency data."),
     ("currency.import", "currency", "masters-currencies", "import", "ALL", "Import currency data."),
     ("currency.bulk_action", "currency", "masters-currencies", "manage", "ALL", "Use Bulk Actions in the currency list."),
+    ("currency.manage", "currency", "masters-currencies", "manage", "ALL", "Full administrative control over Currencies."),
     ("uom.view", "uom", "masters-uom", "view", "ALL", "View units of measurement."),
     ("uom.create", "uom", "masters-uom", "create", "ALL", "Create units of measurement."),
     ("uom.update", "uom", "masters-uom", "update", "ALL", "Update units of measurement."),
@@ -233,6 +242,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("uom.export", "uom", "masters-uom", "export", "ALL", "Export unit of measurement data."),
     ("uom.import", "uom", "masters-uom", "import", "ALL", "Import unit of measurement data."),
     ("uom.bulk_action", "uom", "masters-uom", "manage", "ALL", "Use Bulk Actions in the unit of measurement list."),
+    ("uom.manage", "uom", "masters-uom", "manage", "ALL", "Full administrative control over Units of Measurement."),
     ("tax.view", "tax", "masters-taxes", "view", "ALL", "View taxes and HSN numbers."),
     ("tax.create", "tax", "masters-taxes", "create", "ALL", "Create tax entries."),
     ("tax.update", "tax", "masters-taxes", "update", "ALL", "Update tax entries."),
@@ -240,6 +250,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("tax.export", "tax", "masters-taxes", "export", "ALL", "Export tax data."),
     ("tax.import", "tax", "masters-taxes", "import", "ALL", "Import tax data."),
     ("tax.bulk_action", "tax", "masters-taxes", "manage", "ALL", "Use Bulk Actions in the taxes list."),
+    ("tax.manage", "tax", "masters-taxes", "manage", "ALL", "Full administrative control over Taxes & HSN."),
     # Additional Charges Master
     ("additionalcharge.view", "additionalcharge", "masters-additional-charges", "view", "ALL", "View additional charges; use search, filters, and the Active/Inactive tabs."),
     ("additionalcharge.create", "additionalcharge", "masters-additional-charges", "create", "ALL", "Create additional charges."),
@@ -248,6 +259,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("additionalcharge.export", "additionalcharge", "masters-additional-charges", "export", "ALL", "Export additional charges data."),
     ("additionalcharge.import", "additionalcharge", "masters-additional-charges", "import", "ALL", "Import additional charges data."),
     ("additionalcharge.bulk_action", "additionalcharge", "masters-additional-charges", "manage", "ALL", "Use Bulk Actions in the additional charges list."),
+    ("additionalcharge.manage", "additionalcharge", "masters-additional-charges", "manage", "ALL", "Full administrative control over Additional Charges."),
     # Social Media Master
     ("socialmedia.view", "socialmedia", "masters-social-media", "view", "ALL", "View social media platforms; use search, filters, and the Active/Inactive tabs."),
     ("socialmedia.create", "socialmedia", "masters-social-media", "create", "ALL", "Create social media platforms."),
@@ -256,6 +268,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("socialmedia.export", "socialmedia", "masters-social-media", "export", "ALL", "Export social media data."),
     ("socialmedia.import", "socialmedia", "masters-social-media", "import", "ALL", "Import social media data."),
     ("socialmedia.bulk_action", "socialmedia", "masters-social-media", "manage", "ALL", "Use Bulk Actions in the social media list."),
+    ("socialmedia.manage", "socialmedia", "masters-social-media", "manage", "ALL", "Full administrative control over Social Media."),
     # Agent Types Master
     ("agenttype.view", "agenttype", "masters-agent-types", "view", "ALL", "View agent types; use search, filters, and the Active/Inactive tabs."),
     ("agenttype.create", "agenttype", "masters-agent-types", "create", "ALL", "Create agent types."),
@@ -264,6 +277,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("agenttype.export", "agenttype", "masters-agent-types", "export", "ALL", "Export agent types data."),
     ("agenttype.import", "agenttype", "masters-agent-types", "import", "ALL", "Import agent types data."),
     ("agenttype.bulk_action", "agenttype", "masters-agent-types", "manage", "ALL", "Use Bulk Actions in the agent types list."),
+    ("agenttype.manage", "agenttype", "masters-agent-types", "manage", "ALL", "Full administrative control over Agent Types."),
     # Company Categories Master
     ("companycategory.view", "companycategory", "masters-company-categories", "view", "ALL", "View company categories; use search, filters, and the Active/Inactive tabs."),
     ("companycategory.create", "companycategory", "masters-company-categories", "create", "ALL", "Create company categories."),
@@ -272,6 +286,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("companycategory.export", "companycategory", "masters-company-categories", "export", "ALL", "Export company categories data."),
     ("companycategory.import", "companycategory", "masters-company-categories", "import", "ALL", "Import company categories data."),
     ("companycategory.bulk_action", "companycategory", "masters-company-categories", "manage", "ALL", "Use Bulk Actions in the company categories list."),
+    ("companycategory.manage", "companycategory", "masters-company-categories", "manage", "ALL", "Full administrative control over Company Categories."),
     # Company Sectors Master
     ("companysector.view", "companysector", "masters-company-sectors", "view", "ALL", "View company sectors; use search, filters, and the Active/Inactive tabs."),
     ("companysector.create", "companysector", "masters-company-sectors", "create", "ALL", "Create company sectors."),
@@ -280,6 +295,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("companysector.export", "companysector", "masters-company-sectors", "export", "ALL", "Export company sectors data."),
     ("companysector.import", "companysector", "masters-company-sectors", "import", "ALL", "Import company sectors data."),
     ("companysector.bulk_action", "companysector", "masters-company-sectors", "manage", "ALL", "Use Bulk Actions in the company sectors list."),
+    ("companysector.manage", "companysector", "masters-company-sectors", "manage", "ALL", "Full administrative control over Company Sectors."),
     # Warehouses Master
     ("warehouse.view", "warehouse", "masters-warehouses", "view", "ALL", "View warehouses; use search, filters, and the Active/Inactive tabs."),
     ("warehouse.create", "warehouse", "masters-warehouses", "create", "ALL", "Create warehouses."),
@@ -288,6 +304,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("warehouse.export", "warehouse", "masters-warehouses", "export", "ALL", "Export warehouse data."),
     ("warehouse.import", "warehouse", "masters-warehouses", "import", "ALL", "Import warehouse data."),
     ("warehouse.bulk_action", "warehouse", "masters-warehouses", "manage", "ALL", "Use Bulk Actions in the warehouse list."),
+    ("warehouse.manage", "warehouse", "masters-warehouses", "manage", "ALL", "Full administrative control over Warehouses."),
     ("brand.view", "brand", "masters-brands", "view", "ALL", "View brands; use search, filters, and the Active/Inactive tabs."),
     ("brand.create", "brand", "masters-brands", "create", "ALL", "Show + ADD NEW button and create brands."),
     ("brand.update", "brand", "masters-brands", "update", "ALL", "Show Action column Edit button and edit brands."),
@@ -323,6 +340,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("transport.export", "transport", "masters-transport", "export", "ALL", "Export transport data."),
     ("transport.import", "transport", "masters-transport", "import", "ALL", "Import transport data."),
     ("transport.bulk_action", "transport", "masters-transport", "manage", "ALL", "Use Bulk Actions in the transport list."),
+    ("transport.manage", "transport", "masters-transport", "manage", "ALL", "Full administrative control over Transport."),
     # Payment Terms Master
     ("payment_term.view", "payment_term", "masters-payment-terms", "view", "ALL", "View payment terms; use search, filters, and status tabs."),
     ("payment_term.create", "payment_term", "masters-payment-terms", "create", "ALL", "Create payment terms."),
@@ -331,6 +349,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("payment_term.export", "payment_term", "masters-payment-terms", "export", "ALL", "Export payment terms data."),
     ("payment_term.import", "payment_term", "masters-payment-terms", "import", "ALL", "Import payment terms data."),
     ("payment_term.bulk_action", "payment_term", "masters-payment-terms", "manage", "ALL", "Use Bulk Actions in the payment terms list."),
+    ("payment_term.manage", "payment_term", "masters-payment-terms", "manage", "ALL", "Full administrative control over Payment Terms."),
     # Lead Sources Master
     ("lead_source.view", "lead_source", "masters-lead-sources", "view", "ALL", "View lead sources; use search, filters, and status tabs."),
     ("lead_source.create", "lead_source", "masters-lead-sources", "create", "ALL", "Create lead sources."),
@@ -339,6 +358,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("lead_source.export", "lead_source", "masters-lead-sources", "export", "ALL", "Export lead sources data."),
     ("lead_source.import", "lead_source", "masters-lead-sources", "import", "ALL", "Import lead sources data."),
     ("lead_source.bulk_action", "lead_source", "masters-lead-sources", "manage", "ALL", "Use Bulk Actions in the lead sources list."),
+    ("lead_source.manage", "lead_source", "masters-lead-sources", "manage", "ALL", "Full administrative control over Lead Sources."),
     # Adjustment Purposes Master
     ("adjustment_purpose.view", "adjustment_purpose", "masters-adjustment-purpose", "view", "ALL", "View adjustment purposes; use search, filters, and status tabs."),
     ("adjustment_purpose.create", "adjustment_purpose", "masters-adjustment-purpose", "create", "ALL", "Create adjustment purposes."),
@@ -347,6 +367,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("adjustment_purpose.export", "adjustment_purpose", "masters-adjustment-purpose", "export", "ALL", "Export adjustment purposes data."),
     ("adjustment_purpose.import", "adjustment_purpose", "masters-adjustment-purpose", "import", "ALL", "Import adjustment purposes data."),
     ("adjustment_purpose.bulk_action", "adjustment_purpose", "masters-adjustment-purpose", "manage", "ALL", "Use Bulk Actions in the adjustment purposes list."),
+    ("adjustment_purpose.manage", "adjustment_purpose", "masters-adjustment-purpose", "manage", "ALL", "Full administrative control over Adjustment Purposes."),
     # Call Types Master
     ("call_type.view", "call_type", "masters-call-types", "view", "ALL", "View call types; use search, filters, and status tabs."),
     ("call_type.create", "call_type", "masters-call-types", "create", "ALL", "Create call types."),
@@ -355,6 +376,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("call_type.export", "call_type", "masters-call-types", "export", "ALL", "Export call types data."),
     ("call_type.import", "call_type", "masters-call-types", "import", "ALL", "Import call types data."),
     ("call_type.bulk_action", "call_type", "masters-call-types", "manage", "ALL", "Use Bulk Actions in the call types list."),
+    ("call_type.manage", "call_type", "masters-call-types", "manage", "ALL", "Full administrative control over Call Types."),
     # Product & Masters Management
     ("product.view", "product", "masters-products", "view", "ALL", "View products (Product Master and Product Gallery); use search, filters, and the Active/Inactive tabs."),
     ("product.create", "product", "masters-products", "create", "ALL", "Show + ADD NEW button and create products."),
@@ -554,6 +576,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("bank.export", "bank", "masters-banks", "export", "ALL", "Export bank data."),
     ("bank.import", "bank", "masters-banks", "import", "ALL", "Import bank data."),
     ("bank.bulk_action", "bank", "masters-banks", "manage", "ALL", "Use Bulk Actions in the bank list."),
+    ("bank.manage", "bank", "masters-banks", "manage", "ALL", "Full administrative control over Banks."),
     # Billing Companies Master
     ("billingcompany.view", "billingcompany", "masters-billing-company", "view", "ALL", "View billing companies; use search, filters, and status tabs."),
     ("billingcompany.create", "billingcompany", "masters-billing-company", "create", "ALL", "Create billing companies."),
@@ -562,6 +585,7 @@ BOOTSTRAP_PERMISSIONS: list[tuple[str, str, str, str, str, str]] = [
     ("billingcompany.export", "billingcompany", "masters-billing-company", "export", "ALL", "Export billing company data."),
     ("billingcompany.import", "billingcompany", "masters-billing-company", "import", "ALL", "Import billing company data."),
     ("billingcompany.bulk_action", "billingcompany", "masters-billing-company", "manage", "ALL", "Use Bulk Actions in the billing company list."),
+    ("billingcompany.manage", "billingcompany", "masters-billing-company", "manage", "ALL", "Full administrative control over Billing Companies."),
     # Reports: Re-Order, Stock Transactions, Deleted Orders, General Reports, Financial Planning Report & Cargo Overview
     ("reorder.view", "reorder", "reports-re-order", "view", "ALL", "View the Re-Order report, pipeline stock columns, warehouse scope, and stock breakup details."),
     ("reorder.export", "reorder", "reports-re-order", "export", "ALL", "Show Export button and export the Re-Order table to CSV."),

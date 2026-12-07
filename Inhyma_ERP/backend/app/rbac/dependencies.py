@@ -65,6 +65,22 @@ def require_permission(permission_code: str) -> Callable[..., Coroutine[Any, Any
     return _checker
 
 
+def assert_user_has_any_permission(current_user: CurrentUser, *permission_codes: str) -> None:
+    """Enforce that ``current_user`` holds at least one non-denied permission in ``permission_codes``."""
+    raw_perms = set(current_user.permissions or ())
+    if permission_codes and all(_is_explicitly_denied(raw_perms, code) for code in permission_codes):
+        codes_display = " or ".join(repr(c) for c in permission_codes)
+        raise ForbiddenException(f"Access to {codes_display} is explicitly denied for your account.")
+    if current_user.is_super_admin or "*" in raw_perms:
+        return
+    if not any(
+        (code in raw_perms) and not _is_explicitly_denied(raw_perms, code)
+        for code in permission_codes
+    ):
+        codes_display = " or ".join(repr(c) for c in permission_codes)
+        raise ForbiddenException(f"This action requires one of the following permissions: {codes_display}.")
+
+
 def require_any_permission(*permission_codes: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
     """
     Build a FastAPI dependency that authorizes a request if the user holds ANY ONE of several
@@ -73,18 +89,7 @@ def require_any_permission(*permission_codes: str) -> Callable[..., Coroutine[An
     """
 
     async def _checker(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-        raw_perms = set(current_user.permissions or ())
-        if permission_codes and all(_is_explicitly_denied(raw_perms, code) for code in permission_codes):
-            codes_display = " or ".join(repr(c) for c in permission_codes)
-            raise ForbiddenException(f"Access to {codes_display} is explicitly denied for your account.")
-        if current_user.is_super_admin or "*" in raw_perms:
-            return current_user
-        if not any(
-            (code in raw_perms) and not _is_explicitly_denied(raw_perms, code)
-            for code in permission_codes
-        ):
-            codes_display = " or ".join(repr(c) for c in permission_codes)
-            raise ForbiddenException(f"This action requires one of the following permissions: {codes_display}.")
+        assert_user_has_any_permission(current_user, *permission_codes)
         return current_user
 
     return _checker

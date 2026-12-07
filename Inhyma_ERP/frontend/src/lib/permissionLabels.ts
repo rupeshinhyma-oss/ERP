@@ -97,6 +97,52 @@ const ACTION_LABELS: Record<string, string> = {
   clientgrade: "Client Grade",
 };
 
+const SETTINGS_MASTER_MODULES = [
+  "city",
+  "district",
+  "state",
+  "country",
+  "currency",
+  "tax",
+  "additionalcharge",
+  "socialmedia",
+  "agenttype",
+  "companycategory",
+  "companysector",
+  "suppliertype",
+  "buyertype",
+  "warehouse",
+  "uom",
+  "billingcompany",
+  "organizationlist",
+  "bank",
+  "transport",
+  "payment_term",
+  "lead_source",
+  "adjustment_purpose",
+  "call_type",
+] as const;
+
+const SETTINGS_MASTER_ACTION_LABELS: Record<string, string> = {
+  view: "View",
+  create: "Add New",
+  import: "Import + Sample",
+  export: "Export",
+  bulk_action: "Bulk Actions",
+  update: "Edit",
+  delete: "Delete",
+  manage: "Manage All",
+};
+
+const SETTINGS_MASTER_LABELS: Record<string, string> = Object.fromEntries(
+  SETTINGS_MASTER_MODULES.flatMap((mod) =>
+    Object.entries(SETTINGS_MASTER_ACTION_LABELS).map(([action, label]) => [
+      `${mod}.${action}`,
+      label,
+    ])
+  )
+);
+
 /**
  * A few permission codes have three dot-segments (e.g. "planning.textyn.edit")
  * where the generic last-segment splitter in friendlyPermissionLabel would
@@ -104,6 +150,7 @@ const ACTION_LABELS: Record<string, string> = {
  * special-cased by their exact, full code instead.
  */
 const FULL_CODE_LABELS: Record<string, string> = {
+  ...SETTINGS_MASTER_LABELS,
   "buyer.currentstatus": "Current Status",
   "buyer.potential": "Potential",
   "buyer.clientgrade": "Client Grade",
@@ -313,6 +360,10 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "importpurchase.close": "Action: Close (Closed Stage)",
   "importpurchase.delete": "Action: Delete",
   "importpurchase.manage": "Manage All",
+  // Users & Accounts (3-permission model)
+  "user.view": "View",
+  "user.action": "Actions",
+  "user.manage": "Manage All",
   // Departments & Permissions (6-permission model)
   "roles_permissions.view": "View",
   "roles_permissions.create": "Add New",
@@ -328,6 +379,7 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "position.bulk_action": "Bulk Actions",
   "position.action": "Actions",
   "position.manage": "Manage All",
+  // States & Provinces, plus all other 22 SETTINGS — MASTERS modules, are standardized via SETTINGS_MASTER_LABELS above.
   // Suppliers
   "supplier.view": "View",
   "supplier.create": "+ Add New (Create)",

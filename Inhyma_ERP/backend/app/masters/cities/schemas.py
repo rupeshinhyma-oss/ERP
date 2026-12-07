@@ -31,12 +31,13 @@ class CityUpdate(BaseModel):
 
 
 class CityLookupRead(BaseModel):
-    """Bare id/name pair with state and district linkage, for the permission-free ``/lookup`` endpoint."""
+    """Lightweight lookup projection with country/state/district linkage, for the permission-free ``/lookup`` endpoint."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     name: str
+    country_id: uuid.UUID | None = None
     state_id: uuid.UUID
     district_id: uuid.UUID | None = None
 

@@ -204,11 +204,11 @@ export function App() {
           <Route path="/audit" element={<HrmsRouteGuard permission="audit.view"><AuditPage /></HrmsRouteGuard>} />
           <Route path="/trash" element={<HrmsRouteGuard permission="trash.view"><TrashPage /></HrmsRouteGuard>} />
           <Route path="/profile" element={<HrmsRouteGuard><ProfilePage /></HrmsRouteGuard>} />
-          <Route path="/users" element={<HrmsRouteGuard permission="user.view"><UsersPage /></HrmsRouteGuard>} />
+          <Route path="/users" element={<HrmsRouteGuard anyPermissions={["user.view", "user.manage"]}><UsersPage /></HrmsRouteGuard>} />
           <Route path="/rbac" element={<HrmsRouteGuard anyPermissions={["roles_permissions.view", "roles_permissions.action", "roles_permissions.manage"]}><RbacPage /></HrmsRouteGuard>} />
           <Route path="/effective-permissions" element={<Navigate to="/rbac" replace />} />
           {/* Employee was merged into User -- /employees is now an alias for the same page. */}
-          <Route path="/employees" element={<HrmsRouteGuard permission="user.view"><UsersPage /></HrmsRouteGuard>} />
+          <Route path="/employees" element={<HrmsRouteGuard anyPermissions={["user.view", "user.manage"]}><UsersPage /></HrmsRouteGuard>} />
           <Route path="/positions" element={<HrmsRouteGuard anyPermissions={["position.view", "position.manage"]}><PositionsPage /></HrmsRouteGuard>} />
           <Route path="/companies" element={<HrmsRouteGuard anyPermissions={["company.view", "company.manage"]}><CompaniesPage /></HrmsRouteGuard>} />
           <Route path="/companies/add" element={<HrmsRouteGuard anyPermissions={["company.view", "company.create", "company.manage"]}><CompaniesPage defaultAdd={true} /></HrmsRouteGuard>} />
@@ -410,16 +410,16 @@ export function App() {
           <Route path="/hrms/payroll" element={<HrmsRouteGuard permission="hrms.payroll"><PayrollPage /></HrmsRouteGuard>} />
           <Route path="/hrms/setup" element={<HrmsRouteGuard permission="hrms.setup"><SetupPage /></HrmsRouteGuard>} />
 
-          <Route path="/masters/company-list" element={<HrmsRouteGuard><CompanyListPage /></HrmsRouteGuard>} />
-          <Route path="/masters/countries" element={<HrmsRouteGuard><CountriesPage /></HrmsRouteGuard>} />
-          <Route path="/masters/states" element={<HrmsRouteGuard><StatesPage /></HrmsRouteGuard>} />
-          <Route path="/masters/districts" element={<HrmsRouteGuard><DistrictsPage /></HrmsRouteGuard>} />
-          <Route path="/masters/cities" element={<HrmsRouteGuard><CitiesPage /></HrmsRouteGuard>} />
-          <Route path="/masters/currencies" element={<HrmsRouteGuard><CurrenciesPage /></HrmsRouteGuard>} />
-          <Route path="/masters/uom" element={<HrmsRouteGuard><UomPage /></HrmsRouteGuard>} />
+          <Route path="/masters/company-list" element={<HrmsRouteGuard anyPermissions={["organizationlist.view", "organizationlist.manage"]}><CompanyListPage /></HrmsRouteGuard>} />
+          <Route path="/masters/countries" element={<HrmsRouteGuard anyPermissions={["country.view", "country.manage"]}><CountriesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/states" element={<HrmsRouteGuard anyPermissions={["state.view", "state.manage"]}><StatesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/districts" element={<HrmsRouteGuard anyPermissions={["district.view", "district.manage"]}><DistrictsPage /></HrmsRouteGuard>} />
+          <Route path="/masters/cities" element={<HrmsRouteGuard anyPermissions={["city.view", "city.manage"]}><CitiesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/currencies" element={<HrmsRouteGuard anyPermissions={["currency.view", "currency.manage"]}><CurrenciesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/uom" element={<HrmsRouteGuard anyPermissions={["uom.view", "uom.manage"]}><UomPage /></HrmsRouteGuard>} />
           <Route path="/masters/brands" element={<HrmsRouteGuard anyPermissions={["brand.view", "brand.manage"]}><BrandsPage /></HrmsRouteGuard>} />
-          <Route path="/masters/supplier-types" element={<HrmsRouteGuard><SupplierTypesPage /></HrmsRouteGuard>} />
-          <Route path="/masters/buyer-types" element={<HrmsRouteGuard><BuyerTypesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/supplier-types" element={<HrmsRouteGuard anyPermissions={["suppliertype.view", "suppliertype.manage"]}><SupplierTypesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/buyer-types" element={<HrmsRouteGuard anyPermissions={["buyertype.view", "buyertype.manage"]}><BuyerTypesPage /></HrmsRouteGuard>} />
           <Route path="/masters/categories" element={<HrmsRouteGuard anyPermissions={["category.view", "category.manage"]}><CategoriesPage /></HrmsRouteGuard>} />
           <Route path="/masters/subcategories" element={<HrmsRouteGuard anyPermissions={["subcategory.view", "subcategory.manage"]}><SubCategoriesPage /></HrmsRouteGuard>} />
           <Route path="/masters/products" element={<HrmsRouteGuard anyPermissions={["product.view", "product.manage"]}><ProductsPage /></HrmsRouteGuard>} />
@@ -471,48 +471,48 @@ export function App() {
           <Route path="/product_gallery" element={<Navigate to="/product-gallery" replace />} />
 
           {/* Master modules from legacy ERP screenshot */}
-          <Route path="/masters/taxes" element={<HrmsRouteGuard><TaxesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/taxes" element={<HrmsRouteGuard anyPermissions={["tax.view", "tax.manage"]}><TaxesPage /></HrmsRouteGuard>} />
           <Route path="/tax/list" element={<Navigate to="/masters/taxes" replace />} />
-          <Route path="/masters/additional-charges" element={<HrmsRouteGuard><AdditionalChargesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/additional-charges" element={<HrmsRouteGuard anyPermissions={["additionalcharge.view", "additionalcharge.manage"]}><AdditionalChargesPage /></HrmsRouteGuard>} />
           <Route path="/additionalcharges/list" element={<Navigate to="/masters/additional-charges" replace />} />
-          <Route path="/masters/social-media" element={<HrmsRouteGuard><SocialMediaPage /></HrmsRouteGuard>} />
+          <Route path="/masters/social-media" element={<HrmsRouteGuard anyPermissions={["socialmedia.view", "socialmedia.manage"]}><SocialMediaPage /></HrmsRouteGuard>} />
           <Route path="/social/list" element={<Navigate to="/masters/social-media" replace />} />
-          <Route path="/masters/agent-types" element={<HrmsRouteGuard><AgentTypesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/agent-types" element={<HrmsRouteGuard anyPermissions={["agenttype.view", "agenttype.manage"]}><AgentTypesPage /></HrmsRouteGuard>} />
           <Route path="/agent/role/list" element={<Navigate to="/masters/agent-types" replace />} />
-          <Route path="/masters/company-categories" element={<HrmsRouteGuard><CompanyCategoriesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/company-categories" element={<HrmsRouteGuard anyPermissions={["companycategory.view", "companycategory.manage"]}><CompanyCategoriesPage /></HrmsRouteGuard>} />
           <Route path="/company/category/list" element={<Navigate to="/masters/company-categories" replace />} />
-          <Route path="/masters/company-sectors" element={<HrmsRouteGuard><CompanySectorsPage /></HrmsRouteGuard>} />
+          <Route path="/masters/company-sectors" element={<HrmsRouteGuard anyPermissions={["companysector.view", "companysector.manage"]}><CompanySectorsPage /></HrmsRouteGuard>} />
           <Route path="/company/sector/list" element={<Navigate to="/masters/company-sectors" replace />} />
-          <Route path="/masters/warehouses" element={<HrmsRouteGuard><WarehousesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/warehouses" element={<HrmsRouteGuard anyPermissions={["warehouse.view", "warehouse.manage"]}><WarehousesPage /></HrmsRouteGuard>} />
           <Route path="/warehouse/list" element={<Navigate to="/masters/warehouses" replace />} />
-          <Route path="/masters/billing-company" element={<HrmsRouteGuard><BillingCompaniesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/billing-company" element={<HrmsRouteGuard anyPermissions={["billingcompany.view", "billingcompany.manage"]}><BillingCompaniesPage /></HrmsRouteGuard>} />
           <Route path="/company/list" element={<Navigate to="/masters/billing-company" replace />} />
           <Route path="/company/addedit" element={<Navigate to="/masters/billing-company" replace />} />
           <Route path="/masters/technicians" element={<Navigate to="/rbac" replace />} />
           <Route path="/technician/list" element={<Navigate to="/rbac" replace />} />
-          <Route path="/masters/banks" element={<HrmsRouteGuard><BanksPage /></HrmsRouteGuard>} />
+          <Route path="/masters/banks" element={<HrmsRouteGuard anyPermissions={["bank.view", "bank.manage"]}><BanksPage /></HrmsRouteGuard>} />
           <Route path="/masters/bank" element={<Navigate to="/masters/banks" replace />} />
           <Route path="/bank/list" element={<Navigate to="/masters/banks" replace />} />
-          <Route path="/masters/transport" element={<HrmsRouteGuard><TransportPage /></HrmsRouteGuard>} />
+          <Route path="/masters/transport" element={<HrmsRouteGuard anyPermissions={["transport.view", "transport.manage"]}><TransportPage /></HrmsRouteGuard>} />
           <Route path="/masters/transports" element={<Navigate to="/masters/transport" replace />} />
           <Route path="/transport/list" element={<Navigate to="/masters/transport" replace />} />
-          <Route path="/masters/payment-terms" element={<HrmsRouteGuard><PaymentTermsPage /></HrmsRouteGuard>} />
+          <Route path="/masters/payment-terms" element={<HrmsRouteGuard anyPermissions={["payment_term.view", "payment_term.manage"]}><PaymentTermsPage /></HrmsRouteGuard>} />
           <Route path="/masters/payment_terms" element={<Navigate to="/masters/payment-terms" replace />} />
           <Route path="/payment-terms/list" element={<Navigate to="/masters/payment-terms" replace />} />
           <Route path="/paymentterms/list" element={<Navigate to="/masters/payment-terms" replace />} />
-          <Route path="/masters/lead-sources" element={<HrmsRouteGuard permission="lead_source.view"><LeadSourcesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/lead-sources" element={<HrmsRouteGuard anyPermissions={["lead_source.view", "lead_source.manage"]}><LeadSourcesPage /></HrmsRouteGuard>} />
           <Route path="/masters/lead_sources" element={<Navigate to="/masters/lead-sources" replace />} />
           <Route path="/lead-sources/list" element={<Navigate to="/masters/lead-sources" replace />} />
           <Route path="/leadsources/list" element={<Navigate to="/masters/lead-sources" replace />} />
           <Route path="/lead_sources/list" element={<Navigate to="/masters/lead-sources" replace />} />
-          <Route path="/masters/adjustment-purpose" element={<HrmsRouteGuard><AdjustmentPurposesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/adjustment-purpose" element={<HrmsRouteGuard anyPermissions={["adjustment_purpose.view", "adjustment_purpose.manage"]}><AdjustmentPurposesPage /></HrmsRouteGuard>} />
           <Route path="/masters/adjustment-purposes" element={<Navigate to="/masters/adjustment-purpose" replace />} />
           <Route path="/masters/adjustment_purpose" element={<Navigate to="/masters/adjustment-purpose" replace />} />
           <Route path="/masters/adjustment_purposes" element={<Navigate to="/masters/adjustment-purpose" replace />} />
           <Route path="/adjustment_purpose/list" element={<Navigate to="/masters/adjustment-purpose" replace />} />
           <Route path="/adjustment-purpose/list" element={<Navigate to="/masters/adjustment-purpose" replace />} />
           <Route path="/adjustmentpurpose/list" element={<Navigate to="/masters/adjustment-purpose" replace />} />
-          <Route path="/masters/call-types" element={<HrmsRouteGuard><CallTypesPage /></HrmsRouteGuard>} />
+          <Route path="/masters/call-types" element={<HrmsRouteGuard anyPermissions={["call_type.view", "call_type.manage"]}><CallTypesPage /></HrmsRouteGuard>} />
           <Route path="/masters/call_types" element={<Navigate to="/masters/call-types" replace />} />
           <Route path="/masters/call-type" element={<Navigate to="/masters/call-types" replace />} />
           <Route path="/masters/call_type" element={<Navigate to="/masters/call-types" replace />} />

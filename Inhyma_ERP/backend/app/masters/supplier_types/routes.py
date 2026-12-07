@@ -19,11 +19,12 @@ from app.masters.supplier_types.dependencies import get_supplier_type_service
 from app.masters.supplier_types.schemas import (
     ImportSummaryRead,
     SupplierTypeCreate,
+    SupplierTypeLookupRead,
     SupplierTypeRead,
     SupplierTypeUpdate,
 )
 from app.masters.supplier_types.service import SupplierTypeService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/supplier-types", tags=["Masters - Supplier Types"])
 
@@ -62,7 +63,7 @@ async def create_supplier_type(
     payload: SupplierTypeCreate,
     request: Request,
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.create")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.create", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.create(**payload.model_dump())
@@ -84,7 +85,7 @@ async def list_supplier_types(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    _current_user: CurrentUser = Depends(require_permission("suppliertype.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("suppliertype.view", "suppliertype.manage")),
 ) -> dict:
     items, total = await service.list_paginated(query)
     meta = PageMeta.build(page=query.page.page, page_size=query.page.page_size, total_records=total).as_meta_dict()
@@ -92,12 +93,24 @@ async def list_supplier_types(
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
 
 
+@router.get("/lookup", summary="Lightweight id/name lookup for supplier types (no suppliertype.view required)")
+async def lookup_supplier_types(
+    request: Request,
+    service: SupplierTypeService = Depends(get_supplier_type_service),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Return active supplier types for dropdown/name resolution."""
+    items = await service.list_all_cached()
+    data = [SupplierTypeLookupRead.model_validate(i).model_dump(mode="json") for i in items]
+    return build_success_response(data=data, request_id=request.state.request_id)
+
+
 @router.get("/export", summary="Export supplier types to CSV/Excel")
 async def export_supplier_types(
     request: Request,
     format: str = "csv",
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.export")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.export", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     file_format = format.lower()
@@ -122,7 +135,7 @@ async def import_supplier_types(
     request: Request,
     file: UploadFile = File(...),
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.import")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.import", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     raw_bytes = await file.read()
@@ -145,7 +158,7 @@ async def get_supplier_type(
     supplier_type_id: uuid.UUID,
     request: Request,
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("suppliertype.view", "suppliertype.update", "suppliertype.manage")),
 ) -> dict:
     """Fetch a single supplier type by ID (authenticated lookup)."""
     item = await service.get_by_id_or_raise(supplier_type_id)
@@ -159,7 +172,7 @@ async def update_supplier_type(
     payload: SupplierTypeUpdate,
     request: Request,
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.update", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.update(supplier_type_id, **payload.model_dump())
@@ -182,7 +195,7 @@ async def activate_supplier_type(
     supplier_type_id: uuid.UUID,
     request: Request,
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.update", "suppliertype.bulk_action", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.activate(supplier_type_id)
@@ -204,7 +217,7 @@ async def deactivate_supplier_type(
     supplier_type_id: uuid.UUID,
     request: Request,
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.update", "suppliertype.bulk_action", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     item = await service.deactivate(supplier_type_id)
@@ -225,7 +238,7 @@ async def delete_supplier_type(
     supplier_type_id: uuid.UUID,
     request: Request,
     service: SupplierTypeService = Depends(get_supplier_type_service),
-    current_user: CurrentUser = Depends(require_permission("suppliertype.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("suppliertype.delete", "suppliertype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     await service.delete(supplier_type_id)

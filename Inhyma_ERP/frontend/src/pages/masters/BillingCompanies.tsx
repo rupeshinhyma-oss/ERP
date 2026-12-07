@@ -51,7 +51,7 @@ function formatRegisterOn(dateStr?: string | null): string {
 }
 
 export function BillingCompaniesPage() {
-  const cities = useLookup<City>("/masters/cities", 300);
+  const cities = useLookup<City>("/masters/cities/lookup", 300);
   const banks = useLookup<{ id: string; bank_name: string }>("/masters/banks/lookup", 250);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const sigInputRef = useRef<HTMLInputElement | null>(null);

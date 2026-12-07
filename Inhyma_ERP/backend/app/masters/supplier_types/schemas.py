@@ -28,6 +28,16 @@ class SupplierTypeUpdate(BaseModel):
     status: RecordStatus | None = None
 
 
+class SupplierTypeLookupRead(BaseModel):
+    """Lightweight lookup projection, for the permission-free ``/lookup`` endpoint."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    code: str | None = None
+
+
 class SupplierTypeRead(BaseModel):
     """A supplier type, as returned by the API."""
 

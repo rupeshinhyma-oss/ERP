@@ -29,7 +29,7 @@ from app.masters.agent_types.schemas import (
     ImportSummaryRead,
 )
 from app.masters.agent_types.service import AgentTypeService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/agent-types", tags=["Masters - Agent Types"])
 
@@ -91,7 +91,7 @@ async def create_agent_type(
     payload: AgentTypeCreate,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.create")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.create", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -124,7 +124,7 @@ async def list_agent_types(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: AgentTypeService = Depends(get_agent_type_service),
-    _current_user: CurrentUser = Depends(require_permission("agenttype.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("agenttype.view", "agenttype.manage")),
 ) -> dict:
     """List agent types, with search/sort/filter/pagination."""
     items, total = await service.list_paginated(query)
@@ -138,7 +138,7 @@ async def export_agent_types(
     request: Request,
     format: str = "csv",
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.export")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.export", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every agent type entry as a CSV or XLSX file."""
@@ -168,7 +168,7 @@ async def import_agent_types(
     request: Request,
     file: UploadFile = File(...),
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.import")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.import", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import agent types from an uploaded CSV or XLSX file."""
@@ -214,7 +214,7 @@ async def get_agent_type(
     agent_type_id: uuid.UUID,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    _current_user: CurrentUser = Depends(require_permission("agenttype.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("agenttype.view", "agenttype.update", "agenttype.manage")),
 ) -> dict:
     """Fetch an agent type entry by its UUID."""
     item = await service.get_by_id_or_raise(agent_type_id)
@@ -228,7 +228,7 @@ async def update_agent_type(
     payload: AgentTypeUpdate,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.update", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -262,7 +262,7 @@ async def activate_agent_type(
     agent_type_id: uuid.UUID,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.update", "agenttype.bulk_action", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -295,7 +295,7 @@ async def deactivate_agent_type(
     agent_type_id: uuid.UUID,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.update")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.update", "agenttype.bulk_action", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -327,7 +327,7 @@ async def delete_agent_type(
     agent_type_id: uuid.UUID,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.delete", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -358,7 +358,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.bulk_action", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of agent type IDs."""
@@ -391,7 +391,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: AgentTypeService = Depends(get_agent_type_service),
-    current_user: CurrentUser = Depends(require_permission("agenttype.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("agenttype.delete", "agenttype.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of agent type IDs."""

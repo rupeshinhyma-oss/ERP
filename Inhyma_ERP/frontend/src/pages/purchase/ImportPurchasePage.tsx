@@ -568,7 +568,7 @@ export function ImportPurchasePage({ defaultAdd = false }: { defaultAdd?: boolea
 
   // dropdowns and form defaults come from the database
   const supplierList = useLookup<{ id: string; company_name: string }>("/suppliers", 500);
-  const warehouseList = useLookup<{ id: string; name: string; main_warehouse_id?: string | null; is_primary?: boolean; status?: string }>("/masters/warehouses", 250);
+  const warehouseList = useLookup<{ id: string; name: string; main_warehouse_id?: string | null; is_primary?: boolean; status?: string }>("/masters/warehouses/lookup", 250);
   const supplierNames = useMemo(() => supplierList.items.map((x) => x.company_name), [supplierList.items]);
   const warehouseNames = useMemo(() => warehouseList.items.map((x) => x.name), [warehouseList.items]);
   const physicalWarehouses = useMemo(

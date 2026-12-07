@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
+from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -30,7 +31,7 @@ from app.masters.transports.schemas import (
     TransportUpdate,
 )
 from app.masters.transports.service import TransportService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import assert_user_has_any_permission, require_any_permission
 
 router = APIRouter(tags=["Masters - Transports"])
 
@@ -114,7 +115,7 @@ async def create_transport(
     payload: TransportCreate,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.create")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.create", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -151,7 +152,7 @@ async def list_transports(
     request: Request,
     query_params: ListQueryParams = Depends(get_list_query_params),
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.view")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.view", "transport.manage")),
 ) -> dict:
     """Return a paginated list of transport entries."""
     items, total = await service.list_paginated(query_params)
@@ -164,7 +165,7 @@ async def list_transports(
 async def lookup_transports(
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.view")),
+    _current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Return cached minimal transport list for dropdown selectors."""
     items = await service.list_all_cached()
@@ -176,7 +177,7 @@ async def lookup_transports(
 async def export_transports(
     format: str = "csv",
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.export")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.export", "transport.manage")),
 ) -> Response:
     """Stream an exported file containing all transport records."""
     fmt = format.lower().strip()
@@ -202,7 +203,7 @@ async def import_transports(
     request: Request,
     file: UploadFile = File(...),
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.import")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.import", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -241,7 +242,7 @@ async def bulk_action_transports(
     payload: BulkActionRequest,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.bulk_action", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -250,6 +251,8 @@ async def bulk_action_transports(
     action = payload.action.lower().strip()
     if action not in ("activate", "deactivate", "delete"):
         raise BadRequestException(f"Unsupported bulk action '{payload.action}'. Supported: activate, deactivate, delete.")
+    if action == "delete":
+        assert_user_has_any_permission(current_user, "transport.delete", "transport.manage")
 
     count = 0
     for tid in payload.ids:
@@ -292,7 +295,7 @@ async def get_transport(
     transport_id: uuid.UUID,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.view")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.view", "transport.update", "transport.manage")),
 ) -> dict:
     """Retrieve a single transport record."""
     item = await service.get_by_id_or_raise(transport_id)
@@ -305,7 +308,7 @@ async def update_transport(
     payload: TransportUpdate,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.update")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.update", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -343,7 +346,7 @@ async def activate_transport(
     transport_id: uuid.UUID,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.update")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.update", "transport.bulk_action", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -377,7 +380,7 @@ async def deactivate_transport(
     transport_id: uuid.UUID,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.update")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.update", "transport.bulk_action", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -410,7 +413,7 @@ async def delete_transport(
     transport_id: uuid.UUID,
     request: Request,
     service: TransportService = Depends(get_transport_service),
-    current_user: CurrentUser = Depends(require_permission("transport.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("transport.delete", "transport.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

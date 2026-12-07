@@ -299,7 +299,7 @@ async def list_users(
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
     db: AsyncSession = Depends(get_db_session),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """List users, paginated, with optional query and status search filters."""
     users, total = await user_service.list_users(
@@ -332,7 +332,7 @@ async def list_all_users(
     request: Request,
     active_only: bool = Query(default=False),
     user_service: UserService = Depends(get_user_service),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """Return every non-deleted user, optionally restricted to active users for cross-module dropdowns."""
     users = await user_service.user_repository.list_all()
@@ -350,7 +350,7 @@ async def get_department_manager(
     role_id: uuid.UUID,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """Find and return the manager for a given department/role."""
     from collections import Counter
@@ -449,7 +449,7 @@ async def get_user(
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
     db: AsyncSession = Depends(get_db_session),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """Fetch a single user, with assigned role names expanded."""
     user = await user_service.get_by_id_or_raise(user_id)
@@ -505,6 +505,7 @@ async def update_user(
         current_user.is_super_admin
         or "*" in current_user.permissions
         or "user.action" in current_user.permissions
+        or "user.manage" in current_user.permissions
         or "user.update" in current_user.permissions
         or can_assign_dept_manager
     )
@@ -602,7 +603,7 @@ async def reset_password(
     request: Request,
     payload: ResetPasswordRequest | None = None,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Set a custom password or generate a new temporary password for a user."""
@@ -632,7 +633,7 @@ async def activate_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local activation is disabled. Managed centrally via ERP_Main."""
@@ -646,7 +647,7 @@ async def deactivate_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local deactivation is disabled. Managed centrally via ERP_Main."""
@@ -660,7 +661,7 @@ async def suspend_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local suspension is disabled. Managed centrally via ERP_Main."""
@@ -674,7 +675,7 @@ async def unsuspend_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local unsuspension is disabled. Managed centrally via ERP_Main."""
@@ -688,7 +689,7 @@ async def unlock_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Clear a user's failed-login lockout state."""
@@ -713,7 +714,7 @@ async def assign_role(
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("user.action", "roles_permissions.action", "roles_permissions.manage")
+        require_any_permission("user.action", "user.manage", "roles_permissions.action", "roles_permissions.manage")
     ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -751,7 +752,7 @@ async def remove_role(
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("user.action", "roles_permissions.action", "roles_permissions.manage")
+        require_any_permission("user.action", "user.manage", "roles_permissions.action", "roles_permissions.manage")
     ),
     audit_service: AuditService = Depends(get_audit_service),
     event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -782,7 +783,7 @@ async def view_sessions(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """List a user's currently active login sessions (device, IP, timestamps)."""
     sessions = await user_service.view_active_sessions(user_id)
@@ -795,7 +796,7 @@ async def force_logout(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Revoke every active session for a user, immediately invalidating their refresh tokens."""
@@ -817,7 +818,7 @@ async def force_logout(
 @router.delete("/{user_id}", summary="Delete a user (permanently disabled)")
 async def delete_user(
     user_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
 ) -> dict:
     """User deletion has been permanently disabled; users must only be deactivated."""
     raise BadRequestException(

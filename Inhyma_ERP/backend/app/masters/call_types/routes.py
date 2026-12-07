@@ -31,7 +31,7 @@ from app.masters.call_types.schemas import (
     ImportSummaryRead,
 )
 from app.masters.call_types.service import CallTypeService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import assert_user_has_any_permission, require_any_permission
 
 router = APIRouter(tags=["Masters - Call Types"])
 
@@ -107,7 +107,7 @@ async def list_call_types(
     request: Request,
     params: ListQueryParams = Depends(get_list_query_params),
     service: CallTypeService = Depends(get_call_type_service),
-    _perm: CurrentUser = Depends(require_permission("call_type.view")),
+    _perm: CurrentUser = Depends(require_any_permission("call_type.view", "call_type.manage")),
 ) -> dict:
     """Return a paginated list of call types."""
     items, total = await service.list_paginated(params)
@@ -141,7 +141,7 @@ async def create_call_type(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.create")),
+    user: CurrentUser = Depends(require_any_permission("call_type.create", "call_type.manage")),
 ) -> dict:
     """Create a new call type record."""
     item = await service.create(**payload.model_dump())
@@ -166,7 +166,7 @@ async def create_call_type(
 async def export_call_types(
     format: str = "xlsx",
     service: CallTypeService = Depends(get_call_type_service),
-    _perm: CurrentUser = Depends(require_permission("call_type.export")),
+    _perm: CurrentUser = Depends(require_any_permission("call_type.export", "call_type.manage")),
 ) -> Response:
     """Download export file containing all call types."""
     fmt = format.lower().strip()
@@ -191,7 +191,7 @@ async def export_call_types(
 async def get_call_type(
     call_type_id: uuid.UUID,
     service: CallTypeService = Depends(get_call_type_service),
-    _perm: CurrentUser = Depends(require_permission("call_type.view")),
+    _perm: CurrentUser = Depends(require_any_permission("call_type.view", "call_type.update", "call_type.manage")),
 ) -> dict:
     """Fetch details of a specific call type."""
     item = await service.get_by_id_or_raise(call_type_id)
@@ -207,7 +207,7 @@ async def update_call_type(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.update")),
+    user: CurrentUser = Depends(require_any_permission("call_type.update", "call_type.manage")),
 ) -> dict:
     """Update fields of an existing call type."""
     existing = await service.get_by_id_or_raise(call_type_id)
@@ -240,7 +240,7 @@ async def delete_call_type(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.delete")),
+    user: CurrentUser = Depends(require_any_permission("call_type.delete", "call_type.manage")),
 ) -> dict:
     """Soft-delete a call type record."""
     item = await service.get_by_id_or_raise(call_type_id)
@@ -272,7 +272,7 @@ async def activate_call_type(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.update")),
+    user: CurrentUser = Depends(require_any_permission("call_type.update", "call_type.bulk_action", "call_type.manage")),
 ) -> dict:
     """Set call type status to active."""
     existing = await service.get_by_id_or_raise(call_type_id)
@@ -305,7 +305,7 @@ async def deactivate_call_type(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.update")),
+    user: CurrentUser = Depends(require_any_permission("call_type.update", "call_type.bulk_action", "call_type.manage")),
 ) -> dict:
     """Set call type status to inactive."""
     existing = await service.get_by_id_or_raise(call_type_id)
@@ -337,10 +337,12 @@ async def bulk_action_call_types(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.bulk_action")),
+    user: CurrentUser = Depends(require_any_permission("call_type.bulk_action", "call_type.manage")),
 ) -> dict:
     """Bulk delete, activate, or deactivate multiple call types."""
     act = payload.action.lower()
+    if act == "delete":
+        assert_user_has_any_permission(user, "call_type.delete", "call_type.manage")
     affected = 0
     errors: list[str] = []
 
@@ -385,7 +387,7 @@ async def import_call_types(
     audit_service: AuditService = Depends(get_audit_service),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
     db: AsyncSession = Depends(get_db_session),
-    user: CurrentUser = Depends(require_permission("call_type.import")),
+    user: CurrentUser = Depends(require_any_permission("call_type.import", "call_type.manage")),
 ) -> dict:
     """Bulk import call types from a CSV or Excel spreadsheet."""
     contents = await file.read()

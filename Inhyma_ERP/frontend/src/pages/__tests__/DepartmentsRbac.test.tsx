@@ -60,6 +60,9 @@ describe("Departments & Permissions 6-permission RBAC & wiring", () => {
     expect(friendlyPermissionLabel("roles_permissions.clone")).toBe("Clone Department Permissions");
     expect(friendlyPermissionLabel("roles_permissions.action")).toBe("Action");
     expect(friendlyPermissionLabel("roles_permissions.manage")).toBe("Manage All");
+    expect(friendlyPermissionLabel("user.view")).toBe("View");
+    expect(friendlyPermissionLabel("user.action")).toBe("Actions");
+    expect(friendlyPermissionLabel("user.manage")).toBe("Manage All");
   });
 
   it("with only roles_permissions.view: uses /rbac/users/lookup (never /users?) and hides checkboxes, Add New, DELETE, Clone, and Action column", async () => {

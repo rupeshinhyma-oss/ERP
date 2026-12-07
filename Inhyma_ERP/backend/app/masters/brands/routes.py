@@ -26,7 +26,7 @@ from app.database.session import get_db_session
 from app.events.dependencies import get_event_dispatcher
 from app.events.dispatcher import EventDispatcher
 from app.masters.brands.dependencies import get_brand_service
-from app.masters.brands.schemas import BrandRead, BrandCreate, BrandUpdate, ImportSummaryRead
+from app.masters.brands.schemas import BrandLookupRead, BrandRead, BrandCreate, BrandUpdate, ImportSummaryRead
 from app.masters.brands.service import BrandService
 from app.rbac.dependencies import require_any_permission
 
@@ -127,6 +127,18 @@ async def list_brands(
     meta = PageMeta.build(page=query.page.page, page_size=query.page.page_size, total_records=total).as_meta_dict()
     data = [BrandRead.model_validate(b).model_dump(mode="json") for b in brands]
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
+
+
+@router.get("/lookup", summary="Lightweight id/name lookup for brands (no brand.view required)")
+async def lookup_brands(
+    request: Request,
+    service: BrandService = Depends(get_brand_service),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Return every active brand as bare ``{id, name}`` pairs."""
+    brands = await service.list_all_cached()
+    data = [BrandLookupRead.model_validate(b).model_dump(mode="json") for b in brands]
+    return build_success_response(data=data, request_id=request.state.request_id)
 
 
 @router.get("/export", summary="Export brands to CSV/Excel")

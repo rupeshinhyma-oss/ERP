@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
+from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -30,7 +31,7 @@ from app.masters.lead_sources.schemas import (
     LeadSourceUpdate,
 )
 from app.masters.lead_sources.service import LeadSourceService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import assert_user_has_any_permission, require_any_permission
 
 router = APIRouter(tags=["Masters - Lead Sources"])
 
@@ -112,7 +113,7 @@ async def create_lead_source(
     payload: LeadSourceCreate,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.create")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.create", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -149,7 +150,7 @@ async def list_lead_sources(
     request: Request,
     query_params: ListQueryParams = Depends(get_list_query_params),
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.view")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.view", "lead_source.manage")),
 ) -> dict:
     """Return a paginated list of lead source entries."""
     items, total = await service.list_paginated(query_params)
@@ -162,7 +163,7 @@ async def list_lead_sources(
 async def lookup_lead_sources(
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.view")),
+    _current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Return cached minimal lead source list for dropdown selectors."""
     items = await service.list_all_cached()
@@ -174,7 +175,7 @@ async def lookup_lead_sources(
 async def export_lead_sources(
     format: str = "csv",
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.export")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.export", "lead_source.manage")),
 ) -> Response:
     """Stream an exported file containing all lead source records."""
     fmt = format.lower().strip()
@@ -200,7 +201,7 @@ async def import_lead_sources(
     request: Request,
     file: UploadFile = File(...),
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.import")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.import", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -239,7 +240,7 @@ async def bulk_action_lead_sources(
     payload: BulkActionRequest,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.bulk_action", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -248,6 +249,8 @@ async def bulk_action_lead_sources(
     action = payload.action.lower().strip()
     if action not in ("activate", "deactivate", "delete"):
         raise BadRequestException(f"Unsupported bulk action '{payload.action}'. Supported: activate, deactivate, delete.")
+    if action == "delete":
+        assert_user_has_any_permission(current_user, "lead_source.delete", "lead_source.manage")
 
     count = 0
     for tid in payload.ids:
@@ -290,7 +293,7 @@ async def get_lead_source(
     source_id: uuid.UUID,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.view")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.view", "lead_source.update", "lead_source.manage")),
 ) -> dict:
     """Retrieve a single lead source record."""
     item = await service.get_by_id_or_raise(source_id)
@@ -303,7 +306,7 @@ async def update_lead_source(
     payload: LeadSourceUpdate,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.update")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.update", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -341,7 +344,7 @@ async def activate_lead_source(
     source_id: uuid.UUID,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.update")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.update", "lead_source.bulk_action", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -375,7 +378,7 @@ async def deactivate_lead_source(
     source_id: uuid.UUID,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.update")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.update", "lead_source.bulk_action", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -408,7 +411,7 @@ async def delete_lead_source(
     source_id: uuid.UUID,
     request: Request,
     service: LeadSourceService = Depends(get_lead_source_service),
-    current_user: CurrentUser = Depends(require_permission("lead_source.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("lead_source.delete", "lead_source.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
