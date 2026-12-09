@@ -33,6 +33,7 @@ import {
   DEPRECATED_PERMISSION_CODES,
   filterActivePermissions,
   filterNavPermissionSections,
+  friendlyPermissionDescription,
   friendlyPermissionLabel,
   groupPermissionsByModule,
   MODULE_NAMES,
@@ -2001,6 +2002,71 @@ export function RbacPage() {
                                     </button>
                                   )}
                                 </div>
+                                {modKey === "feed" && (
+                                  <div
+                                    data-testid="feed-permission-guidance-banner"
+                                    style={{
+                                      margin: "8px 12px 4px",
+                                      padding: "8px 12px",
+                                      borderRadius: 6,
+                                      background: "#eff6ff",
+                                      border: "1px solid #bfdbfe",
+                                      color: "#1e3a8a",
+                                      fontSize: 12,
+                                      lineHeight: 1.45,
+                                    }}
+                                  >
+                                    <strong>Universal Employee Access:</strong> Every authenticated employee can
+                                    access Feed, view visible posts, react, comment, and reply in their DMs without
+                                    needing separate <code>feed.view</code> or <code>feed.interact</code> grants.
+                                    Assign <code>feed.create</code> or <code>feed.manage</code> only for broadcast
+                                    publishing or moderation.
+                                  </div>
+                                )}
+                                {modKey === "task" && (
+                                  <div
+                                    data-testid="task-permission-guidance-banner"
+                                    style={{
+                                      margin: "8px 12px 4px",
+                                      padding: "8px 12px",
+                                      borderRadius: 6,
+                                      background: "#eff6ff",
+                                      border: "1px solid #bfdbfe",
+                                      color: "#1e3a8a",
+                                      fontSize: 12,
+                                      lineHeight: 1.45,
+                                    }}
+                                  >
+                                    <strong>Universal Access &amp; Automatic Department Visibility:</strong> Every
+                                    authenticated employee can open Enterprise Tasks and work on or escalate their
+                                    own tasks without needing <code>task.view</code>. Department Managers
+                                    automatically see their assigned department&apos;s tasks based on department
+                                    leadership (without seeing other departments). Assign <code>task.all_view</code>,{" "}
+                                    <code>task.manage</code>, or <code>task.delete</code> only for cross-department
+                                    oversight or deletion authority.
+                                  </div>
+                                )}
+                                {modKey === "crm" && (
+                                  <div
+                                    data-testid="crm-permission-guidance-banner"
+                                    style={{
+                                      margin: "8px 12px 4px",
+                                      padding: "8px 12px",
+                                      borderRadius: 6,
+                                      background: "#eff6ff",
+                                      border: "1px solid #bfdbfe",
+                                      color: "#1e3a8a",
+                                      fontSize: 12,
+                                      lineHeight: 1.45,
+                                    }}
+                                  >
+                                    <strong>Configured Salespeople:</strong> Active salespeople enabled in{" "}
+                                    <em>Salesperson Configuration</em> automatically access their assigned leads and
+                                    common pipelines (view, select, and create new pipelines) without requiring
+                                    individual Lead or Pipeline permission grants. Assign the permissions below only
+                                    for Admins and explicitly authorized CRM users.
+                                  </div>
+                                )}
                                 <div className="permission-checks">
                                   {items.map((p) => (
                                     <label key={p.code}>
@@ -2017,6 +2083,14 @@ export function RbacPage() {
                                         <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", marginTop: 2, overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.35 }}>
                                           {p.code}
                                         </div>
+                                        {(() => {
+                                          const desc = friendlyPermissionDescription(p.code, p.description);
+                                          return desc ? (
+                                            <div style={{ fontSize: 11.5, color: "#475569", marginTop: 3, lineHeight: 1.35 }}>
+                                              {desc}
+                                            </div>
+                                          ) : null;
+                                        })()}
                                       </div>
                                     </label>
                                   ))}
@@ -2672,6 +2746,71 @@ export function RbacPage() {
                           {allCheckedInMod ? "Deselect Group" : "Select Group"}
                         </button>
                       </div>
+                      {modKey === "feed" && (
+                        <div
+                          data-testid="feed-permission-guidance-banner"
+                          style={{
+                            margin: "8px 12px 4px",
+                            padding: "8px 12px",
+                            borderRadius: 6,
+                            background: "#eff6ff",
+                            border: "1px solid #bfdbfe",
+                            color: "#1e3a8a",
+                            fontSize: 12,
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          <strong>Universal Employee Access:</strong> Every authenticated employee can
+                          access Feed, view visible posts, react, comment, and reply in their DMs without
+                          needing separate <code>feed.view</code> or <code>feed.interact</code> grants.
+                          Assign <code>feed.create</code> or <code>feed.manage</code> only for broadcast
+                          publishing or moderation.
+                        </div>
+                      )}
+                      {modKey === "task" && (
+                        <div
+                          data-testid="task-permission-guidance-banner"
+                          style={{
+                            margin: "8px 12px 4px",
+                            padding: "8px 12px",
+                            borderRadius: 6,
+                            background: "#eff6ff",
+                            border: "1px solid #bfdbfe",
+                            color: "#1e3a8a",
+                            fontSize: 12,
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          <strong>Universal Access &amp; Automatic Department Visibility:</strong> Every
+                          authenticated employee can open Enterprise Tasks and work on or escalate their
+                          own tasks without needing <code>task.view</code>. Department Managers
+                          automatically see their assigned department&apos;s tasks based on department
+                          leadership (without seeing other departments). Assign <code>task.all_view</code>,{" "}
+                          <code>task.manage</code>, or <code>task.delete</code> only for cross-department
+                          oversight or deletion authority.
+                        </div>
+                      )}
+                      {modKey === "crm" && (
+                        <div
+                          data-testid="crm-permission-guidance-banner"
+                          style={{
+                            margin: "8px 12px 4px",
+                            padding: "8px 12px",
+                            borderRadius: 6,
+                            background: "#eff6ff",
+                            border: "1px solid #bfdbfe",
+                            color: "#1e3a8a",
+                            fontSize: 12,
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          <strong>Configured Salespeople:</strong> Active salespeople enabled in{" "}
+                          <em>Salesperson Configuration</em> automatically access their assigned leads and
+                          common pipelines (view, select, and create new pipelines) without requiring
+                          individual Lead or Pipeline permission grants. Assign the permissions below only
+                          for Admins and explicitly authorized CRM users.
+                        </div>
+                      )}
                       <div className="permission-checks">
                         {items.map((p) => {
                           const checked = overridesChecked.has(p.code);
@@ -2731,6 +2870,14 @@ export function RbacPage() {
                                 <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", marginTop: 2, overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.35 }}>
                                   {p.code}
                                 </div>
+                                {(() => {
+                                  const desc = friendlyPermissionDescription(p.code, p.description);
+                                  return desc ? (
+                                    <div style={{ fontSize: 11.5, color: "#475569", marginTop: 3, lineHeight: 1.35 }}>
+                                      {desc}
+                                    </div>
+                                  ) : null;
+                                })()}
                               </div>
                             </label>
                           );

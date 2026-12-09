@@ -14,12 +14,12 @@ from app.audit.service import AuditService
 from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.storage import save_uploaded_file
-from app.core.exceptions import BadRequestException
+from app.core.exceptions import BadRequestException, ForbiddenException
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
 from app.notifications.repository import NotificationRepository
 from app.notifications.service import NotificationService
-from app.rbac.dependencies import require_any_permission, require_permission
+from app.rbac.dependencies import require_any_permission
 from app.tasks.models import (
     ApprovalStatus,
     DependencyType,
@@ -96,11 +96,51 @@ def get_task_service(db: AsyncSession = Depends(get_db_session)) -> TaskService:
 TASK_UPLOAD_MAX_BYTES = 10 * 1024 * 1024  # 10 MB per task attachment/voice note
 
 
+def require_task_action(action_code: str):
+    """
+    Allow any authenticated employee or active Department Manager to perform
+    standard Enterprise Tasks actions (create, assign, escalate) without requiring
+    separate module permissions, while:
+      1. Honoring explicit per-user ``deny:<action_code>`` / ``block:<action_code>`` overrides.
+      2. Preserving read-only enforcement for accounts holding ONLY ``task.all_view`` or
+         ``task.department_view`` without ``action_code``, ``task.manage``, or active
+         department leadership.
+    Fine-grained ownership and department scope checks are enforced in TaskService.
+    """
+
+    async def _checker(
+        current_user: CurrentUser = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db_session),
+    ) -> CurrentUser:
+        raw_perms = set(current_user.permissions or ())
+        if f"deny:{action_code}" in raw_perms or f"block:{action_code}" in raw_perms:
+            raise ForbiddenException(
+                f"Permission denied. Explicit deny override blocks {action_code!r}."
+            )
+        if (
+            current_user.is_super_admin
+            or "*" in raw_perms
+            or "task.manage" in raw_perms
+            or action_code in raw_perms
+        ):
+            return current_user
+        is_readonly_viewer = "task.all_view" in raw_perms or "task.department_view" in raw_perms
+        if is_readonly_viewer:
+            managed = await TaskRepository(db).get_user_managed_department_ids(current_user.id)
+            if not managed:
+                raise ForbiddenException(
+                    f"Read-only task visibility accounts do not have permission for {action_code!r}."
+                )
+        return current_user
+
+    return _checker
+
+
 @router.post("/upload-file", summary="Upload a file or voice note recording")
 async def upload_file(
     request: Request,
     file: UploadFile = File(...),
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     content = await file.read(TASK_UPLOAD_MAX_BYTES + 1)
     if len(content) > TASK_UPLOAD_MAX_BYTES:
@@ -151,9 +191,7 @@ async def list_tasks(
     search: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     items, total = await service.list_tasks(
@@ -191,7 +229,7 @@ async def list_tasks(
 async def create_task(
     payload: TaskCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.create_task(payload, current_user)
@@ -206,7 +244,7 @@ async def create_task(
 @router.get("/escalate-options", summary="Get candidate users and managers for manual escalation")
 async def get_escalate_options(
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.escalate", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.escalate")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.get_escalate_options(current_user.id)
@@ -219,9 +257,7 @@ async def get_escalate_options(
 @router.get("/labels", summary="List all task labels")
 async def list_labels(
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.list_labels()
@@ -232,7 +268,7 @@ async def list_labels(
 async def create_label(
     payload: TaskLabelCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     label = await service.create_label(payload, current_user)
@@ -244,9 +280,7 @@ async def create_label(
 async def list_sprints(
     request: Request,
     status: SprintStatus | None = None,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.list_sprints(status=status, current_user=current_user)
@@ -257,7 +291,7 @@ async def list_sprints(
 async def create_sprint(
     payload: TaskSprintCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     sprint = await service.create_sprint(payload, current_user)
@@ -269,7 +303,7 @@ async def update_sprint(
     sprint_id: uuid.UUID,
     payload: TaskSprintUpdate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     sprint = await service.update_sprint(sprint_id, payload, current_user)
@@ -280,7 +314,7 @@ async def update_sprint(
 async def delete_sprint(
     sprint_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     await service.delete_sprint(sprint_id, current_user)
@@ -292,9 +326,7 @@ async def delete_sprint(
 async def list_templates(
     request: Request,
     category: str | None = None,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.list_templates(category=category)
@@ -305,7 +337,7 @@ async def list_templates(
 async def create_template(
     payload: TaskTemplateCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     tpl = await service.create_template(payload, current_user)
@@ -317,7 +349,7 @@ async def update_template(
     template_id: uuid.UUID,
     payload: TaskTemplateUpdate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     tpl = await service.update_template(template_id, payload, current_user)
@@ -339,9 +371,7 @@ async def delete_template(
 @router.get("/saved-filters", summary="List user's saved filters")
 async def list_saved_filters(
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.list_saved_filters(current_user)
@@ -352,7 +382,7 @@ async def list_saved_filters(
 async def create_saved_filter(
     payload: TaskSavedFilterCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     sf = await service.create_saved_filter(payload, current_user)
@@ -364,7 +394,7 @@ async def update_saved_filter(
     filter_id: uuid.UUID,
     payload: TaskSavedFilterUpdate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     sf = await service.update_saved_filter(filter_id, payload, current_user)
@@ -375,7 +405,7 @@ async def update_saved_filter(
 async def delete_saved_filter(
     filter_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     await service.delete_saved_filter(filter_id, current_user)
@@ -387,7 +417,7 @@ async def delete_saved_filter(
 async def bulk_action(
     payload: TaskBulkActionRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     res = await service.bulk_action(payload, current_user)
@@ -399,9 +429,7 @@ async def bulk_action(
 async def get_workload(
     request: Request,
     department_id: uuid.UUID | None = None,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     res = await service.get_workload_dashboard(department_id=department_id, current_user=current_user)
@@ -414,9 +442,7 @@ async def get_capacity(
     start_date: date = Query(...),
     end_date: date = Query(...),
     department_id: uuid.UUID | None = None,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     res = await service.get_capacity_view(start_date=start_date, end_date=end_date, department_id=department_id, current_user=current_user)
@@ -429,7 +455,7 @@ async def toggle_comment_reaction(
     comment_id: uuid.UUID,
     payload: TaskReactionToggle,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     added = await service.toggle_comment_reaction(comment_id, payload.emoji, current_user)
@@ -440,7 +466,7 @@ async def toggle_comment_reaction(
 async def remove_dependency(
     dependency_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     await service.remove_dependency(dependency_id, current_user)
@@ -452,7 +478,7 @@ async def remove_dependency(
 async def preview_recurrence_config(
     payload: RecurrencePreviewRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     res = await service.preview_recurrence(payload)
@@ -465,9 +491,7 @@ async def list_recurring_schedules(
     department: str | None = None,
     status: str | None = None,
     frequency: str | None = None,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedules = await service.list_recurring_schedules(
@@ -483,7 +507,7 @@ async def list_recurring_schedules(
 async def create_recurring_schedule(
     payload: TaskRecurringScheduleCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.create_recurring_schedule(payload, current_user)
@@ -497,9 +521,7 @@ async def create_recurring_schedule(
 async def get_recurring_schedule(
     schedule_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.get_recurring_schedule(schedule_id, current_user=current_user)
@@ -510,9 +532,7 @@ async def get_recurring_schedule(
 async def get_recurring_schedule_history(
     schedule_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     history = await service.get_recurring_schedule_history(schedule_id, current_user=current_user)
@@ -527,7 +547,7 @@ async def update_recurring_schedule(
     schedule_id: uuid.UUID,
     payload: TaskRecurringScheduleUpdate,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.update_recurring_schedule(schedule_id, payload, current_user)
@@ -549,7 +569,7 @@ async def delete_recurring_schedule(
 async def pause_recurring_schedule(
     schedule_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.pause_recurring_schedule(schedule_id, current_user)
@@ -560,7 +580,7 @@ async def pause_recurring_schedule(
 async def resume_recurring_schedule(
     schedule_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.resume_recurring_schedule(schedule_id, current_user)
@@ -571,7 +591,7 @@ async def resume_recurring_schedule(
 async def archive_recurring_schedule(
     schedule_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.archive_recurring_schedule(schedule_id, current_user)
@@ -583,7 +603,7 @@ async def archive_recurring_schedule(
 async def unarchive_recurring_schedule(
     schedule_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     schedule = await service.unarchive_recurring_schedule(schedule_id, current_user)
@@ -595,7 +615,7 @@ async def trigger_generate_recurring_tasks(
     request: Request,
     as_of_date: date | None = None,
     schedule_id: uuid.UUID | None = None,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     if schedule_id is not None:
@@ -612,9 +632,7 @@ async def list_recurring_task_instances(
     request: Request,
     schedule_id: uuid.UUID | None = None,
     history_only: bool = False,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     instances = await service.list_recurring_instances(
@@ -630,7 +648,7 @@ async def check_recurring_reminders(
     request: Request,
     schedule_id: uuid.UUID | None = None,
     as_of_date: date | None = None,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     stats = await service.check_recurring_reminders_and_escalations(
@@ -642,9 +660,7 @@ async def check_recurring_reminders(
 @router.get("/departments", summary="List accessible departments based on user role and assignments")
 async def list_task_departments(
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.list_task_departments(current_user)
@@ -657,9 +673,7 @@ async def list_task_departments(
 @router.get("/assignees", summary="List assignable users scoped to user department authority")
 async def list_task_assignees(
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     data = await service.list_task_assignees(current_user)
@@ -673,9 +687,7 @@ async def list_task_assignees(
 async def get_task_by_id(
     id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.get_task(id, current_user=current_user)
@@ -690,7 +702,7 @@ async def update_task(
     id: uuid.UUID,
     payload: TaskUpdate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.update_task(id, payload, current_user)
@@ -718,7 +730,7 @@ async def assign_task(
     id: uuid.UUID,
     payload: TaskAssignRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.assign", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.assign")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.assign_task(
@@ -735,7 +747,7 @@ async def add_task_comment(
     id: uuid.UUID,
     payload: TaskCommentCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     attachments_data = [a.model_dump() for a in payload.attachments] if payload.attachments else None
@@ -759,7 +771,7 @@ async def add_task_attachment(
     id: uuid.UUID,
     payload: TaskAttachmentCreateInput,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     att = await service.add_attachment(
@@ -780,7 +792,7 @@ async def add_task_attachment(
 async def delete_task_attachment(
     attachment_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     await service.delete_attachment(attachment_id, current_user)
@@ -794,7 +806,7 @@ async def add_task_voice_note(
     id: uuid.UUID,
     payload: TaskVoiceNoteCreateInput,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     resolved_title = payload.title or payload.file_name or "Voice Note"
@@ -817,7 +829,7 @@ async def add_task_voice_note(
 async def delete_task_voice_note(
     voice_note_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     await service.delete_voice_note(voice_note_id, current_user)
@@ -831,7 +843,7 @@ async def escalate_task(
     id: uuid.UUID,
     payload: TaskEscalateRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.escalate", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.escalate")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     esc = await service.escalate_task(
@@ -852,9 +864,7 @@ async def escalate_task(
 async def get_task_timeline(
     id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(
-        require_any_permission("task.view", "task.department_view", "task.all_view", "task.manage")
-    ),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     events = await service.get_task_timeline(id, current_user=current_user)
@@ -866,7 +876,7 @@ async def add_subtask(
     id: uuid.UUID,
     payload: TaskSubtaskCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     p_val = payload.priority.value if hasattr(payload.priority, "value") else str(payload.priority or "MEDIUM")
@@ -895,7 +905,7 @@ async def update_subtask(
     subtask_id: uuid.UUID,
     payload: TaskSubtaskUpdate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     p_val = payload.priority.value if payload.priority and hasattr(payload.priority, "value") else (str(payload.priority) if payload.priority else None)
@@ -922,7 +932,7 @@ async def update_subtask(
 async def delete_subtask(
     subtask_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     await service.delete_subtask(subtask_id, current_user)
@@ -936,7 +946,7 @@ async def delete_subtask(
 async def get_subtask_comments(
     subtask_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     comments = await service.list_subtask_comments(subtask_id, current_user=current_user)
@@ -949,7 +959,7 @@ async def add_subtask_comment(
     subtask_id: uuid.UUID,
     payload: TaskSubtaskCommentCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     c = await service.add_subtask_comment(
@@ -965,7 +975,7 @@ async def add_subtask_comment(
 async def get_subtask_attachments(
     subtask_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     attachments = await service.list_subtask_attachments(subtask_id, current_user=current_user)
@@ -978,7 +988,7 @@ async def add_subtask_attachment(
     subtask_id: uuid.UUID,
     payload: TaskAttachmentCreateInput,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     sa = await service.add_subtask_attachment(
@@ -1000,7 +1010,7 @@ async def add_subtask_attachment(
 async def get_escalation_comments(
     escalation_id: uuid.UUID,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     comments = await service.list_escalation_comments(escalation_id, current_user=current_user)
@@ -1013,7 +1023,7 @@ async def add_escalation_comment(
     escalation_id: uuid.UUID,
     payload: TaskEscalationCommentCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     ec = await service.add_escalation_comment(
@@ -1028,7 +1038,7 @@ async def add_escalation_comment(
 @router.post("/check-holds", summary="Check for expired holds and send notifications")
 async def check_expired_holds(
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     count = await service.check_expired_holds()
@@ -1041,7 +1051,7 @@ async def check_expired_holds(
 @router.post("/check-deadlines", summary="Check approaching & overdue deadlines for self and assigned escalations")
 async def check_task_deadlines(
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.manage", "task.escalate")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     count = await service.check_task_deadlines(user_id=current_user.id)
@@ -1057,7 +1067,7 @@ async def duplicate_task(
     id: uuid.UUID,
     payload: TaskDuplicateRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_any_permission("task.create", "task.manage")),
+    current_user: CurrentUser = Depends(require_task_action("task.create")),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.duplicate_task(id, payload, current_user)
@@ -1073,7 +1083,7 @@ async def add_task_dependency(
     id: uuid.UUID,
     payload: TaskDependencyCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     dep = await service.add_dependency(id, payload, current_user)
@@ -1087,7 +1097,7 @@ async def toggle_task_reaction(
     id: uuid.UUID,
     payload: TaskReactionToggle,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     added = await service.toggle_task_reaction(id, payload.emoji, current_user)
@@ -1101,7 +1111,7 @@ async def submit_approval(
     id: uuid.UUID,
     payload: TaskSubmitApprovalRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.submit_for_approval(id, payload, current_user)
@@ -1117,7 +1127,7 @@ async def action_approval(
     id: uuid.UUID,
     payload: TaskApprovalActionRequest,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("task.view")),
+    current_user: CurrentUser = Depends(get_current_user),
     service: TaskService = Depends(get_task_service),
 ) -> dict:
     task = await service.action_approval(id, payload, current_user)

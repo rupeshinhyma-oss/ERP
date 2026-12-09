@@ -112,22 +112,40 @@ export function ExpensesPage() {
   const [searchParams] = useSearchParams();
   const handledExpenseLinkRef = useRef<string | null>(null);
 
-  // RBAC: Check approval and admin permissions
+  // RBAC: Independent Expense Approval permission check (expense approver != leave/attendance approver)
   const canApprove = useMemo(() => {
+    const perms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
+    const denied =
+      !isSuperAdmin &&
+      (perms.includes("deny:hrms.expenses.approve") ||
+        perms.includes("block:hrms.expenses.approve") ||
+        perms.includes("deny:hrms.expense.approve") ||
+        perms.includes("deny:hrms.approve") ||
+        perms.includes("block:hrms.approve") ||
+        perms.includes("deny:hrms.expenses") ||
+        perms.includes("block:hrms.expenses"));
+    if (denied) return false;
+
     const rawRole = (profile as { role?: string | { name?: string } } | null)?.role;
     const roleUpper = (typeof rawRole === "string" ? rawRole : rawRole?.name || "").toUpperCase();
+    const rolesLower = Array.isArray(profile?.roles)
+      ? profile.roles.map((r: any) => String(r?.name || r || "").toLowerCase())
+      : [];
     return Boolean(
       isSuperAdmin ||
       roleUpper === "ADMIN" ||
       roleUpper === "MANAGER" ||
-      roleUpper === "HR" ||
+      roleUpper === "DEPARTMENT_MANAGER" ||
+      rolesLower.includes("department_manager") ||
+      Boolean(profile?.hrms_is_manager) ||
       hasPermission?.("*") ||
       hasPermission?.("hrms.manage") ||
+      hasPermission?.("hrms.expenses.approve") ||
+      hasPermission?.("hrms.expense.approve") ||
       hasPermission?.("hrms.approve") ||
       hasPermission?.("hrms:admin") ||
       hasPermission?.("hrms:approval") ||
       hasPermission?.("hrms:approve") ||
-      hasPermission?.("hrms.expense.approve") ||
       (profile?.username && (profile.username.toLowerCase() === "admin" || profile.username.toLowerCase().startsWith("admin")))
     );
   }, [isSuperAdmin, hasPermission, profile]);

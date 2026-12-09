@@ -100,10 +100,10 @@ async def update_policy(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("attendance")
-    if not (ctx.is_admin or (ctx.is_hr and "hrms.manage" in ctx.permissions)):
+    if not ctx.can_configure_attendance():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin or HR with setup permissions can update attendance policy.",
+            detail="Permission denied. Attendance configuration permission is required to update attendance policy.",
         )
     policy = await service.update_policy(payload)
     return build_success_response(
@@ -161,6 +161,20 @@ async def get_permitted_offices(
         ctx.require_employee_access(target_user.id)
         target_id = target_user.id
 
+    # Authoritative backend check: return [] when target employee has NO active office location assigned
+    from app.hrms.rbac import _load_employee_location_scope
+
+    target_loc_ids = (
+        ctx.assigned_location_ids
+        if target_id == ctx.user_id
+        else (await _load_employee_location_scope(db, target_id))[0]
+    )
+    if not target_loc_ids:
+        return build_success_response(
+            data=[],
+            message="No office locations assigned to this employee.",
+        )
+
     _, permitted = await service.get_permitted_locations(target_id)
     return build_success_response(
         data=[
@@ -204,7 +218,25 @@ async def get_today_attendance(
         target_id = target_user.id
     else:
         target_id = ctx.user_id
+
+    from app.hrms.rbac import _load_employee_location_scope
+
+    target_loc_ids = (
+        ctx.assigned_location_ids
+        if target_id == ctx.user_id
+        else (await _load_employee_location_scope(db, target_id))[0]
+    )
     session_state = await service.get_today_session_state(target_id)
+    if not target_loc_ids:
+        session_state.has_assigned_location = False
+        session_state.assigned_office = None
+        session_state.permitted_offices = []
+        if not session_state.punched_in:
+            session_state.office_location_id = None
+            session_state.office_name = None
+    else:
+        session_state.has_assigned_location = True
+
     return build_success_response(
         data=session_state.model_dump(mode="json"),
         message="Today's attendance retrieved successfully.",
@@ -219,6 +251,7 @@ async def punch_in(
 ):
     ctx.require_module_access("attendance")
     ctx.require_write_access("attendance", action="create")
+    ctx.require_assigned_punch_location()
     record = await service.punch_in(ctx.user_id, payload)
     return build_success_response(
         data=record.model_dump(mode="json"),
@@ -234,6 +267,7 @@ async def punch_out(
 ):
     ctx.require_module_access("attendance")
     ctx.require_write_access("attendance", action="update")
+    ctx.require_assigned_punch_location()
     record = await service.punch_out(ctx.user_id, payload)
     return build_success_response(
         data=record.model_dump(mode="json"),
@@ -385,25 +419,40 @@ async def submit_regularization(
 
 @router.get("/regularizations", status_code=status.HTTP_200_OK)
 async def get_regularizations(
-    status: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
     employee_id: Optional[uuid.UUID] = Query(default=None),
     user_id: Optional[uuid.UUID] = Query(default=None),
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsAttendanceService = Depends(get_attendance_service),
 ):
+    """
+    Attendance regularization approval queue and request history.
+    Strictly restricted to users with Attendance Approval authorization (Admin,
+    authorized Attendance Approvers, HR with attendance approval, or Managers
+    for their assigned scope). Normal employees cannot access approval queues
+    or request history.
+    """
     ctx.require_module_access("attendance")
+    if not ctx.can_approve_module("attendance"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied. Attendance approval permission is required to view regularization queues and history.",
+        )
+
+    has_org_scope = ctx.has_org_approval_scope("attendance")
     target_id = employee_id or user_id
     if target_id:
-        ctx.require_employee_access(target_id)
-        records = await service.get_regularizations(status=status, employee_id=target_id)
+        if not has_org_scope:
+            ctx.require_employee_access(target_id)
+        records = await service.get_regularizations(status=status_filter, employee_id=target_id)
     else:
-        if ctx.is_admin or ctx.is_hr:
-            records = await service.get_regularizations(status=status, employee_id=None)
+        if has_org_scope:
+            records = await service.get_regularizations(status=status_filter, employee_id=None)
         elif ctx.is_manager:
-            all_recs = await service.get_regularizations(status=status, employee_id=None)
+            all_recs = await service.get_regularizations(status=status_filter, employee_id=None)
             records = [r for r in all_recs if r.employee_id in ctx.managed_employee_ids]
         else:
-            records = await service.get_regularizations(status=status, employee_id=ctx.user_id)
+            records = []
 
     return build_success_response(
         data=[r.model_dump(mode="json") for r in records],

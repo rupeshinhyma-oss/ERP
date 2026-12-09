@@ -588,6 +588,7 @@ class TodayAttendanceRead(BaseModel):
     early_exit_minutes: int = 0
     office_location_id: uuid.UUID | None = None
     office_name: str | None = None
+    has_assigned_location: bool = True
     assigned_office: AssignedOfficeRead | None = None
     permitted_offices: list[AssignedOfficeRead] = Field(default_factory=list)
     is_irregular: bool = False

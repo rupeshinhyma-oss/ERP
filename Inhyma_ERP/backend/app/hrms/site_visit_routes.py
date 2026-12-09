@@ -70,16 +70,17 @@ async def list_site_visits(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("site_visits")
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.has_org_site_visit_scope()
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
 
     visits = await service.list_site_visits(
         current_user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         employee_id=employee_id,
         visit_date=visit_date,
         status_filter=status,
         search=search,
-        is_manager=ctx.is_manager,
+        is_manager=ctx.is_manager and ctx.can_manage_site_visits(),
         allowed_employee_ids=allowed_ids,
     )
     data = [service.to_site_visit_read(v).model_dump(mode="json") for v in visits]
@@ -94,16 +95,17 @@ async def create_site_visit(
 ):
     ctx.require_module_access("site_visits")
     ctx.require_write_access("site_visits", action="create")
-    if not (ctx.is_admin or ctx.is_hr or ctx.is_manager):
+    if not ctx.can_manage_site_visits():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin, HR, or Department Managers can create Site Visits.",
+            detail="Permission denied. Site Visit administration permission is required to create Site Visits.",
         )
 
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.has_org_site_visit_scope()
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
     visit = await service.create_site_visit(
         creator_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         payload=payload,
         allowed_employee_ids=allowed_ids,
     )
@@ -119,7 +121,8 @@ async def get_evidence_by_query(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("site_visits")
-    ctx.require_employee_access(employee_id)
+    if not ctx.has_org_site_visit_scope():
+        ctx.require_employee_access(employee_id)
     evidence = await service.get_regularization_evidence(employee_id=employee_id, target_date=date)
     return build_success_response(data=evidence.model_dump(mode="json"), message="Evidence retrieved successfully.")
 
@@ -136,8 +139,9 @@ async def list_site_visit_employees(
         .order_by(User.display_name, User.first_name, User.username)
     )
 
-    if not (ctx.is_admin or ctx.is_hr):
-        if ctx.is_manager:
+    has_org_scope = ctx.has_org_site_visit_scope()
+    if not has_org_scope:
+        if ctx.is_manager and ctx.can_manage_site_visits():
             stmt = stmt.where(User.id.in_(ctx.managed_employee_ids))
         else:
             stmt = stmt.where(User.id == ctx.user_id)
@@ -166,11 +170,12 @@ async def get_site_visit(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("site_visits")
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.has_org_site_visit_scope()
+    allowed_ids = None if has_org_scope else (ctx.managed_employee_ids if ctx.can_manage_site_visits() else {ctx.user_id})
     visit = await service.get_site_visit(
         visit_id=visit_id,
         current_user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         allowed_employee_ids=allowed_ids,
     )
     dto = service.to_site_visit_read(visit)
@@ -187,16 +192,17 @@ async def update_site_visit(
 ):
     ctx.require_module_access("site_visits")
     ctx.require_write_access("site_visits", action="update")
-    if not (ctx.is_admin or ctx.is_hr or ctx.is_manager):
+    if not ctx.can_manage_site_visits():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin, HR, or Department Managers can edit or reassign Site Visits.",
+            detail="Permission denied. Site Visit administration permission is required to edit or reassign Site Visits.",
         )
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.has_org_site_visit_scope()
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
     visit = await service.update_site_visit(
         visit_id=visit_id,
         actor_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         payload=payload,
         allowed_employee_ids=allowed_ids,
     )
@@ -214,16 +220,17 @@ async def cancel_site_visit(
 ):
     ctx.require_module_access("site_visits")
     ctx.require_write_access("site_visits", action="update")
-    if not (ctx.is_admin or ctx.is_hr or ctx.is_manager):
+    if not ctx.can_manage_site_visits():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Only Admin, HR, or Department Managers can cancel Site Visits.",
+            detail="Permission denied. Site Visit administration permission is required to cancel Site Visits.",
         )
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.has_org_site_visit_scope()
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
     visit = await service.cancel_site_visit(
         visit_id=visit_id,
         actor_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         payload=payload,
         allowed_employee_ids=allowed_ids,
     )
@@ -346,17 +353,23 @@ async def list_tracking_sessions(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("site_visits")
-    is_admin_or_hr = ctx.is_admin or ctx.is_hr
-    if employee_id and not is_admin_or_hr:
-        ctx.require_employee_access(employee_id)
+    has_org_scope = ctx.has_org_site_visit_scope()
+    if employee_id and not has_org_scope:
+        if ctx.is_manager and ctx.can_manage_site_visits():
+            ctx.require_employee_access(employee_id)
+        elif employee_id != ctx.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied. You can only view your own tracking sessions.",
+            )
 
-    allowed_ids = None if is_admin_or_hr else ctx.managed_employee_ids
+    allowed_ids = None if has_org_scope else (ctx.managed_employee_ids if ctx.can_manage_site_visits() else {ctx.user_id})
     sessions = await service.list_tracking_sessions(
         current_user_id=ctx.user_id,
-        is_admin=is_admin_or_hr,
+        is_admin=has_org_scope,
         employee_id=employee_id,
         tracking_date=date,
-        is_manager=ctx.is_manager,
+        is_manager=ctx.is_manager and ctx.can_manage_site_visits(),
         allowed_employee_ids=allowed_ids,
         skip=skip,
         limit=limit,
@@ -377,7 +390,14 @@ async def get_tracking_session_stops(
     session = await service.db.get(HrmsLiveTrackingSession, session_id)
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tracking session not found.")
-    ctx.require_employee_access(session.employee_id)
+    if not ctx.has_org_site_visit_scope():
+        if ctx.is_manager and ctx.can_manage_site_visits():
+            ctx.require_employee_access(session.employee_id)
+        elif session.employee_id != ctx.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied. You can only view stops for your own tracking sessions.",
+            )
 
     stops = await service.get_stops_for_session(session_id)
     data = [service.to_tracking_stop_read(st).model_dump(mode="json") for st in stops]

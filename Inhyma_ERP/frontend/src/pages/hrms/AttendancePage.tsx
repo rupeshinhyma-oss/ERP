@@ -437,14 +437,68 @@ export function AttendancePage() {
   const [activeTab, setActiveTab] = useState<"view" | "approval" | "settings">("view");
   const [settingsSubTab, setSettingsSubTab] = useState<"policy" | "exemption" | "overtime">("policy");
 
-  // Auth context for Admin vs Employee actions
+  // Auth context for Admin vs Approver vs Configurator vs Employee actions
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const explicitPerms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
+  const rolesLower = Array.isArray(profile?.roles)
+    ? profile.roles.map((r: any) => String(r?.name || r || "").toLowerCase())
+    : [];
+  const rawRoleLower = String((profile as any)?.role || "").toLowerCase();
+
   const isAdmin = Boolean(
     isSuperAdmin ||
     hasPermission("hrms:admin") ||
-    hasPermission("hrms:approval") ||
-    profile?.role === "ADMIN" ||
+    hasPermission("hrms.manage") ||
+    rawRoleLower === "admin" ||
+    rawRoleLower === "super_admin" ||
+    rolesLower.includes("super_admin") ||
     profile?.username === "admin"
+  );
+
+  const isAttendanceApproveDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.attendance.approve") ||
+      explicitPerms.includes("block:hrms.attendance.approve") ||
+      explicitPerms.includes("deny:hrms.approve") ||
+      explicitPerms.includes("block:hrms.approve") ||
+      explicitPerms.includes("deny:hrms.attendance") ||
+      explicitPerms.includes("block:hrms.attendance"))
+  );
+
+  const isAttendanceManager = Boolean(
+    profile?.hrms_is_manager ||
+    rawRoleLower === "department_manager" ||
+    rawRoleLower === "manager" ||
+    rolesLower.includes("department_manager")
+  );
+
+  const canApproveAttendance = Boolean(
+    !isAttendanceApproveDenied && (
+      isAdmin ||
+      isAttendanceManager ||
+      hasPermission("hrms.attendance.approve") ||
+      hasPermission("hrms.approve") ||
+      hasPermission("hrms:approval") ||
+      hasPermission("hrms.manage")
+    )
+  );
+
+  const isAttendanceConfigDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.attendance.configure") ||
+      explicitPerms.includes("block:hrms.attendance.configure") ||
+      explicitPerms.includes("deny:hrms.attendance") ||
+      explicitPerms.includes("block:hrms.attendance"))
+  );
+
+  const canConfigureAttendance = Boolean(
+    !isAttendanceConfigDenied && (
+      isAdmin ||
+      hasPermission("hrms.attendance.configure") ||
+      hasPermission("hrms.setup.manage") ||
+      hasPermission("hrms.setup") ||
+      hasPermission("hrms.manage")
+    )
   );
 
   const canSelfApproveRegularization = Boolean(
@@ -454,24 +508,28 @@ export function AttendancePage() {
     hasPermission("hrms.manage") ||
     hasPermission("hrms.attendance.approve")
   );
-  const isDeniedSelfApprove = Boolean(
-    !isSuperAdmin &&
-    (hasPermission("deny:hrms.approve") ||
-      hasPermission("deny:hrms.attendance") ||
-      hasPermission("block:hrms.attendance"))
-  );
-  const isSelfApprovalAuthorized = canSelfApproveRegularization && !isDeniedSelfApprove;
+  const isSelfApprovalAuthorized = canSelfApproveRegularization && !isAttendanceApproveDenied;
 
   const isPrivileged = Boolean(
     isAdmin ||
-    String((profile as any)?.role || "").toLowerCase() === "hr" ||
-    String((profile as any)?.role || "").toLowerCase() === "department_manager" ||
-    profile?.roles?.some((r: any) => ["admin", "hr", "department_manager", "manager"].includes(String(r.name || r).toLowerCase())) ||
-    hasPermission("hrms:admin") ||
-    hasPermission("hrms") ||
-    hasPermission("hrms.manage") ||
-    hasPermission("hrms:approval")
+    canApproveAttendance ||
+    canConfigureAttendance ||
+    hasPermission("hrms.employees.manage") ||
+    rawRoleLower === "hr" ||
+    rolesLower.includes("hr") ||
+    rolesLower.includes("human_resources")
   );
+
+  // Enforce tab access if permissions change or unauthorized tab is requested
+  useEffect(() => {
+    if (activeTab === "approval" && !canApproveAttendance) {
+      setActiveTab("view");
+    } else if (activeTab === "settings" && !canConfigureAttendance) {
+      setActiveTab("view");
+    }
+  }, [activeTab, canApproveAttendance, canConfigureAttendance]);
+
+  const [hasAssignedLocation, setHasAssignedLocation] = useState<boolean>(true);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [employees, setEmployees] = useState<any[]>([]);
@@ -490,10 +548,10 @@ export function AttendancePage() {
       setCalendarViewMode((curr) => (curr !== viewParam ? viewParam : curr));
     }
     const regIdParam = searchParams.get("regularization_id");
-    if (regIdParam && isPrivileged) {
+    if (regIdParam && canApproveAttendance) {
       setActiveTab("approval");
     }
-  }, [searchParams, isPrivileged]);
+  }, [searchParams, canApproveAttendance]);
 
   // Handler to update selected employee both in state and URL search params
   const handleSelectEmployee = useCallback((empId: string) => {
@@ -819,11 +877,21 @@ export function AttendancePage() {
       const todayRes = await apiGet<TodayAttendanceResponse | AttendanceRecord | null>(`/hrms/attendance/today${q}`);
       if (todayRes?.data) {
         const raw = todayRes.data as any;
-        if (raw.assigned_office) {
-          setOffice(raw.assigned_office);
-        }
-        if (raw.permitted_offices && Array.isArray(raw.permitted_offices) && raw.permitted_offices.length > 0) {
-          setPermittedOffices(raw.permitted_offices);
+        if (raw.has_assigned_location === false) {
+          setHasAssignedLocation(false);
+          setOffice(null);
+          setPermittedOffices([]);
+        } else {
+          if (raw.has_assigned_location === true) {
+            setHasAssignedLocation(true);
+          }
+          if (raw.assigned_office) {
+            setOffice(raw.assigned_office);
+          }
+          if (raw.permitted_offices && Array.isArray(raw.permitted_offices) && raw.permitted_offices.length > 0) {
+            setPermittedOffices(raw.permitted_offices);
+            setHasAssignedLocation(true);
+          }
         }
         if (raw.punch_in || raw.punched_in) {
           setTodayRecord({
@@ -884,14 +952,23 @@ export function AttendancePage() {
       if (officeRes?.data) {
         setOffice(officeRes.data);
       }
-      if (permittedRes?.data && Array.isArray(permittedRes.data) && permittedRes.data.length > 0) {
-        setPermittedOffices(permittedRes.data);
+      if (permittedRes?.data && Array.isArray(permittedRes.data)) {
+        if (permittedRes.data.length > 0) {
+          setPermittedOffices(permittedRes.data);
+          setHasAssignedLocation(true);
+        } else if (Array.isArray(profile?.hrms_assigned_location_ids) && profile.hrms_assigned_location_ids.length === 0) {
+          setPermittedOffices([]);
+          setOffice(null);
+          setHasAssignedLocation(false);
+        }
       }
-      await loadRegularizations();
+      if (canApproveAttendance) {
+        await loadRegularizations();
+      }
     } catch (err: any) {
       console.error("Failed to load attendance initial data", err);
     }
-  }, [loadRegularizations]);
+  }, [loadRegularizations, canApproveAttendance, profile?.hrms_assigned_location_ids]);
 
   useEffect(() => {
     loadInitialData();
@@ -913,10 +990,10 @@ export function AttendancePage() {
   }, [selectedEmployeeId, loadTodayRecord]);
 
   useEffect(() => {
-    if (activeTab === "approval") {
+    if (activeTab === "approval" && canApproveAttendance) {
       loadRegularizations();
     }
-  }, [activeTab, loadRegularizations]);
+  }, [activeTab, canApproveAttendance, loadRegularizations]);
 
   // 3. Fetch Calendar Days
   const loadCalendar = useCallback(async (year: number, month: number, empId?: string) => {
@@ -1670,7 +1747,7 @@ export function AttendancePage() {
           </div>
         </div>
 
-        {/* Screen Tabs (Preserved from Day 1 Foundation) */}
+        {/* Screen Tabs — Approval and Settings strictly gated by separate RBAC permissions */}
         <div className="hrms-tabs-nav">
           <button
             type="button"
@@ -1680,22 +1757,26 @@ export function AttendancePage() {
             <IconCalendar />
             <span>View</span>
           </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "approval" ? "active" : ""}`}
-            onClick={() => setActiveTab("approval")}
-          >
-            <IconCheckSquare />
-            <span>Approval</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "settings" ? "active" : ""}`}
-            onClick={() => setActiveTab("settings")}
-          >
-            <IconSettings />
-            <span>Settings</span>
-          </button>
+          {canApproveAttendance && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "approval" ? "active" : ""}`}
+              onClick={() => setActiveTab("approval")}
+            >
+              <IconCheckSquare />
+              <span>Approval</span>
+            </button>
+          )}
+          {canConfigureAttendance && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "settings" ? "active" : ""}`}
+              onClick={() => setActiveTab("settings")}
+            >
+              <IconSettings />
+              <span>Settings</span>
+            </button>
+          )}
         </div>
 
         {/* View Tab (Day 3 Complete Employee Attendance Dashboard) */}
@@ -1769,8 +1850,16 @@ export function AttendancePage() {
                       <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
                       <circle cx="12" cy="10" r="3" />
                     </svg>
-                    <span>{(activeOffice as any)?.name || (office as any)?.name || "Inhyma Thane Office"}</span>
-                    {permittedOffices.length > 1 ? (
+                    <span>
+                      {!hasAssignedLocation
+                        ? "No Office Location Assigned"
+                        : (activeOffice as any)?.name || (office as any)?.name || "Assigned Office"}
+                    </span>
+                    {!hasAssignedLocation ? (
+                      <span style={{ background: "#fef2f2", color: "#b91c1c", fontSize: "11px", fontWeight: 700, padding: "1px 6px", borderRadius: "4px" }}>
+                        Assignment Required
+                      </span>
+                    ) : permittedOffices.length > 1 ? (
                       <span style={{ background: "#e0f2fe", color: "#0369a1", fontSize: "11px", fontWeight: 700, padding: "1px 6px", borderRadius: "4px" }}>
                         {permittedOffices.length} offices permitted
                       </span>
@@ -1885,6 +1974,27 @@ export function AttendancePage() {
                         >
                           Return to My Attendance
                         </button>
+                      </div>
+                    ) : !hasAssignedLocation ? (
+                      <div
+                        data-testid="no-location-assigned-banner"
+                        style={{
+                          padding: "20px 24px",
+                          background: "#fffbeb",
+                          borderRadius: "10px",
+                          border: "1px solid #fcd34d",
+                          textAlign: "center",
+                          width: "100%",
+                          margin: "8px 0",
+                        }}
+                      >
+                        <div style={{ fontSize: "28px", marginBottom: "8px" }}>📍</div>
+                        <h3 style={{ fontSize: "15px", fontWeight: 700, color: "#92400e", margin: "0 0 6px 0" }}>
+                          No Office Location Assigned
+                        </h3>
+                        <p style={{ color: "#78350f", fontSize: "12.5px", margin: 0 }}>
+                          Punch In and Punch Out are unavailable until an administrator assigns an eligible office location to your account.
+                        </p>
                       </div>
                     ) : !todayRecord?.punch_in ? (
                       // Before Punch In
@@ -3044,8 +3154,8 @@ export function AttendancePage() {
           </div>
         )}
 
-        {/* Approval Tab (Live Attendance Regularizations) */}
-        {activeTab === "approval" && (
+        {/* Approval Tab (Live Attendance Regularizations — strictly gated by canApproveAttendance) */}
+        {activeTab === "approval" && canApproveAttendance && (
           <div className="hrms-tab-content">
             <div className="hrms-grid-2">
               {/* Card 1: Pending Requests */}
@@ -3828,8 +3938,8 @@ export function AttendancePage() {
           </div>
         )}
 
-        {/* Settings Tab (Preserved from Day 1 Foundation) */}
-        {activeTab === "settings" && (
+        {/* Settings Tab (strictly gated by canConfigureAttendance) */}
+        {activeTab === "settings" && canConfigureAttendance && (
           <div className="hrms-tab-content">
             <div className="hrms-subtabs-nav">
               <button

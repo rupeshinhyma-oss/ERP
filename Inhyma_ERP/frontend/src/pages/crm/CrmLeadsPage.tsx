@@ -785,9 +785,10 @@ export function CrmLeadsPage() {
     return () => window.removeEventListener("keydown", handleEscape);
   }, [createLeadModalOpen, importModalOpen, changeStageModalOpen, reassignModalOpen]);
 
-  const canViewLeads = Auth.hasPermission("crm.leads.view");
+  const canViewLeads = Auth.hasPermission("crm.leads.view") || Auth.isActiveSalesperson("leads");
   const canManageLeads = Auth.hasPermission("crm.leads.manage");
   const canCreateLeads = Auth.hasPermission("crm.leads.create") || canManageLeads;
+  const canUpdateLeads = Auth.hasPermission("crm.leads.update") || canManageLeads;
   const canImportLeads = Auth.hasPermission("crm.leads.import") || canManageLeads;
   const isSuperAdmin = Auth.isSuperAdmin();
   const userProfile = Auth.getProfile();
@@ -1017,6 +1018,15 @@ export function CrmLeadsPage() {
   // Authorized users with crm.leads.manage or crm.leads.view on an accessible lead can create/manage quotations
   const canQuoteSelectedLead = Boolean(
     selectedLead && (canManageLeads || (canViewLeads && canUserMoveLead(selectedLead)))
+  );
+
+  // Active configured salespeople can work on their assigned leads (activities, follow-ups, stage changes)
+  // without requiring individual crm.leads.create/update/manage grants.
+  const canWorkAssignedLead = Boolean(
+    selectedLead &&
+      (canManageLeads ||
+        canUpdateLeads ||
+        (Auth.isActiveSalesperson("leads") && canUserMoveLead(selectedLead)))
   );
 
   // Kanban Drag-and-Drop Handlers
@@ -4428,8 +4438,8 @@ export function CrmLeadsPage() {
                 >
                   <button
                     type="button"
-                    disabled={!canManageLeads}
-                    title={!canManageLeads ? "You do not have permission to log activities" : ""}
+                    disabled={!canWorkAssignedLead}
+                    title={!canWorkAssignedLead ? "You do not have permission to log activities" : ""}
                     onClick={() => {
                       setDrawerAction(drawerAction === "log_activity" ? null : "log_activity");
                       setActError(null);
@@ -4442,8 +4452,8 @@ export function CrmLeadsPage() {
                       border: "1px solid #cbd5e1",
                       backgroundColor: drawerAction === "log_activity" ? "#2563eb" : "#fff",
                       color: drawerAction === "log_activity" ? "#fff" : "#1e293b",
-                      cursor: canManageLeads ? "pointer" : "not-allowed",
-                      opacity: canManageLeads ? 1 : 0.6,
+                      cursor: canWorkAssignedLead ? "pointer" : "not-allowed",
+                      opacity: canWorkAssignedLead ? 1 : 0.6,
                     }}
                   >
                     + Log Activity
@@ -4451,8 +4461,8 @@ export function CrmLeadsPage() {
 
                   <button
                     type="button"
-                    disabled={!canManageLeads}
-                    title={!canManageLeads ? "You do not have permission to schedule follow-ups" : ""}
+                    disabled={!canWorkAssignedLead}
+                    title={!canWorkAssignedLead ? "You do not have permission to schedule follow-ups" : ""}
                     onClick={() => {
                       setDrawerAction(drawerAction === "schedule_followup" ? null : "schedule_followup");
                       setFuError(null);
@@ -4465,8 +4475,8 @@ export function CrmLeadsPage() {
                       border: "1px solid #cbd5e1",
                       backgroundColor: drawerAction === "schedule_followup" ? "#2563eb" : "#fff",
                       color: drawerAction === "schedule_followup" ? "#fff" : "#1e293b",
-                      cursor: canManageLeads ? "pointer" : "not-allowed",
-                      opacity: canManageLeads ? 1 : 0.6,
+                      cursor: canWorkAssignedLead ? "pointer" : "not-allowed",
+                      opacity: canWorkAssignedLead ? 1 : 0.6,
                     }}
                   >
                     + Schedule Follow-Up
@@ -4474,8 +4484,8 @@ export function CrmLeadsPage() {
 
                   <button
                     type="button"
-                    disabled={!canManageLeads}
-                    title={!canManageLeads ? "You do not have permission to change stages" : ""}
+                    disabled={!canWorkAssignedLead}
+                    title={!canWorkAssignedLead ? "You do not have permission to change stages" : ""}
                     onClick={() => {
                       setTargetStageId(selectedLead.stage_id || "");
                       setStageReason("");
@@ -4494,8 +4504,8 @@ export function CrmLeadsPage() {
                       border: "1px solid #cbd5e1",
                       backgroundColor: "#fff",
                       color: "#1e293b",
-                      cursor: canManageLeads ? "pointer" : "not-allowed",
-                      opacity: canManageLeads ? 1 : 0.6,
+                      cursor: canWorkAssignedLead ? "pointer" : "not-allowed",
+                      opacity: canWorkAssignedLead ? 1 : 0.6,
                     }}
                   >
                     Change Stage
@@ -5072,7 +5082,7 @@ export function CrmLeadsPage() {
                             <span style={{ fontSize: "0.8125rem", color: "#64748b" }}>
                               No upcoming follow-up scheduled.
                             </span>
-                            {canManageLeads && (
+                            {canWorkAssignedLead && (
                               <button
                                 type="button"
                                 onClick={() => setDrawerAction("schedule_followup")}
@@ -5240,7 +5250,7 @@ export function CrmLeadsPage() {
                           <div style={{ marginTop: "0.2rem" }}>
                             <select
                               value={(selectedLead.priority || "medium").toLowerCase()}
-                              disabled={!canManageLeads && !isSuperAdmin}
+                              disabled={!canUpdateLeads && !isSuperAdmin}
                               onChange={async (e) => {
                                 const newPri = e.target.value;
                                 try {
@@ -5263,7 +5273,7 @@ export function CrmLeadsPage() {
                                 border: "1px solid #cbd5e1",
                                 backgroundColor: "#fff",
                                 textTransform: "capitalize",
-                                cursor: (canManageLeads || isSuperAdmin) ? "pointer" : "not-allowed",
+                                cursor: (canUpdateLeads || isSuperAdmin) ? "pointer" : "not-allowed",
                               }}
                             >
                               <option value="low">Low</option>
@@ -5313,7 +5323,7 @@ export function CrmLeadsPage() {
                           ))}
                         </div>
 
-                        {canManageLeads && (
+                        {canWorkAssignedLead && (
                           <button
                             type="button"
                             onClick={() => {
@@ -5467,7 +5477,7 @@ export function CrmLeadsPage() {
                         <h4 style={{ fontSize: "0.875rem", fontWeight: 700, color: "#0f172a", margin: 0 }}>
                           Active Pending Follow-Ups ({pendingFollowUps.length})
                         </h4>
-                        {canManageLeads && (
+                        {canWorkAssignedLead && (
                           <button
                             type="button"
                             onClick={() => {
@@ -5585,7 +5595,7 @@ export function CrmLeadsPage() {
                                 </div>
 
                                 {/* Actions / Complete Form */}
-                                {canManageLeads && (
+                                {canWorkAssignedLead && (
                                   <div style={{ marginTop: "0.75rem", paddingTop: "0.5rem", borderTop: "1px solid #e2e8f0" }}>
                                     {isCompleting ? (
                                       <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>

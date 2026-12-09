@@ -146,10 +146,11 @@ export const TasksPage: React.FC = () => {
   const [saveFilterModalOpen, setSaveFilterModalOpen] = useState(false);
   const [saveFilterName, setSaveFilterName] = useState("My Custom Filter");
 
-  // Authoritative role-based task visibility flags
-  // Admin (`isSuperAdmin`), Department Managers (`task.department_view` / `department_manager`),
-  // Admin-approved read-only viewers (`task.all_view`), and task managers (`task.manage`)
-  // can view tasks across departments (read visibility ONLY; never grants task.manage/delete).
+  // Authoritative role-based task visibility flags:
+  // - Admin (`isSuperAdmin`), Task Managers (`task.manage`), and Admin-approved read-only
+  //   viewers (`task.all_view`) can view All Tasks across all departments.
+  // - Department Managers see ONLY their own tasks (`my`) and their assigned/managed department (`department`).
+  // - Normal Employees see ONLY their own assigned/created tasks (`my`).
   const isDeptManagerRole = Boolean(
     Array.isArray(profile?.roles) &&
       profile.roles.some((r) => String(r).toLowerCase() === "department_manager")
@@ -157,9 +158,7 @@ export const TasksPage: React.FC = () => {
   const canViewAllTasks =
     isSuperAdmin ||
     hasPermission("task.all_view") ||
-    hasPermission("task.department_view") ||
-    hasPermission("task.manage") ||
-    isDeptManagerRole;
+    hasPermission("task.manage");
   const defaultScopeView: ScopeViewKey = canViewAllTasks ? "all" : "my";
 
   // Tab state synced with URL ?tab=... (legacy ?tab=organization normalized to default allowed tab)
@@ -264,6 +263,7 @@ export const TasksPage: React.FC = () => {
   // Users & authorized departments for filter dropdowns
   const [availableUsers, setAvailableUsers] = useState<AvailableUser[]>([]);
   const [taskDepartments, setTaskDepartments] = useState<TaskDepartment[]>([]);
+  const [taskDepartmentsLoaded, setTaskDepartmentsLoaded] = useState(false);
   const availableUsersRef = React.useRef(availableUsers);
   const taskDepartmentsRef = React.useRef(taskDepartments);
   useEffect(() => {
@@ -277,16 +277,17 @@ export const TasksPage: React.FC = () => {
   const [calendarDate, setCalendarDate] = useState(() => new Date());
 
   // Authoritative role & scope determination:
-  // - Admin (`isSuperAdmin`) & Admin-approved (`task.manage`): all tasks across all departments
-  // - Department Manager (active leadership via `/tasks/departments` or `task.department_view`): My Tasks + Department
-  // - Employee (`task.view` only): My Tasks only
+  // - Admin (`isSuperAdmin`), `task.manage`, or `task.all_view`: all tasks across all departments
+  // - Department Manager (active leadership via `/tasks/departments`, `task.department_view`, or role): My Tasks + own Department ONLY
+  // - Employee: My Tasks only
   const isDeptManager = React.useMemo(() => {
     if (canViewAllTasks) return false;
     return Boolean(
       taskDepartments.some((d) => d.is_managed) ||
-      hasPermission("task.department_view")
+      hasPermission("task.department_view") ||
+      isDeptManagerRole
     );
-  }, [canViewAllTasks, taskDepartments, hasPermission]);
+  }, [canViewAllTasks, taskDepartments, hasPermission, isDeptManagerRole]);
 
   const canViewDept = isDeptManager;
 
@@ -356,7 +357,7 @@ export const TasksPage: React.FC = () => {
       // Wait for department metadata before redirecting a manager loading ?tab=department directly
       if (canViewAllTasks) {
         handleTabChange("all");
-      } else if (taskDepartments.length > 0 || !hasPermission("task.view")) {
+      } else if (taskDepartmentsLoaded) {
         handleTabChange("my");
       }
       return;
@@ -381,7 +382,7 @@ export const TasksPage: React.FC = () => {
     } else {
       handleTabChange(canViewAllTasks ? "all" : "my");
     }
-  }, [searchParams, canViewDept, canViewAllTasks, taskDepartments.length, hasPermission, handleTabChange]);
+  }, [searchParams, canViewDept, canViewAllTasks, taskDepartmentsLoaded, handleTabChange]);
 
   const handleSelectScopeView = (nextScope: ScopeViewKey) => {
     if (!allowedViews.includes(nextScope)) return;
@@ -447,11 +448,15 @@ export const TasksPage: React.FC = () => {
       .then(([users, depts, labels, filters, sprints]) => {
         setAvailableUsers(users);
         setTaskDepartments(depts);
+        setTaskDepartmentsLoaded(true);
         setAvailableLabels(labels);
         setSavedFilters(filters);
         setAvailableSprints(sprints);
       })
-      .catch((err) => console.error("Failed to load task metadata", err));
+      .catch((err) => {
+        setTaskDepartmentsLoaded(true);
+        console.error("Failed to load task metadata", err);
+      });
   }, []);
 
   // Fetch tasks according to current tab, scopeView & filters (authoritatively enforced by backend)
@@ -858,18 +863,32 @@ export const TasksPage: React.FC = () => {
     }
   };
 
-  const hasTaskAccess =
-    hasPermission("task.view") ||
-    hasPermission("task.department_view") ||
-    hasPermission("task.all_view") ||
-    hasPermission("task.manage") ||
-    isSuperAdmin;
+  // Enterprise Tasks is accessible to every authenticated employee without requiring task.view.
+  const rawPerms = Array.isArray(profile?.permissions) ? profile.permissions : [];
+  const isCreateDenied =
+    rawPerms.includes("deny:task.create") || rawPerms.includes("block:task.create");
+  const isAssignDenied =
+    rawPerms.includes("deny:task.assign") || rawPerms.includes("block:task.assign");
+  const isEscalateDenied =
+    rawPerms.includes("deny:task.escalate") || rawPerms.includes("block:task.escalate");
+
+  const hasTaskAccess = Boolean(profile?.id);
   const canManageTasks = hasPermission("task.manage") || isSuperAdmin;
-  const canCreateTasks = hasPermission("task.create") || hasPermission("task.manage") || isSuperAdmin;
-  const canAssignTasks = hasPermission("task.assign") || hasPermission("task.manage") || isSuperAdmin;
-  const canEscalateTasks = hasPermission("task.escalate") || hasPermission("task.manage") || isSuperAdmin;
-  const canDeleteTasks = hasPermission("task.delete") || hasPermission("task.manage") || isSuperAdmin;
-  const canManageBulk = hasPermission("task.create") || hasPermission("task.manage") || isSuperAdmin;
+  const hasManagedDeptLeadership = isDeptManager && taskDepartments.some((d) => d.is_managed);
+  const isReadOnlyTaskViewer =
+    !canManageTasks &&
+    !hasManagedDeptLeadership &&
+    (hasPermission("task.all_view") || hasPermission("task.department_view")) &&
+    !hasPermission("task.create");
+  const canCreateTasks =
+    canManageTasks || (!isCreateDenied && !isReadOnlyTaskViewer && Boolean(profile?.id));
+  const canAssignTasks =
+    canManageTasks || (!isAssignDenied && !isReadOnlyTaskViewer && Boolean(profile?.id));
+  const canEscalateTasks =
+    canManageTasks || (!isEscalateDenied && !isReadOnlyTaskViewer && Boolean(profile?.id));
+  const canDeleteTasks = hasPermission("task.delete") || canManageTasks;
+  const canManageBulk =
+    hasPermission("task.create") || canManageTasks || hasManagedDeptLeadership;
 
   // Authoritative conditional filter visibility (rendered in DOM only when permitted for the active scope):
   // - Employee (My Tasks only): NO Department filter, NO Assignee filter.
@@ -1449,7 +1468,7 @@ export const TasksPage: React.FC = () => {
                     >
                       👁️
                     </button>
-                    {canEscalateTasks && (!t.is_previously_assigned || canMutateRowTask(t)) && (
+                    {canEscalateTasks && canMutateRowTask(t) && !t.is_previously_assigned && (
                       <button
                         type="button"
                         className="btn btn-small"

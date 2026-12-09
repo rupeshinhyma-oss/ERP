@@ -247,12 +247,52 @@ export const Auth = {
       if (perms.includes(viewAlias)) return true;
     }
 
-    // Dedicated HRMS permissions requiring explicit grant
-    if (code === "hrms.location_assignments.manage") {
-      return perms.includes("hrms.location_assignments.manage");
+    // Dedicated HRMS permissions requiring explicit grant (never implicitly conferred by broad module/view codes)
+    const explicitOnlyHrmsCodes = new Set([
+      "hrms.location_assignments.manage",
+      "hrms.attendance.approve",
+      "hrms.attendance.configure",
+      "hrms.leave.approve",
+      "hrms.leave.configure",
+      "hrms.expenses.approve",
+      "hrms.expenses.configure",
+      "hrms.payroll.review",
+      "hrms.payroll.configure",
+      "hrms.payroll.approve",
+      "hrms.site_visits.manage",
+      "hrms.setup.view",
+      "hrms.setup.manage",
+      "hrms.employees.manage",
+    ]);
+    if (explicitOnlyHrmsCodes.has(code)) {
+      if (code === "hrms.location_assignments.manage") {
+        return perms.includes("hrms.location_assignments.manage");
+      }
+      if (code === "hrms.setup.view") {
+        return (
+          perms.includes("hrms.setup.view") ||
+          perms.includes("hrms.setup.manage") ||
+          perms.includes("hrms.setup") ||
+          perms.includes("hrms.manage")
+        );
+      }
+      if (code === "hrms.setup.manage") {
+        return (
+          perms.includes("hrms.setup.manage") ||
+          perms.includes("hrms.setup") ||
+          perms.includes("hrms.manage")
+        );
+      }
+      return perms.includes(code) || perms.includes("hrms.manage");
     }
     if (code === "hrms.site_visits") {
-      return perms.includes("hrms.site_visits") || perms.includes("hrms.manage");
+      return (
+        perms.includes("hrms.site_visits") ||
+        perms.includes("hrms.site_visits.manage") ||
+        perms.includes("hrms.site_visits.own_view") ||
+        perms.includes("hrms.manage") ||
+        Boolean(profile.hrms_has_assigned_site_visits)
+      );
     }
     if (code === "hrms.assets") {
       return (
@@ -264,8 +304,13 @@ export const Auth = {
     if (code === "hrms.setup") {
       return (
         perms.includes("hrms.setup") ||
+        perms.includes("hrms.setup.view") ||
+        perms.includes("hrms.setup.manage") ||
         perms.includes("hrms.manage") ||
-        perms.includes("hrms.location_assignments.manage")
+        perms.includes("hrms.location_assignments.manage") ||
+        perms.includes("hrms.leave.configure") ||
+        perms.includes("hrms.expenses.configure") ||
+        perms.includes("hrms.attendance.configure")
       );
     }
 
@@ -289,6 +334,36 @@ export const Auth = {
     }
 
     return false;
+  },
+
+  /**
+   * True iff the signed-in user is an active configured CRM salesperson
+   * (enabled in Salesperson Configuration) and NOT explicitly denied on ``scope``.
+   * Used for common salesperson CRM access without auto-granting RBAC permissions.
+   */
+  isActiveSalesperson(scope?: "leads" | "pipelines"): boolean {
+    const profile = this.getProfile();
+    if (!profile || !profile.crm_is_active_salesperson) return false;
+    const rawPerms = Array.isArray(profile.permissions) ? profile.permissions : [];
+    if (scope === "leads") {
+      if (
+        rawPerms.includes("deny:crm.leads.view") ||
+        rawPerms.includes("block:crm.leads.view") ||
+        rawPerms.includes("deny:leads.view") ||
+        rawPerms.includes("block:leads.view")
+      ) {
+        return false;
+      }
+    }
+    if (scope === "pipelines") {
+      if (
+        rawPerms.includes("deny:crm.pipelines.view") ||
+        rawPerms.includes("block:crm.pipelines.view")
+      ) {
+        return false;
+      }
+    }
+    return true;
   },
 
   can(action: string, page?: string | null): boolean {

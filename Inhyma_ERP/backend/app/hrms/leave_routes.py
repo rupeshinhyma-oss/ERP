@@ -93,7 +93,7 @@ async def get_current_user_context(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ) -> tuple[uuid.UUID, bool]:
     ctx.require_module_access("leave")
-    return ctx.user_id, ctx.is_admin or (ctx.is_hr and "hrms.manage" in ctx.permissions)
+    return ctx.user_id, ctx.can_configure_leave()
 
 
 # ===========================================================================
@@ -496,7 +496,7 @@ async def get_leave_adjustment_matrix(
     db: AsyncSession = Depends(get_db_session),
 ):
     ctx.require_module_access("leave")
-    if not (ctx.is_admin or ctx.is_hr or ctx.is_manager):
+    if not (ctx.can_configure_leave() or ctx.is_admin or ctx.is_hr or ctx.is_manager):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Employees cannot access organization-wide Leave Adjustment.",
@@ -510,7 +510,7 @@ async def get_leave_adjustment_matrix(
         branch=branch,
         employee_id=target_emp,
         user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=ctx.is_admin or ctx.is_hr or ctx.can_configure_leave(),
     )
     return build_success_response(
         data=[row.model_dump(mode="json") for row in matrix],
@@ -674,7 +674,7 @@ async def cancel_leave_request(
 ):
     ctx.require_module_access("leave")
     ctx.require_write_access("leave", action="update")
-    is_admin = ctx.is_admin or (ctx.is_hr and "hrms.manage" in ctx.permissions)
+    is_admin = ctx.can_configure_leave()
     req = await service.cancel_leave_request(request_id, user_id=ctx.user_id, is_admin=is_admin)
     return build_success_response(
         data=req.model_dump(mode="json"),
@@ -722,22 +722,22 @@ async def list_leave_approvals(
     db: AsyncSession = Depends(get_db_session),
 ):
     ctx.require_module_access("leave")
-    is_approver = (
-        ctx.is_admin
-        or ctx.is_hr
-        or ctx.is_manager
-        or (
-            any(p in ctx.permissions for p in ("hrms.approve", "hrms:approval", "hrms.manage"))
-            and "deny:hrms.approve" not in ctx.permissions
-        )
-    )
-    if not is_approver:
+    if not ctx.can_approve_module("leave"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Employees cannot access the organization-wide leave approval queue.",
+            detail="Permission denied. Leave approval permission is required to access the leave approval queue.",
         )
 
-    target_emp = await _resolve_scoped_employee_id(db, ctx, employee_id, default_to_self=False)
+    has_org_scope = ctx.has_org_approval_scope("leave")
+    if employee_id and employee_id.strip():
+        if has_org_scope:
+            target_user = await resolve_hrms_employee_or_404(db, employee_id.strip(), error_label="employee")
+            target_emp = target_user.id
+        else:
+            target_emp = await _resolve_scoped_employee_id(db, ctx, employee_id, default_to_self=False)
+    else:
+        target_emp = None
+
     approvals = await service.list_leave_approvals(
         employee_id=target_emp,
         leave_type_id=leave_type_id,
@@ -745,7 +745,7 @@ async def list_leave_approvals(
         from_date=from_date,
         to_date=to_date,
         reviewer_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         skip=skip,
         limit=limit,
     )

@@ -315,36 +315,39 @@ export function SiteVisitPage() {
     return fn;
   }, [showToast]);
 
-  // Role permissions aligned with backend site_visit_routes.py (Admin, HR, Department Manager; no substring heuristics)
+  // Role permissions aligned with backend site_visit_routes.py (Admin, explicit hrms.site_visits.manage,
+  // HR with site_visits, or authoritative Department Manager; NO substring 'manager' or broad hrms.approve)
   const canManageVisits = useMemo(() => {
     if (!currentUser) return false;
     const perms = (currentUser.permissions as string[]) || [];
-    if (perms.includes("deny:hrms.site_visits") || perms.includes("block:hrms.site_visits")) {
+    if (
+      perms.includes("deny:hrms.site_visits") ||
+      perms.includes("block:hrms.site_visits") ||
+      perms.includes("deny:hrms.site_visits.manage") ||
+      perms.includes("block:hrms.site_visits.manage")
+    ) {
       return false;
     }
     const role = String(currentUser.role || "").trim().toUpperCase();
     const roleList = Array.isArray((currentUser as any).roles)
       ? ((currentUser as any).roles as any[]).map((r) => String(r?.name || r || "").trim().toLowerCase())
       : [];
+    const isHr = role === "HR" || role === "HUMAN_RESOURCES" || roleList.includes("hr") || roleList.includes("human_resources");
+    const isAuthMgr =
+      Boolean((currentUser as any).hrms_is_manager) ||
+      role === "DEPARTMENT_MANAGER" ||
+      roleList.includes("department_manager");
     return (
       Boolean(currentUser.is_super_admin) ||
       role === "ADMIN" ||
       role === "SUPER_ADMIN" ||
-      role === "HR" ||
-      role === "HUMAN_RESOURCES" ||
-      role === "DEPARTMENT_MANAGER" ||
-      roleList.includes("admin") ||
       roleList.includes("super_admin") ||
-      roleList.includes("hr") ||
-      roleList.includes("human_resources") ||
-      roleList.includes("department_manager") ||
-      roleList.some((r) => r.includes("manager")) ||
       perms.includes("*") ||
-      perms.includes("admin") ||
       perms.includes("hrms.manage") ||
-      perms.includes("hrms.approve") ||
+      perms.includes("hrms.site_visits.manage") ||
       perms.includes("hrms:admin") ||
-      perms.includes("hrms:approve")
+      (isHr && (perms.includes("hrms.site_visits") || perms.includes("hrms.site_visits.manage") || perms.includes("hrms.manage"))) ||
+      isAuthMgr
     );
   }, [currentUser]);
 
@@ -2181,10 +2184,10 @@ export function SiteVisitPage() {
               )}
             </div>
 
-            {/* Section 2B: Admin Live Tracking Sessions Table */}
-            {canManageVisits && (
-              <>
-                {/* Metric Summary Counters */}
+            {/* Section 2B: Live Tracking Sessions Table (Admin/Manager team scope OR Assigned Employee own sessions) */}
+            <>
+              {/* Metric Summary Counters */}
+              {canManageVisits && (
                 <div className="hrms-site-metrics-2">
                   <div style={{ background: "#ffffff", padding: "14px 18px", borderRadius: "8px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <div>
@@ -2201,21 +2204,22 @@ export function SiteVisitPage() {
                     <span style={{ fontSize: "20px" }}>🏁</span>
                   </div>
                 </div>
+              )}
 
-                {/* Tracking Table */}
-                <div
-                  className="card"
-                  style={{
-                    padding: "20px 22px",
-                    background: "#ffffff",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
-                  }}
-                >
-                  <h2 style={{ margin: "0 0 14px 0", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
-                    Live Tracking Sessions
-                  </h2>
+              {/* Tracking Table */}
+              <div
+                className="card"
+                style={{
+                  padding: "20px 22px",
+                  background: "#ffffff",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "10px",
+                  boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
+                }}
+              >
+                <h2 style={{ margin: "0 0 14px 0", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+                  {canManageVisits ? "Live Tracking Sessions" : "My Visit Tracking Records"}
+                </h2>
 
                   {isLoading && !isTestMode && trackingSessions.length === 0 ? (
                     <div className="table-responsive">
@@ -2322,7 +2326,6 @@ export function SiteVisitPage() {
                   )}
                 </div>
               </>
-            )}
           </div>
         )}
 

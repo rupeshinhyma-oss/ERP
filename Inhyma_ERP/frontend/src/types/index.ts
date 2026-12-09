@@ -81,6 +81,9 @@ export interface Profile {
   permissions?: string[];
   hrms_effective_modules?: string[];
   hrms_assigned_location_ids?: string[];
+  hrms_is_manager?: boolean;
+  hrms_has_assigned_site_visits?: boolean;
+  crm_is_active_salesperson?: boolean;
   must_change_password?: boolean;
   [key: string]: unknown;
 }

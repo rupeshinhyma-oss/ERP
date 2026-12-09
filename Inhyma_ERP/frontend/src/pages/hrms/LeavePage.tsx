@@ -270,6 +270,16 @@ export function LeavePage() {
 
   // RBAC / User Permissions
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const explicitPerms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
+  const isLeaveApproveDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.leave.approve") ||
+      explicitPerms.includes("block:hrms.leave.approve") ||
+      explicitPerms.includes("deny:hrms.approve") ||
+      explicitPerms.includes("block:hrms.approve") ||
+      explicitPerms.includes("deny:hrms.leave") ||
+      explicitPerms.includes("block:hrms.leave"))
+  );
   const isAdmin = Boolean(
     profile && (
       isSuperAdmin ||
@@ -283,34 +293,51 @@ export function LeavePage() {
   );
 
   const isManager = Boolean(
+    profile?.hrms_is_manager ||
     profile?.role === "MANAGER" ||
-    profile?.role === "HR" ||
-    hasPermission?.("hrms.approve") ||
-    hasPermission?.("hrms:approval")
+    profile?.role === "DEPARTMENT_MANAGER" ||
+    (Array.isArray(profile?.roles) && profile.roles.some((r: any) => String(r?.name || r).toLowerCase() === "department_manager"))
   );
 
   const canApprove = Boolean(
-    isAdmin ||
-    isManager ||
-    hasPermission?.("hrms.approve") ||
-    hasPermission?.("hrms:approval")
+    !isLeaveApproveDenied && (
+      isAdmin ||
+      isManager ||
+      hasPermission?.("hrms.leave.approve") ||
+      hasPermission?.("hrms.approve") ||
+      hasPermission?.("hrms:approval")
+    )
+  );
+
+  const isLeaveConfigDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.leave.configure") ||
+      explicitPerms.includes("block:hrms.leave.configure") ||
+      explicitPerms.includes("deny:hrms.leave"))
+  );
+
+  const hasLeaveConfig = Boolean(
+    !isLeaveConfigDenied && (
+      isAdmin ||
+      hasPermission?.("hrms.manage") ||
+      hasPermission?.("hrms.leave.configure") ||
+      hasPermission?.("hrms.setup.manage") ||
+      hasPermission?.("hrms.setup")
+    )
   );
 
   const canManageHolidays = Boolean(
-    isAdmin ||
-    hasPermission?.("hrms.manage") ||
+    hasLeaveConfig ||
     hasPermission?.("hrms.leave.manage_holidays")
   );
 
   const canAdjustBalances = Boolean(
-    isAdmin ||
-    hasPermission?.("hrms.manage") ||
+    hasLeaveConfig ||
     hasPermission?.("hrms.leave.adjust_balance")
   );
 
   const canManageLeaveTypes = Boolean(
-    isAdmin ||
-    hasPermission?.("hrms.manage") ||
+    hasLeaveConfig ||
     hasPermission?.("hrms.leave.manage_types")
   );
 

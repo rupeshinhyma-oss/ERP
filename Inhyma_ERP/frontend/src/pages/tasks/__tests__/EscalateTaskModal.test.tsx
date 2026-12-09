@@ -215,10 +215,10 @@ describe("EscalateTaskModal Hook-Order & Escalation Workflow Regression (NEW-BUG
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("hides escalation controls in TaskDrawer for unauthorized users lacking task.escalate and task.manage", async () => {
+  it("allows employees to escalate their own assigned task without task.escalate, while hiding Escalate on explicit deny:task.escalate or foreign read-only tasks", async () => {
     mockAuthState.isSuperAdmin = false;
-    mockAuthState.permissions = ["task.view"];
-    mockAuthState.profile = { id: "u-plain-emp", full_name: "Plain Employee" };
+    mockAuthState.permissions = [];
+    mockAuthState.profile = { id: "u-plain-emp", full_name: "Plain Employee", permissions: [] } as any;
 
     vi.mocked(tasksApiModule.tasksApi.getTask).mockResolvedValue({
       id: "task-emp-1",
@@ -246,6 +246,28 @@ describe("EscalateTaskModal Hook-Order & Escalation Workflow Regression (NEW-BUG
       progress_percent: 0,
     } as any);
 
+    const { unmount } = render(
+      <TaskDrawer
+        taskId="task-emp-1"
+        isOpen={true}
+        onClose={vi.fn()}
+        onTaskUpdated={vi.fn()}
+        onEscalateRequest={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText("Employee Own Task")).toBeTruthy());
+    // Employee CAN escalate their own assigned task without separate task.escalate grant
+    expect(screen.getByRole("button", { name: /^⚡\s*Escalate$/i })).toBeTruthy();
+    unmount();
+
+    // Explicit deny:task.escalate hides escalation controls
+    mockAuthState.profile = {
+      id: "u-plain-emp",
+      full_name: "Plain Employee",
+      permissions: ["deny:task.escalate"],
+    } as any;
+
     render(
       <TaskDrawer
         taskId="task-emp-1"
@@ -257,7 +279,6 @@ describe("EscalateTaskModal Hook-Order & Escalation Workflow Regression (NEW-BUG
     );
 
     await waitFor(() => expect(screen.getByText("Employee Own Task")).toBeTruthy());
-    // Escalate button must NOT be shown to plain task.view employee
     expect(screen.queryByRole("button", { name: /^⚡\s*Escalate$/i })).toBeNull();
   });
 });

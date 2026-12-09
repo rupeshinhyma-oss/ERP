@@ -9,8 +9,39 @@ import { SiteVisitPage } from "@/pages/hrms/SiteVisitPage";
 import { PayrollPage } from "@/pages/hrms/PayrollPage";
 import { SetupPage } from "@/pages/hrms/SetupPage";
 
+let mockFoundationAuthState: any = {
+  profile: {
+    id: "emp-1",
+    username: "employee1",
+    role: "EMPLOYEE",
+    permissions: ["hrms.attendance.own_view", "hrms.leave.own_view", "hrms.expenses.own_view", "hrms.payroll.own_view"],
+  },
+  isSuperAdmin: false,
+  hasPermission: (perm: string) =>
+    ["hrms.attendance.own_view", "hrms.leave.own_view", "hrms.expenses.own_view", "hrms.payroll.own_view"].includes(perm),
+};
+
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<any>();
+  return {
+    ...actual,
+    useAuth: () => mockFoundationAuthState,
+  };
+});
+
 afterEach(() => {
   cleanup();
+  mockFoundationAuthState = {
+    profile: {
+      id: "emp-1",
+      username: "employee1",
+      role: "EMPLOYEE",
+      permissions: ["hrms.attendance.own_view", "hrms.leave.own_view", "hrms.expenses.own_view", "hrms.payroll.own_view"],
+    },
+    isSuperAdmin: false,
+    hasPermission: (perm: string) =>
+      ["hrms.attendance.own_view", "hrms.leave.own_view", "hrms.expenses.own_view", "hrms.payroll.own_view"].includes(perm),
+  };
 });
 
 // Mock AppShell to keep unit tests fast and focused on page shells and activeKey
@@ -79,6 +110,16 @@ describe("HRMS Phase 1 — Foundation Tests", () => {
 
   describe("Phase 3 — Attendance Page Shell", () => {
     it("renders header, breadcrumbs, tabs and handles tab switching", () => {
+      mockFoundationAuthState = {
+        profile: {
+          id: "admin-1",
+          username: "admin",
+          role: "ADMIN",
+          permissions: ["hrms.attendance.own_view", "hrms.attendance.approve", "hrms.attendance.configure"],
+        },
+        isSuperAdmin: true,
+        hasPermission: () => true,
+      };
       render(
         <MemoryRouter>
           <AttendancePage />
@@ -203,6 +244,16 @@ describe("HRMS Phase 1 — Foundation Tests", () => {
 
   describe("Phase 8 — Setup Shell", () => {
     it("renders Leave Types, Expense Settings, and Geo Fencing tabs with switching", () => {
+      mockFoundationAuthState = {
+        profile: {
+          id: "admin-1",
+          username: "admin",
+          role: "ADMIN",
+          permissions: ["hrms.setup", "hrms.setup.manage"],
+        },
+        isSuperAdmin: true,
+        hasPermission: () => true,
+      };
       render(
         <MemoryRouter>
           <SetupPage />

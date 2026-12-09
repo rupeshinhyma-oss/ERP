@@ -26,6 +26,7 @@ import {
   DEPRECATED_PERMISSION_CODES,
   filterActivePermissions,
   filterNavPermissionSections,
+  friendlyPermissionDescription,
   friendlyPermissionLabel,
   groupPermissionsByModule,
   MODULE_NAMES,
@@ -560,9 +561,9 @@ export function UsersPage() {
     if (eligibleUsers.length === 0) {
       alert(
         "None of the selected accounts can be deactivated.\n\n" +
-          (isSelfSelected ? "• You cannot deactivate your own account.\n" : "") +
-          (hasSuperAdmin ? "• Super Administrator accounts cannot be deactivated.\n" : "") +
-          "• Accounts already inactive cannot be deactivated again."
+        (isSelfSelected ? "• You cannot deactivate your own account.\n" : "") +
+        (hasSuperAdmin ? "• Super Administrator accounts cannot be deactivated.\n" : "") +
+        "• Accounts already inactive cannot be deactivated again."
       );
       return;
     }
@@ -707,7 +708,7 @@ export function UsersPage() {
           setEditUserRoles(res.data.roles);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 
   async function handleDepartmentChange(roleId: string) {
@@ -871,7 +872,7 @@ export function UsersPage() {
           );
           apiGet<PositionAssignment[]>(`/positions/holders-for-user/${editForm.id}`)
             .then((r) => setViewPositions(r.data || []))
-            .catch(() => {});
+            .catch(() => { });
         }
       } else {
         reload();
@@ -1042,7 +1043,7 @@ export function UsersPage() {
     const rolePerms = breakdown.role_permissions || [];
     const permsSnapshot = allPermissions;
     overridesQueueRef.current = overridesQueueRef.current
-      .catch(() => {})
+      .catch(() => { })
       .then(async () => {
         let failed = false;
         try {
@@ -1068,8 +1069,7 @@ export function UsersPage() {
   const canManage = hasPermission("user.action") || hasPermission("user.manage") || isSuperAdmin;
 
   return (
-    <AppShell activeKey="users" pageClassName="page-users mob-fix-users">
-      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-users .main-column { max-width: calc(100vw - 72px); } }`}</style>
+    <AppShell activeKey="users" pageClassName="page-users">
       <main className="page">
         <Breadcrumb trail={["System", "User Accounts & Passwords"]} />
         <div className="page-header">
@@ -1087,7 +1087,7 @@ export function UsersPage() {
                 placeholder="Search display name, email, employee code..."
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                style={{ width: "220px", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}
+                style={{ minWidth: 0, flex: "1 1 200px", width: "100%", maxWidth: "100%", boxSizing: "border-box" }}
               />
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ minWidth: 0, maxWidth: "100%" }}>
                 <option value="">All statuses</option>
@@ -1461,10 +1461,10 @@ export function UsersPage() {
               {(allUsers.length > 0 ? allUsers : rows)
                 .filter((u) => u.is_active !== false && String(u.status || "ACTIVE").toUpperCase() === "ACTIVE")
                 .map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.display_name || u.full_name || u.employee_name || u.email || "Unnamed"} ({u.email || "No Login"})
-                </option>
-              ))}
+                  <option key={u.id} value={u.id}>
+                    {u.display_name || u.full_name || u.employee_name || u.email || "Unnamed"} ({u.email || "No Login"})
+                  </option>
+                ))}
             </SelectField>
             {autoManagerNotice ? (
               <span
@@ -2423,102 +2423,175 @@ export function UsersPage() {
                       {section.title}
                     </div>
                     {section.modules.map(({ modKey, items }) => {
-                  const allCheckedInMod = items.every((p) => overridesChecked.has(p.code));
-                  const checkedCountInMod = items.filter((p) => overridesChecked.has(p.code)).length;
+                      const allCheckedInMod = items.every((p) => overridesChecked.has(p.code));
+                      const checkedCountInMod = items.filter((p) => overridesChecked.has(p.code)).length;
 
-                  return (
-                    <div className="permission-group" key={modKey}>
-                      <div className="permission-group-header">
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <span className="permission-group-title">
-                            {MODULE_NAMES[modKey] || modKey.toUpperCase()}
-                          </span>
-                          <span style={{ fontSize: 11, background: "#e2e8f0", color: "#475569", padding: "1px 6px", borderRadius: 10, fontWeight: 600 }}>
-                            {checkedCountInMod} / {items.length} active
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className="toggle-btn"
-                          onClick={() => {
-                            const next = new Set(overridesCheckedRef.current);
-                            items.forEach((p) => {
-                              if (allCheckedInMod) next.delete(p.code);
-                              else next.add(p.code);
-                            });
-                            applyOverridesUpdate(next);
-                          }}
-                        >
-                          {allCheckedInMod ? "Deselect Group" : "Select Group"}
-                        </button>
-                      </div>
-                      <div className="permission-checks">
-                        {items.map((p) => {
-                          const checked = overridesChecked.has(p.code);
-                          const isRoleGranted = roleGranted.has(p.code);
-                          const isExplicitlyDenied = !checked && (isRoleGranted || explicitDenied.has(p.code));
-                          return (
-                            <label
-                              key={p.code}
-                              style={{
-                                border: checked
-                                  ? isRoleGranted
-                                    ? "1px solid #bfdbfe"
-                                    : "1px solid #86efac"
-                                  : isExplicitlyDenied
-                                    ? "1px solid #fca5a5"
-                                    : "1px solid #e2e8f0",
-                                background: checked
-                                  ? isRoleGranted
-                                    ? "#eff6ff"
-                                    : "#f0fdf4"
-                                  : isExplicitlyDenied
-                                    ? "#fef2f2"
-                                    : "#ffffff",
+                      return (
+                        <div className="permission-group" key={modKey}>
+                          <div className="permission-group-header">
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <span className="permission-group-title">
+                                {MODULE_NAMES[modKey] || modKey.toUpperCase()}
+                              </span>
+                              <span style={{ fontSize: 11, background: "#e2e8f0", color: "#475569", padding: "1px 6px", borderRadius: 10, fontWeight: 600 }}>
+                                {checkedCountInMod} / {items.length} active
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="toggle-btn"
+                              onClick={() => {
+                                const next = new Set(overridesCheckedRef.current);
+                                items.forEach((p) => {
+                                  if (allCheckedInMod) next.delete(p.code);
+                                  else next.add(p.code);
+                                });
+                                applyOverridesUpdate(next);
                               }}
                             >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => {
-                                  const next = new Set(overridesCheckedRef.current);
-                                  if (next.has(p.code)) next.delete(p.code);
-                                  else next.add(p.code);
-                                  applyOverridesUpdate(next);
-                                }}
-                              />
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                                  <span style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>
-                                    {friendlyPermissionLabel(p.code)}
-                                  </span>
-                                  {checked && !isRoleGranted && (
-                                    <span className="chip-grant" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
-                                      + EXTRA GRANTED
-                                    </span>
-                                  )}
-                                  {isExplicitlyDenied && (
-                                    <span className="chip-deny" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
-                                      ✕ DIRECT DENIED
-                                    </span>
-                                  )}
-                                  {checked && isRoleGranted && (
-                                    <span className="chip-role" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
-                                      FROM DEPARTMENT
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", marginTop: 2, overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.35 }}>
-                                  {p.code}
-                                </div>
-                              </div>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+                              {allCheckedInMod ? "Deselect Group" : "Select Group"}
+                            </button>
+                          </div>
+                          {modKey === "feed" && (
+                            <div
+                              data-testid="feed-permission-guidance-banner"
+                              style={{
+                                margin: "8px 12px 4px",
+                                padding: "8px 12px",
+                                borderRadius: 6,
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1e3a8a",
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              <strong>Universal Employee Access:</strong> Every authenticated employee can
+                              access Feed, view visible posts, react, comment, and reply in their DMs without
+                              needing separate <code>feed.view</code> or <code>feed.interact</code> grants.
+                              Assign <code>feed.create</code> or <code>feed.manage</code> only for broadcast
+                              publishing or moderation.
+                            </div>
+                          )}
+                          {modKey === "task" && (
+                            <div
+                              data-testid="task-permission-guidance-banner"
+                              style={{
+                                margin: "8px 12px 4px",
+                                padding: "8px 12px",
+                                borderRadius: 6,
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1e3a8a",
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              <strong>Universal Access &amp; Automatic Department Visibility:</strong> Every
+                              authenticated employee can open Enterprise Tasks and work on or escalate their
+                              own tasks without needing <code>task.view</code>. Department Managers
+                              automatically see their assigned department&apos;s tasks based on department
+                              leadership (without seeing other departments). Assign <code>task.all_view</code>,{" "}
+                              <code>task.manage</code>, or <code>task.delete</code> only for cross-department
+                              oversight or deletion authority.
+                            </div>
+                          )}
+                          {modKey === "crm" && (
+                            <div
+                              data-testid="crm-permission-guidance-banner"
+                              style={{
+                                margin: "8px 12px 4px",
+                                padding: "8px 12px",
+                                borderRadius: 6,
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1e3a8a",
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              <strong>Configured Salespeople:</strong> Active salespeople enabled in{" "}
+                              <em>Salesperson Configuration</em> automatically access their assigned leads and
+                              common pipelines (view, select, and create new pipelines) without requiring
+                              individual Lead or Pipeline permission grants. Assign the permissions below only
+                              for Admins and explicitly authorized CRM users.
+                            </div>
+                          )}
+                          <div className="permission-checks">
+                            {items.map((p) => {
+                              const checked = overridesChecked.has(p.code);
+                              const isRoleGranted = roleGranted.has(p.code);
+                              const isExplicitlyDenied = !checked && (isRoleGranted || explicitDenied.has(p.code));
+                              return (
+                                <label
+                                  key={p.code}
+                                  style={{
+                                    border: checked
+                                      ? isRoleGranted
+                                        ? "1px solid #bfdbfe"
+                                        : "1px solid #86efac"
+                                      : isExplicitlyDenied
+                                        ? "1px solid #fca5a5"
+                                        : "1px solid #e2e8f0",
+                                    background: checked
+                                      ? isRoleGranted
+                                        ? "#eff6ff"
+                                        : "#f0fdf4"
+                                      : isExplicitlyDenied
+                                        ? "#fef2f2"
+                                        : "#ffffff",
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      const next = new Set(overridesCheckedRef.current);
+                                      if (next.has(p.code)) next.delete(p.code);
+                                      else next.add(p.code);
+                                      applyOverridesUpdate(next);
+                                    }}
+                                  />
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                                      <span style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>
+                                        {friendlyPermissionLabel(p.code)}
+                                      </span>
+                                      {checked && !isRoleGranted && (
+                                        <span className="chip-grant" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
+                                          + EXTRA GRANTED
+                                        </span>
+                                      )}
+                                      {isExplicitlyDenied && (
+                                        <span className="chip-deny" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
+                                          ✕ DIRECT DENIED
+                                        </span>
+                                      )}
+                                      {checked && isRoleGranted && (
+                                        <span className="chip-role" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
+                                          FROM DEPARTMENT
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", marginTop: 2, overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.35 }}>
+                                      {p.code}
+                                    </div>
+                                    {(() => {
+                                      const desc = friendlyPermissionDescription(p.code, p.description);
+                                      return desc ? (
+                                        <div style={{ fontSize: 11.5, color: "#475569", marginTop: 3, lineHeight: 1.35 }}>
+                                          {desc}
+                                        </div>
+                                      ) : null;
+                                    })()}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 ));
               })()}

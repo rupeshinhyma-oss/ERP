@@ -60,6 +60,15 @@ export const MODULE_NAMES: Record<string, string> = {
   trash: "Trash",
   roles_permissions: "Departments & Permissions",
   hrms: "HRMS & Workforce",
+  hrms_self_service: "A. Employee Self-Service",
+  hrms_attendance: "B. Attendance",
+  hrms_leave: "C. Leave",
+  hrms_expenses: "D. Expenses",
+  hrms_payroll: "E. Payroll",
+  hrms_site_visits: "F. Site Visits",
+  hrms_approvals: "G. Approvals",
+  hrms_setup: "H. HRMS Setup",
+  hrms_admin: "I. Administration",
   task: "Tasks & Work Management",
   technicaltask: "Technical Tasks",
   payment: "Payments",
@@ -417,34 +426,200 @@ const FULL_CODE_LABELS: Record<string, string> = {
   "financial_planning.record_payment": "Action: Record Payment",
   "financial_planning.attach_invoice": "Action: Attach Invoice",
   "financial_planning.manage": "Manage All",
-  // CRM & Lead Management (distinct labels — RBAC-BUG-017)
-  "crm.leads.view": "Leads: View (Read-Only)",
+  // CRM & Lead Management (Admin & explicitly authorized CRM users — active configured salespeople automatically receive assigned-lead & common pipeline access)
+  "crm.leads.view": "Leads: View (Authorized / Team Scope)",
   "crm.leads.create": "Leads: Create New Leads",
-  "crm.leads.update": "Leads: Update & Log Follow-Ups",
-  "crm.leads.import": "Leads: Import CSV",
+  "crm.leads.update": "Leads: Edit Lead Details",
+  "crm.leads.import": "Leads: Bulk Import CSV",
   "crm.leads.manage": "Leads: Manage All & Reassign",
-  "crm.pipelines.view": "Pipelines: View",
-  "crm.pipelines.manage": "Pipelines: Configure & Manage",
-  "crm.distribution.view": "Distribution: View Territories",
-  "crm.distribution.manage": "Distribution: Configure Rules",
-  // HRMS (distinct non-colliding labels — RBAC-BUG-017)
-  "hrms.view": "HRMS: Base View",
-  "hrms.create": "HRMS: Base Create",
-  "hrms.update": "HRMS: Base Edit",
-  "hrms.approve": "HRMS: Approve Requests (Leave/Attendance/Expenses)",
-  "hrms.manage": "HRMS: Full Administrator",
-  "hrms.attendance": "Module: Attendance",
-  "hrms.leave": "Module: Leave Management",
-  "hrms.expenses": "Module: Expense Management",
-  "hrms.site_visits": "Module: Site Visit & GPS Tracking",
-  "hrms.assets": "Module: Administer Assets (Company-Wide)",
-  "hrms.assets.own_view": "Module: View Own Assigned Assets",
-  "hrms.payroll": "Module: Payroll Review",
-  "hrms.payroll.configure": "Payroll: Configure Salary & Rules",
-  "hrms.payroll.approve": "Payroll: Approve & Lock Monthly Run",
-  "hrms.setup": "Module: HRMS Setup & Configuration",
-  "hrms.location_assignments.manage": "Setup: Manage Employee Location Assignments",
+  "crm.pipelines.view": "Pipelines: View (Authorized Read-Only)",
+  "crm.pipelines.manage": "Pipelines: Edit, Reorder & Delete",
+  "crm.distribution.view": "Salesperson Configuration: View",
+  "crm.distribution.manage": "Salesperson Configuration: Manage",
+  // HRMS (distinct non-colliding labels organized into Groups A-I — RBAC-BUG-017)
+  // A. Employee Self-Service
+  "hrms.attendance.own_view": "Attendance: Own View, Punch (Assigned Office) & Regularize",
+  "hrms.leave.own_view": "Leave: Own Balances & Submit Leave Requests",
+  "hrms.expenses.own_view": "Expenses: Own Claims & Submit Expenses",
+  "hrms.payroll.own_view": "Payroll: View Own Approved Payslips",
+  "hrms.site_visits.own_view": "Site Visits: View Own Assigned Visits & Tracking",
+  "hrms.assets.own_view": "Assets: View Own Assigned Assets (Read-Only)",
+  // B. Attendance
+  "hrms.attendance": "Attendance: Module Access (View)",
+  "hrms.attendance.configure": "Attendance: Configure Policy & Settings",
+  // C. Leave
+  "hrms.leave": "Leave: Module Access (View)",
+  "hrms.leave.configure": "Leave: Configure Types, Plans, Holidays & Balances",
+  // D. Expenses
+  "hrms.expenses": "Expenses: Module Access (View)",
+  "hrms.expenses.configure": "Expenses: Configure Categories & Claim Rules",
+  // E. Payroll
+  "hrms.payroll": "Payroll: Module Access (Base)",
+  "hrms.payroll.review": "Payroll: Review Company Salaries & Monthly Runs (Read-Only)",
+  "hrms.payroll.configure": "Payroll: Configure Salary, Components & Calculate",
+  "hrms.payroll.approve": "Payroll: Approve, Lock & Reopen Monthly Run",
+  // F. Site Visits
+  "hrms.site_visits": "Site Visits: Module Access (Assigned & Scoped View)",
+  "hrms.site_visits.manage": "Site Visits: Administer, Schedule & Reassign Visits",
+  // G. Approvals (Independent)
+  "hrms.attendance.approve": "Approval: Attendance Regularizations",
+  "hrms.leave.approve": "Approval: Leave Requests",
+  "hrms.expenses.approve": "Approval: Expense Claims & Reimbursements",
+  "hrms.approve": "Approval: Legacy Combined HRMS Approval (Broad)",
+  // H. HRMS Setup
+  "hrms.setup.view": "HRMS Setup: View Configuration (Read-Only)",
+  "hrms.setup.manage": "HRMS Setup: Modify Global Configuration",
+  "hrms.setup": "HRMS Setup: Legacy Combined View & Modify",
+  "hrms.location_assignments.manage": "HRMS Setup: Manage Employee Location Assignments",
+  // I. Administration
+  "hrms.employees.manage": "Administration: HRMS Employee Directory & Oversight",
+  "hrms.assets": "Administration: Company-Wide Asset Management",
+  "hrms.view": "Administration: Legacy Base HRMS Read-Only",
+  "hrms.create": "Administration: Legacy Base HRMS Create",
+  "hrms.update": "Administration: Legacy Base HRMS Edit",
+  "hrms.manage": "Administration: Full HRMS Administrator",
 };
+
+/** Clear plain-English descriptions displayed in Manage Permission Overrides & Role Editor. */
+export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
+  "feed.view": "Feed is accessible to every authenticated employee automatically (no manual grant required; use an explicit deny only to restrict an account).",
+  "feed.interact": "Feed reactions, comments, and replies in own 1:1 DMs are enabled for all authenticated employees automatically (no manual grant required).",
+  "feed.create": "Publish broadcast announcements to all or selected employees/departments and start new 1:1 direct message threads.",
+  "feed.manage": "Moderate and delete published announcements or comments across Feed (Admin / authorized moderators).",
+  "task.view": "Enterprise Tasks is accessible to every authenticated employee automatically (no manual grant required to open the module or work on own tasks).",
+  "task.create": "Included by default for authenticated employees to create tasks, sprints, templates, and recurring schedules (use explicit deny to restrict).",
+  "task.department_view": "Optional read-only visibility of a user's assigned department tasks (Department Managers already receive automatic department visibility from their leadership assignment).",
+  "task.all_view": "Admin-approved read-only visibility of tasks across all departments without task management or mutation privileges.",
+  "task.assign": "Included by default for task creators and Department Managers within their authorized scope (active assignees cannot reassign others' tasks).",
+  "task.escalate": "Included by default for employees and Department Managers to escalate their authorized tasks through the escalation hierarchy.",
+  "task.manage": "Full administrative task oversight and management across all departments (Admin / authorized task managers only).",
+  "task.delete": "Explicit authority to soft-delete authorized tasks, templates, and recurring task schedules (never implied by department manager status).",
+  "crm.leads.view": "For Admins and explicitly authorized CRM users to view leads within authorized scope (not required for active configured salespeople).",
+  "crm.leads.create": "For Admins and explicitly authorized CRM users to manually create new CRM leads and select a pipeline (not automatically granted to salespeople).",
+  "crm.leads.update": "For Admins and explicitly authorized CRM users to edit lead records and update lead workflow details (not automatically granted to salespeople).",
+  "crm.leads.import": "Upload CSV files to preview, confirm, and inspect bulk lead import batches (Admin / explicitly authorized users only).",
+  "crm.leads.manage": "Full administrative or team lead management including lead oversight and reassignment (Admin / authorized managers only).",
+  "crm.pipelines.view": "For explicitly authorized non-salesperson CRM users to view pipelines and stages read-only (active configured salespeople already have common pipeline access).",
+  "crm.pipelines.manage": "Edit existing pipelines, set default, activate/deactivate, add/edit/reorder/delete stages, and delete pipelines (Admin / authorized pipeline admins only).",
+  "crm.distribution.view": "View Salesperson Configuration, eligibility, territories, and priorities within authorized scope (Admin / authorized users only).",
+  "crm.distribution.manage": "Configure salesperson eligibility, territories, priorities, and capacity inside Salesperson Configuration (Admin / authorized users only).",
+  "hrms.attendance.own_view": "View own attendance calendar, punch in/out only when assigned an active office location, and submit own regularization requests.",
+  "hrms.leave.own_view": "View own permitted leave balances and leave history, and submit or cancel own leave requests (no approval or setup access).",
+  "hrms.expenses.own_view": "View own expense claims and create, edit, or submit own expense claims (no approval or admin access).",
+  "hrms.payroll.own_view": "View and download own approved monthly payslips (no salary configuration, processing, or payroll approval).",
+  "hrms.site_visits.own_view": "View own assigned site visits, detailed visit tracking, and check in/out on assigned visits only.",
+  "hrms.assets.own_view": "View company assets assigned to you in read-only mode.",
+  "hrms.attendance": "Access the Attendance module (own attendance view; Approval and Settings tabs stay hidden unless separately granted).",
+  "hrms.attendance.configure": "Access the Attendance Settings tab and configure shift timings, grace periods, late/half-day rules, and return-timer policies.",
+  "hrms.leave": "Access the Leave module for employee leave balances and requests.",
+  "hrms.leave.configure": "Configure Leave Types, Leave Plans, Holiday Master, and Employee Leave Balance Adjustments.",
+  "hrms.expenses": "Access the Expense Management module for employee expense claims.",
+  "hrms.expenses.configure": "Configure Expense Categories and Expense Claim Settings/Workflow Rules.",
+  "hrms.payroll": "Base access to the Payroll module (own payslips for employees; company review for HR).",
+  "hrms.payroll.review": "View company-wide employee salary structures, monthly payroll runs, and adjustments in read-only mode without editing or approving.",
+  "hrms.payroll.configure": "Configure payroll components, preview salary rules, assign/revise employee salaries, edit items, add adjustments, and calculate monthly payroll.",
+  "hrms.payroll.approve": "Approve and lock calculated monthly payroll runs, or reopen approved payroll runs with audit remarks.",
+  "hrms.site_visits": "Access the Site Visits & Tracking module for assigned or managed scope.",
+  "hrms.site_visits.manage": "Create, edit, reassign, and cancel site visits and oversee team/company site visit tracking within authorized scope.",
+  "hrms.attendance.approve": "View Attendance Approval tab/queue and approve or reject attendance regularization requests within authorized scope (independent of Leave/Expenses).",
+  "hrms.leave.approve": "View Leave Approvals tab/queue and approve or reject leave requests within authorized scope (independent of Attendance/Expenses).",
+  "hrms.expenses.approve": "View Expense Approvals queue and approve, reject, or reimburse expense claims within authorized scope (independent of Attendance/Leave).",
+  "hrms.approve": "Legacy broad approval covering Attendance, Leave, and Expenses together (prefer the independent per-module approval permissions above).",
+  "hrms.setup.view": "View HRMS Setup configurations in read-only mode without permission to modify settings.",
+  "hrms.setup.manage": "Create, update, and delete global HRMS Setup configurations (Geo-Fencing Locations, Tracking Settings, Return Timers, Leave & Expense setup).",
+  "hrms.setup": "Legacy combined permission to view and modify HRMS Setup configuration (Admin / authorized Setup Admins only).",
+  "hrms.location_assignments.manage": "Assign, update, and audit primary and additional eligible office locations for employees.",
+  "hrms.employees.manage": "View and oversee company-wide employee records in HRMS selectors and exports.",
+  "hrms.assets": "Administer company-wide asset inventory, assignments, returns, maintenance, and retirement.",
+  "hrms.view": "Legacy base HRMS read-only marker (not required for employee self-service).",
+  "hrms.create": "Legacy broad HRMS create marker (not required for employee self-service).",
+  "hrms.update": "Legacy broad HRMS edit marker (not required for employee self-service).",
+  "hrms.manage": "Unrestricted administrative control over all HRMS modules, approvals, configurations, and global setup.",
+};
+
+/** Deterministic mapping of every HRMS permission into Groups A–I for the Permission Administration UI. */
+export const HRMS_PERMISSION_GROUP_MAP: Record<string, string> = {
+  // A. Employee Self-Service
+  "hrms.attendance.own_view": "hrms_self_service",
+  "hrms.leave.own_view": "hrms_self_service",
+  "hrms.expenses.own_view": "hrms_self_service",
+  "hrms.payroll.own_view": "hrms_self_service",
+  "hrms.site_visits.own_view": "hrms_self_service",
+  "hrms.assets.own_view": "hrms_self_service",
+  // B. Attendance
+  "hrms.attendance": "hrms_attendance",
+  "hrms.attendance.configure": "hrms_attendance",
+  // C. Leave
+  "hrms.leave": "hrms_leave",
+  "hrms.leave.configure": "hrms_leave",
+  // D. Expenses
+  "hrms.expenses": "hrms_expenses",
+  "hrms.expenses.configure": "hrms_expenses",
+  // E. Payroll
+  "hrms.payroll": "hrms_payroll",
+  "hrms.payroll.review": "hrms_payroll",
+  "hrms.payroll.configure": "hrms_payroll",
+  // F. Site Visits
+  "hrms.site_visits": "hrms_site_visits",
+  "hrms.site_visits.manage": "hrms_site_visits",
+  // G. Approvals
+  "hrms.attendance.approve": "hrms_approvals",
+  "hrms.leave.approve": "hrms_approvals",
+  "hrms.expenses.approve": "hrms_approvals",
+  "hrms.payroll.approve": "hrms_approvals",
+  "hrms.approve": "hrms_approvals",
+  // H. HRMS Setup
+  "hrms.setup.view": "hrms_setup",
+  "hrms.setup.manage": "hrms_setup",
+  "hrms.setup": "hrms_setup",
+  "hrms.location_assignments.manage": "hrms_setup",
+  // I. Administration
+  "hrms.employees.manage": "hrms_admin",
+  "hrms.assets": "hrms_admin",
+  "hrms.view": "hrms_admin",
+  "hrms.create": "hrms_admin",
+  "hrms.update": "hrms_admin",
+  "hrms.manage": "hrms_admin",
+};
+
+const HRMS_CODE_ORDER: Record<string, number> = {
+  "hrms.attendance.own_view": 1,
+  "hrms.leave.own_view": 2,
+  "hrms.expenses.own_view": 3,
+  "hrms.payroll.own_view": 4,
+  "hrms.site_visits.own_view": 5,
+  "hrms.assets.own_view": 6,
+  "hrms.attendance": 1,
+  "hrms.attendance.configure": 2,
+  "hrms.leave": 1,
+  "hrms.leave.configure": 2,
+  "hrms.expenses": 1,
+  "hrms.expenses.configure": 2,
+  "hrms.payroll": 1,
+  "hrms.payroll.review": 2,
+  "hrms.payroll.configure": 3,
+  "hrms.site_visits": 1,
+  "hrms.site_visits.manage": 2,
+  "hrms.attendance.approve": 1,
+  "hrms.leave.approve": 2,
+  "hrms.expenses.approve": 3,
+  "hrms.payroll.approve": 4,
+  "hrms.approve": 5,
+  "hrms.setup.view": 1,
+  "hrms.setup.manage": 2,
+  "hrms.setup": 3,
+  "hrms.location_assignments.manage": 4,
+  "hrms.employees.manage": 1,
+  "hrms.assets": 2,
+  "hrms.view": 3,
+  "hrms.create": 4,
+  "hrms.update": 5,
+  "hrms.manage": 6,
+};
+
+export function friendlyPermissionDescription(code: string, fallbackDescription?: string | null): string {
+  return PERMISSION_DESCRIPTIONS[code] || (fallbackDescription || "").trim();
+}
 
 /** "product.create" -> "Create"; unknown actions fall back to the raw code. */
 export function friendlyPermissionLabel(code: string): string {
@@ -465,6 +640,7 @@ export const DEPRECATED_PERMISSION_CODES = new Set<string>([
   "roles_permissions.bulk_action",
   "reporting.view",
   "reporting.manage",
+  "crm.pipelines.create",
   "report.view",
   "financial_planning.pending.view",
   "task.organization_view",
@@ -535,7 +711,22 @@ export const NAV_PERMISSION_SECTIONS: NavPermissionSection[] = [
       "cargo_overview",
     ],
   },
-  { id: "hrms", title: "HRMS", modules: ["hrms"] },
+  {
+    id: "hrms",
+    title: "HRMS",
+    modules: [
+      "hrms_self_service",
+      "hrms_attendance",
+      "hrms_leave",
+      "hrms_expenses",
+      "hrms_payroll",
+      "hrms_site_visits",
+      "hrms_approvals",
+      "hrms_setup",
+      "hrms_admin",
+      "hrms",
+    ],
+  },
   { id: "user_management", title: "USER MANAGEMENT", modules: ["user", "position", "roles_permissions"] },
   {
     id: "settings_masters",
@@ -623,6 +814,11 @@ function _permissionSortRank(code: string): number {
 
 export function sortModulePermissions(items: Permission[]): Permission[] {
   return [...items].sort((a, b) => {
+    const hrmsA = HRMS_CODE_ORDER[a.code];
+    const hrmsB = HRMS_CODE_ORDER[b.code];
+    if (hrmsA !== undefined && hrmsB !== undefined) {
+      return hrmsA - hrmsB;
+    }
     const rankDiff = _permissionSortRank(a.code) - _permissionSortRank(b.code);
     return rankDiff !== 0 ? rankDiff : a.code.localeCompare(b.code);
   });
@@ -632,7 +828,11 @@ export function groupPermissionsByModule(permissions: Permission[]): Record<stri
   const groups: Record<string, Permission[]> = {};
   for (const p of permissions) {
     if (DEPRECATED_PERMISSION_CODES.has(p.code)) continue;
-    const modKey = p.module || p.code.split(".")[0];
+    const rawModKey = p.module || p.code.split(".")[0];
+    const modKey =
+      rawModKey === "hrms" || p.code.startsWith("hrms.")
+        ? HRMS_PERMISSION_GROUP_MAP[p.code] || "hrms_admin"
+        : rawModKey;
     if (!groups[modKey]) groups[modKey] = [];
     groups[modKey].push(p);
   }
@@ -727,7 +927,7 @@ export function filterNavPermissionSections(
             (p) =>
               p.code.toLowerCase().includes(q) ||
               friendlyPermissionLabel(p.code).toLowerCase().includes(q) ||
-              (p.description || "").toLowerCase().includes(q)
+              friendlyPermissionDescription(p.code, p.description).toLowerCase().includes(q)
           );
       if (items.length > 0) {
         matchedModules.push({ modKey, items });

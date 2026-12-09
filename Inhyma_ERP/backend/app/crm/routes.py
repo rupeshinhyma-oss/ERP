@@ -18,9 +18,11 @@ from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
 from app.auth.service import CurrentUser
+from app.core.exceptions import ForbiddenException
 from app.core.logging import get_logger
 from app.core.responses import build_success_response
 from app.crm.dependencies import (
+    actor_can_manage_pipelines,
     get_crm_pipeline_service,
     require_crm_any_permission as require_any_permission,
     require_crm_permission as require_permission,
@@ -77,7 +79,16 @@ async def list_pipelines(
     request: Request,
     is_active: bool | None = Query(default=None, description="Filter by active status"),
     service: CrmPipelineService = Depends(get_crm_pipeline_service),
-    _current_user: CurrentUser = Depends(require_any_permission("crm.pipelines.view", "crm.pipelines.manage", "crm.leads.view", "crm.leads.manage")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "crm.pipelines.view",
+            "crm.pipelines.manage",
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="pipelines",
+        )
+    ),
 ) -> dict:
     """Retrieve all CRM pipelines with stage and lead counts."""
     pipelines = await service.list_pipelines(is_active=is_active)
@@ -93,9 +104,26 @@ async def create_pipeline(
     payload: CrmPipelineCreate,
     service: CrmPipelineService = Depends(get_crm_pipeline_service),
     audit_service: AuditService = Depends(get_audit_service),
-    current_user: CurrentUser = Depends(require_permission("crm.pipelines.manage")),
+    current_user: CurrentUser = Depends(
+        require_any_permission(
+            "crm.pipelines.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="pipelines",
+        )
+    ),
 ) -> dict:
-    """Create a new CRM pipeline."""
+    """Create a new CRM pipeline (active configured salespeople may create active non-default pipelines only)."""
+    can_manage = await actor_can_manage_pipelines(service.session, current_user)
+    if not can_manage:
+        if payload.is_default:
+            raise ForbiddenException(
+                "Only authorized pipeline managers can designate a new pipeline as the default pipeline."
+            )
+        if payload.is_active is False:
+            raise ForbiddenException(
+                "Only authorized pipeline managers can create inactive pipelines."
+            )
+
     pipeline = await service.create_pipeline(payload, creator_id=current_user.id)
     await _record_crm_action(
         audit_service=audit_service,
@@ -117,7 +145,16 @@ async def get_pipeline(
     pipeline_id: uuid.UUID,
     request: Request,
     service: CrmPipelineService = Depends(get_crm_pipeline_service),
-    _current_user: CurrentUser = Depends(require_any_permission("crm.pipelines.view", "crm.pipelines.manage", "crm.leads.view", "crm.leads.manage")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "crm.pipelines.view",
+            "crm.pipelines.manage",
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="pipelines",
+        )
+    ),
 ) -> dict:
     """Retrieve full pipeline detail with ordered stages."""
     pipeline = await service.get_pipeline_detail(pipeline_id)
@@ -235,7 +272,14 @@ async def list_pipeline_stages(
     request: Request,
     service: CrmPipelineService = Depends(get_crm_pipeline_service),
     _current_user: CurrentUser = Depends(
-        require_any_permission("crm.pipelines.view", "crm.pipelines.manage", "crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.pipelines.view",
+            "crm.pipelines.manage",
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="pipelines",
+        )
     ),
 ) -> dict:
     """Retrieve ordered stages for a given CRM pipeline."""

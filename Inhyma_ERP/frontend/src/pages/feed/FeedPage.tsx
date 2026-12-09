@@ -25,16 +25,16 @@ export function FeedPage() {
   const { profile, hasPermission } = useAuth();
   const showToast = useToast();
 
-  // Enforce Feed RBAC permission contract (matching backend routes & AppShell)
+  // Feed is accessible to every authenticated employee without requiring separate feed.view/feed.interact grants.
+  // Explicit per-user deny overrides and broadcast publishing (`feed.create`) / moderation (`feed.manage`) remain honored.
   const rawPerms = Array.isArray(profile?.permissions) ? profile.permissions : [];
+  const isViewDenied =
+    rawPerms.includes("deny:feed.view") || rawPerms.includes("block:feed.view");
   const isInteractDenied =
     rawPerms.includes("deny:feed.interact") || rawPerms.includes("block:feed.interact");
-  const canView = Boolean(profile?.id) && hasPermission("feed.view");
+  const canView = Boolean(profile?.id) && !isViewDenied;
   const canCreate = canView && hasPermission("feed.create");
-  const canInteract =
-    canView &&
-    !isInteractDenied &&
-    (hasPermission("feed.interact") || hasPermission("feed.create"));
+  const canInteract = canView && !isInteractDenied;
   const canManage = canView && hasPermission("feed.manage");
 
   // Unread DM badge state

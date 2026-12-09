@@ -63,24 +63,29 @@ describe("TasksPage RBAC & Role-Based View Scope Simplification", () => {
     vi.mocked(tasksApi.getAvailableAssignees).mockResolvedValue([]);
   });
 
-  it("renders Access Denied state when user lacks task.view permission", () => {
+  it("Authenticated employee without task.view can open Enterprise Tasks (My Tasks only, no Access Denied)", async () => {
     mockIsSuperAdmin.mockReturnValue(false);
     mockHasPermission.mockReturnValue(false);
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/tasks"]}>
         <TasksPage />
       </MemoryRouter>
     );
 
-    expect(screen.getByText("Access Denied")).toBeDefined();
-    expect(
-      screen.getByText("You do not have permission to view or manage tasks. Please contact your system administrator to request access.")
-    ).toBeDefined();
-    expect(screen.queryByText("+ New Task")).toBeNull();
+    expect(screen.queryByText("Access Denied")).toBeNull();
+    expect(screen.getByText("Tasks")).toBeDefined();
+    expect(screen.getByTestId("tasks-tab-my")).toBeDefined();
+    expect(screen.queryByTestId("tasks-tab-department")).toBeNull();
+    expect(screen.queryByTestId("tasks-tab-all")).toBeNull();
+    expect(screen.getByText("+ New Task")).toBeDefined();
+
+    await waitFor(() => {
+      expect(tasksApi.getTasks).toHaveBeenCalledWith(expect.objectContaining({ view: "my" }));
+    });
   });
 
-  it("Employee (task.view only): shows My Tasks only, hides + New Task, Department, Organization, and Permission Scope banner", async () => {
+  it("Normal Employee: shows My Tasks only, hides Department, All Tasks, Organization, Department/Assignee filters, and Permission Scope banner", async () => {
     mockIsSuperAdmin.mockReturnValue(false);
     mockHasPermission.mockImplementation((perm?: string | null) => perm === "task.view");
 
@@ -92,7 +97,6 @@ describe("TasksPage RBAC & Role-Based View Scope Simplification", () => {
 
     expect(screen.queryByText("Access Denied")).toBeNull();
     expect(screen.getByText("Tasks")).toBeDefined();
-    expect(screen.queryByText("+ New Task")).toBeNull();
 
     // Only My Tasks tab (no Department, no All Tasks, no Organization, no scope switcher, no Permission Scope label)
     expect(screen.getByTestId("tasks-tab-my")).toBeDefined();
@@ -147,15 +151,11 @@ describe("TasksPage RBAC & Role-Based View Scope Simplification", () => {
     expect(screen.getByText("+ New Task")).toBeDefined();
   });
 
-  it("Department Manager (task.department_view / managed dept): shows All Tasks across departments and My Tasks", async () => {
+  it("Department Manager (managed dept — even without manual task.* grants): shows My Tasks and own Department ONLY, never All Tasks or cross-department filter", async () => {
     mockIsSuperAdmin.mockReturnValue(false);
-    mockHasPermission.mockImplementation(
-      (perm?: string | null) =>
-        perm === "task.view" || perm === "task.department_view" || perm === "task.create"
-    );
+    mockHasPermission.mockReturnValue(false);
     vi.mocked(tasksApi.fetchTaskDepartments).mockResolvedValue([
       { id: "dept-ops", name: "Operations", code: "OPS", is_managed: true },
-      { id: "dept-ops-sub", name: "Operations Sub", code: "OPSS", is_managed: true },
     ]);
 
     render(
@@ -169,13 +169,22 @@ describe("TasksPage RBAC & Role-Based View Scope Simplification", () => {
     });
 
     expect(screen.getByTestId("scope-my-btn")).toBeDefined();
-    expect(screen.getByTestId("scope-all-btn")).toBeDefined();
+    expect(screen.getByTestId("scope-dept-btn")).toBeDefined();
+    expect(screen.queryByTestId("scope-all-btn")).toBeNull();
     expect(screen.getByTestId("tasks-tab-my")).toBeDefined();
-    expect(screen.getByTestId("tasks-tab-all")).toBeDefined();
-    expect(screen.getByTestId("tasks-dept-filter")).toBeDefined();
+    expect(screen.getByTestId("tasks-tab-department")).toBeDefined();
+    expect(screen.queryByTestId("tasks-tab-all")).toBeNull();
+    expect(screen.queryByTestId("tasks-dept-filter")).toBeNull();
     expect(screen.queryByText(/Permission Scope/i)).toBeNull();
 
-    // Switching to My Tasks removes Department & Assignee filters
+    // Switching to Department loads department-scoped view (no cross-department filter)
+    fireEvent.click(screen.getByTestId("scope-dept-btn"));
+    await waitFor(() => {
+      expect(tasksApi.getTasks).toHaveBeenCalledWith(expect.objectContaining({ view: "department" }));
+    });
+    expect(screen.queryByTestId("tasks-dept-filter")).toBeNull();
+
+    // Switching back to My Tasks hides Assignee filter
     fireEvent.click(screen.getByTestId("scope-my-btn"));
     await waitFor(() => {
       expect(tasksApi.getTasks).toHaveBeenCalledWith(expect.objectContaining({ view: "my" }));

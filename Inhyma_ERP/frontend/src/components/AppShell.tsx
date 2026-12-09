@@ -779,6 +779,9 @@ function Sidebar({
           .filter((item) => {
             if (item.children) return item.children.length > 0;
             if (item.superAdminOnly && !isSuperAdmin) return false;
+            if (item.allowActiveSalesperson && Auth.isActiveSalesperson(item.allowActiveSalesperson)) {
+              return true;
+            }
             if (item.anyPermissions && item.anyPermissions.length > 0 && !item.anyPermissions.some((p) => hasPermission(p))) {
               return false;
             }
@@ -1544,10 +1547,16 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
 
   const navItem = NAV_ITEMS_BY_KEY[activeKey];
   if (navItem && activeKey !== "403") {
+    const allowedByActiveSalesperson = Boolean(
+      navItem.allowActiveSalesperson && Auth.isActiveSalesperson(navItem.allowActiveSalesperson)
+    );
     const deniedBySuperAdmin = navItem.superAdminOnly && !isSuperAdmin;
-    const deniedByPermission = navItem.permission && !hasPermission(navItem.permission);
+    const deniedByPermission = !allowedByActiveSalesperson && navItem.permission && !hasPermission(navItem.permission);
     const deniedByAnyPermissions =
-      navItem.anyPermissions && navItem.anyPermissions.length > 0 && !navItem.anyPermissions.some((p) => hasPermission(p));
+      !allowedByActiveSalesperson &&
+      navItem.anyPermissions &&
+      navItem.anyPermissions.length > 0 &&
+      !navItem.anyPermissions.some((p) => hasPermission(p));
     if (deniedBySuperAdmin || deniedByPermission || deniedByAnyPermissions) {
       const moduleName = PAGE_TITLES[activeKey] || activeKey;
       return <Navigate to={`/403?module=${encodeURIComponent(moduleName)}`} replace />;

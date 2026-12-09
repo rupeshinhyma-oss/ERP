@@ -71,7 +71,7 @@ async def list_hrms_employees(
         .order_by(User.display_name.asc(), User.first_name.asc(), User.username.asc())
     )
 
-    if not (ctx.is_admin or ctx.is_hr):
+    if not (ctx.is_admin or ctx.is_hr or ctx.can_manage_employees()):
         if ctx.is_manager:
             stmt = stmt.where(User.id.in_(ctx.managed_employee_ids))
         else:

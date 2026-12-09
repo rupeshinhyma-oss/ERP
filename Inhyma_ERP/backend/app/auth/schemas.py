@@ -68,6 +68,9 @@ class ProfileResponse(BaseModel):
     permissions: list[str] = Field(default_factory=list)
     hrms_effective_modules: list[str] = Field(default_factory=list)
     hrms_assigned_location_ids: list[str] = Field(default_factory=list)
+    hrms_is_manager: bool = False
+    hrms_has_assigned_site_visits: bool = False
+    crm_is_active_salesperson: bool = False
 
 
 class TokenResponse(BaseModel):

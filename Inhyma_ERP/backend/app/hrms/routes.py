@@ -57,40 +57,83 @@ def get_hrms_setup_service(db: AsyncSession = Depends(get_db_session)) -> HrmsSe
 
 
 def require_setup_read(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
-    """Only Admin or explicitly authorized Setup administrators (hrms.setup / hrms.manage)."""
-    ctx.require_module_access("setup")
-    if not (
-        ctx.is_admin
-        or ("hrms.setup" in ctx.permissions and "deny:hrms.setup" not in ctx.permissions)
-        or ("hrms.manage" in ctx.permissions and "deny:hrms.manage" not in ctx.permissions)
-    ):
+    """View HRMS Setup (Admin, hrms.setup.view, hrms.setup.manage, hrms.setup, or hrms.manage)."""
+    if not ctx.can_view_setup():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. You do not have access to view HRMS Setup configuration.",
+            detail="Permission denied. HRMS Setup view permission is required.",
         )
     return ctx
 
 
 def require_setup_manage(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
-    """Only Admin or explicitly authorized Setup administrators with write access."""
-    ctx.require_module_access("setup")
-    ctx.require_write_access("setup", action="update")
-    if not (
-        ctx.is_admin
-        or ("hrms.setup" in ctx.permissions and "deny:hrms.setup" not in ctx.permissions)
-        or ("hrms.manage" in ctx.permissions and "deny:hrms.manage" not in ctx.permissions)
-    ):
+    """Modify HRMS Setup (Admin, hrms.setup.manage, hrms.setup, or hrms.manage; view-only is blocked)."""
+    if not ctx.can_modify_setup():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied. Administrative or explicitly delegated setup permissions required.",
+            detail="Permission denied. HRMS Setup modification permission is required.",
         )
     return ctx
+
+
+def require_leave_config_read(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    if ctx.can_view_setup() or ctx.can_configure_leave():
+        return ctx
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Permission denied. Leave configuration or HRMS Setup view permission is required.",
+    )
+
+
+def require_leave_config_manage(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    if ctx.can_modify_setup() or ctx.can_configure_leave():
+        return ctx
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Permission denied. Leave configuration or HRMS Setup modification permission is required.",
+    )
+
+
+def require_expense_config_read(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    if ctx.can_view_setup() or ctx.can_configure_expenses():
+        return ctx
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Permission denied. Expense configuration or HRMS Setup view permission is required.",
+    )
+
+
+def require_expense_config_manage(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    if ctx.can_modify_setup() or ctx.can_configure_expenses():
+        return ctx
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Permission denied. Expense configuration or HRMS Setup modification permission is required.",
+    )
+
+
+def require_attendance_config_read(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    if ctx.can_view_setup() or ctx.can_configure_attendance():
+        return ctx
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Permission denied. Attendance configuration or HRMS Setup view permission is required.",
+    )
+
+
+def require_attendance_config_manage(ctx: HrmsUserContext = Depends(get_hrms_user_context)) -> HrmsUserContext:
+    if ctx.can_modify_setup() or ctx.can_configure_attendance():
+        return ctx
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Permission denied. Attendance configuration or HRMS Setup modification permission is required.",
+    )
 
 
 def require_setup_or_location_assignments(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ) -> HrmsUserContext:
-    """Allow Setup admins OR explicitly authorized hrms.location_assignments.manage holders."""
+    """Allow Setup viewers/admins OR explicitly authorized hrms.location_assignments.manage holders."""
     if ctx.is_admin or ctx.can_manage_location_assignments():
         return ctx
     return require_setup_read(ctx)
@@ -104,7 +147,7 @@ def require_setup_or_location_assignments(
 async def list_locations(
     active_only: bool = Query(default=False),
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_setup_or_location_assignments),
 ):
     locations = await service.list_locations(active_only=active_only)
     return build_success_response(
@@ -188,7 +231,7 @@ async def delete_location(
 async def list_leave_types(
     active_only: bool = Query(default=False),
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_leave_config_read),
 ):
     leaves = await service.list_leave_types(active_only=active_only)
     return build_success_response(
@@ -201,7 +244,7 @@ async def list_leave_types(
 async def create_leave_type(
     payload: LeaveTypeCreate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_leave_config_manage),
 ):
     leave = await service.create_leave_type(payload)
     return build_success_response(
@@ -214,7 +257,7 @@ async def create_leave_type(
 async def get_leave_type(
     leave_type_id: uuid.UUID,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_leave_config_read),
 ):
     leave = await service.get_leave_type(leave_type_id)
     return build_success_response(
@@ -228,7 +271,7 @@ async def update_leave_type(
     leave_type_id: uuid.UUID,
     payload: LeaveTypeUpdate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_leave_config_manage),
 ):
     leave = await service.update_leave_type(leave_type_id, payload)
     return build_success_response(
@@ -242,7 +285,7 @@ async def set_leave_type_status(
     leave_type_id: uuid.UUID,
     payload: LeaveTypeStatusUpdate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_leave_config_manage),
 ):
     leave = await service.set_leave_type_status(leave_type_id, payload.is_active)
     return build_success_response(
@@ -255,7 +298,7 @@ async def set_leave_type_status(
 async def delete_leave_type(
     leave_type_id: uuid.UUID,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_leave_config_manage),
 ):
     await service.delete_leave_type(leave_type_id)
     return build_success_response(
@@ -272,7 +315,7 @@ async def delete_leave_type(
 async def list_expense_categories(
     active_only: bool = Query(default=False),
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_expense_config_read),
 ):
     cats = await service.list_expense_categories(active_only=active_only)
     return build_success_response(
@@ -285,7 +328,7 @@ async def list_expense_categories(
 async def create_expense_category(
     payload: ExpenseCategoryCreate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_expense_config_manage),
 ):
     cat = await service.create_expense_category(payload)
     return build_success_response(
@@ -298,7 +341,7 @@ async def create_expense_category(
 async def get_expense_category(
     category_id: uuid.UUID,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_expense_config_read),
 ):
     cat = await service.get_expense_category(category_id)
     return build_success_response(
@@ -312,7 +355,7 @@ async def update_expense_category(
     category_id: uuid.UUID,
     payload: ExpenseCategoryUpdate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_expense_config_manage),
 ):
     cat = await service.update_expense_category(category_id, payload)
     return build_success_response(
@@ -326,7 +369,7 @@ async def set_expense_category_status(
     category_id: uuid.UUID,
     payload: ExpenseCategoryStatusUpdate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_expense_config_manage),
 ):
     cat = await service.set_expense_category_status(category_id, payload.is_active)
     return build_success_response(
@@ -339,7 +382,7 @@ async def set_expense_category_status(
 async def delete_expense_category(
     category_id: uuid.UUID,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_expense_config_manage),
 ):
     await service.delete_expense_category(category_id)
     return build_success_response(
@@ -355,7 +398,7 @@ async def delete_expense_category(
 @router.get("/expense-settings")
 async def get_expense_settings(
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_expense_config_read),
 ):
     settings = await service.get_expense_settings()
     return build_success_response(
@@ -368,7 +411,7 @@ async def get_expense_settings(
 async def update_expense_settings(
     payload: ExpenseSettingsUpdate,
     service: HrmsSetupService = Depends(get_hrms_setup_service),
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_expense_config_manage),
 ):
     settings = await service.update_expense_settings(payload)
     return build_success_response(
@@ -513,14 +556,14 @@ async def update_employee_detailed_tracking(
 @router.get("/return-timer/employees")
 async def list_return_timer_employees(
     search: str | None = Query(None, description="Search employee name, ID, or department"),
-    ctx: HrmsUserContext = Depends(require_setup_read),
+    ctx: HrmsUserContext = Depends(require_attendance_config_read),
     service: HrmsSetupService = Depends(get_hrms_setup_service),
 ):
     """
     List all eligible PostgreSQL employees with their return timer override and effective duration.
-    Restricted to authorized HRMS Setup viewers (Admin/HR).
+    Restricted to authorized HRMS Setup / Attendance Configuration viewers.
     """
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    allowed_ids = None if (ctx.is_admin or ctx.is_hr or ctx.can_view_setup() or ctx.can_configure_attendance()) else ctx.managed_employee_ids
     items = await service.list_return_timer_employees(search=search, allowed_employee_ids=allowed_ids)
     return build_success_response(
         data=[it.model_dump(mode="json") for it in items],
@@ -532,7 +575,7 @@ async def list_return_timer_employees(
 async def update_employee_return_timer(
     employee_id: uuid.UUID,
     payload: ReturnTimerEmployeeUpdate,
-    ctx: HrmsUserContext = Depends(require_setup_manage),
+    ctx: HrmsUserContext = Depends(require_attendance_config_manage),
     service: HrmsSetupService = Depends(get_hrms_setup_service),
 ):
     """Update return timer override or revert to organization default for an employee."""

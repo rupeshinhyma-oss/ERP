@@ -73,12 +73,13 @@ async def get_expense_summary(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("expenses")
-    is_approver = ctx.is_admin or ctx.is_hr or ctx.is_manager
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    is_approver = ctx.can_approve_module("expenses")
+    has_org_scope = ctx.has_org_approval_scope("expenses")
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
 
     summary = await service.get_summary(
         current_user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         view_mode=view_mode,
         is_approver=is_approver,
         allowed_employee_ids=allowed_ids,
@@ -143,12 +144,13 @@ async def list_expenses(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("expenses")
-    is_approver = ctx.is_admin or ctx.is_hr or ctx.is_manager
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    is_approver = ctx.can_approve_module("expenses")
+    has_org_scope = ctx.has_org_approval_scope("expenses")
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
 
     expenses = await service.list_expenses(
         current_user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         view_mode=view_mode,
         search=search,
         status_filter=status,
@@ -207,11 +209,12 @@ async def get_expense_receipt_signed_url(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("expenses")
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.is_admin or ctx.is_hr or ctx.has_org_approval_scope("expenses")
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
     exp = await service.get_expense(
         expense_id=expense_id,
         current_user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         allowed_employee_ids=allowed_ids,
     )
     if not exp.receipt_url:
@@ -251,11 +254,12 @@ async def download_expense_receipt(
     else:
         ctx = await get_hrms_user_context(request=request, db=db, auth_service=auth_service)
         ctx.require_module_access("expenses")
-        allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+        has_org_scope = ctx.is_admin or ctx.is_hr or ctx.has_org_approval_scope("expenses")
+        allowed_ids = None if has_org_scope else ctx.managed_employee_ids
         expense = await service.get_expense(
             expense_id=expense_id,
             current_user_id=ctx.user_id,
-            is_admin=ctx.is_admin or ctx.is_hr,
+            is_admin=has_org_scope,
             allowed_employee_ids=allowed_ids,
         )
 
@@ -288,11 +292,12 @@ async def get_expense_by_id(
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
 ):
     ctx.require_module_access("expenses")
-    allowed_ids = None if (ctx.is_admin or ctx.is_hr) else ctx.managed_employee_ids
+    has_org_scope = ctx.is_admin or ctx.is_hr or ctx.has_org_approval_scope("expenses")
+    allowed_ids = None if has_org_scope else ctx.managed_employee_ids
     exp = await service.get_expense(
         expense_id=expense_id,
         current_user_id=ctx.user_id,
-        is_admin=ctx.is_admin or ctx.is_hr,
+        is_admin=has_org_scope,
         allowed_employee_ids=allowed_ids,
     )
     ctx.require_location_access(getattr(exp, "location_id", None))
@@ -472,16 +477,11 @@ async def reimburse_expense(
     db: AsyncSession = Depends(get_db_session),
 ):
     ctx.require_module_access("expenses")
-    has_reimburse_perm = ctx.is_admin or (
-        ctx.is_hr
-        and ("hrms.approve" in ctx.permissions or "hrms.manage" in ctx.permissions)
-        and "deny:hrms.approve" not in ctx.permissions
-        and "deny:hrms.manage" not in ctx.permissions
-    )
+    has_reimburse_perm = ctx.is_admin or ctx.has_explicit_module_approval_permission("expenses")
     if not has_reimburse_perm:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Admin or HR with approval permissions can mark expenses as reimbursed.",
+            detail="Only Admin or users with Expense Approval permission can mark expenses as reimbursed.",
         )
 
     exp = await db.get(HrmsExpense, expense_id)

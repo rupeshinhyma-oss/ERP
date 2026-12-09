@@ -21,8 +21,48 @@ from app.database.session import get_db_session
 from app.crm.assignment_service import CrmAssignmentEngineService
 from app.crm.import_service import CrmImportService
 from app.crm.lead_service import CrmLeadService
+from app.crm.models import CrmSalespersonConfig
 from app.crm.service import CrmPipelineService, CrmSalespersonDistributionService
 from app.rbac.models import Permission, UserPermission
+from app.users.models import User
+
+
+async def is_active_configured_salesperson(
+    session: AsyncSession | None,
+    user_id: uuid.UUID,
+) -> bool:
+    """
+    Return True iff ``user_id`` has an active, eligible ``CrmSalespersonConfig`` row
+    on an active non-deleted User account.
+    """
+    if not isinstance(session, AsyncSession):
+        return False
+    try:
+        stmt = (
+            select(CrmSalespersonConfig.id)
+            .join(User, User.id == CrmSalespersonConfig.user_id)
+            .where(
+                CrmSalespersonConfig.user_id == user_id,
+                CrmSalespersonConfig.is_active.is_(True),
+                CrmSalespersonConfig.is_eligible.is_(True),
+                User.deleted_at.is_(None),
+                User.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        res = await session.execute(stmt)
+        return res.scalar_one_or_none() is not None
+    except Exception:
+        return False
+
+
+def _is_salesperson_scope_denied(explicit_denies: set[str], scope: str | None) -> bool:
+    """Check whether an explicit user-level DENY blocks configured-salesperson access for ``scope``."""
+    if scope == "leads":
+        return "crm.leads.view" in explicit_denies or "leads.view" in explicit_denies
+    if scope == "pipelines":
+        return "crm.pipelines.view" in explicit_denies
+    return False
 
 
 def extract_raw_permissions(actor: CurrentUser) -> set[str]:
@@ -99,6 +139,9 @@ def evaluate_crm_permission(
     - An explicit deny on ``crm.pipelines.view`` blocks all ``crm.pipelines.*`` access.
     - An explicit deny on ``crm.distribution.view`` blocks all ``crm.distribution.*`` access.
     - An explicit deny on ``required_code`` itself always blocks that permission.
+    - Does NOT auto-grant RBAC permissions to configured salespeople; salesperson access on
+      common assigned-lead and pipeline endpoints is opted in explicitly per route via
+      ``allow_active_salesperson=True``.
     """
     if required_code in explicit_denies:
         return False
@@ -124,7 +167,21 @@ def evaluate_crm_permission(
     return required_code in raw_perms
 
 
-def require_crm_permission(permission_code: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
+async def actor_can_manage_pipelines(session: AsyncSession | None, actor: CurrentUser) -> bool:
+    """Return True iff ``actor`` holds explicit/admin ``crm.pipelines.manage`` without deny."""
+    raw_perms = extract_raw_permissions(actor)
+    explicit_denies = await load_explicit_crm_denies(
+        session, actor.id, raw_perms, is_super_admin=actor.is_super_admin
+    )
+    return evaluate_crm_permission(actor, raw_perms, explicit_denies, "crm.pipelines.manage")
+
+
+def require_crm_permission(
+    permission_code: str,
+    *,
+    allow_active_salesperson: bool = False,
+    salesperson_deny_scope: str | None = None,
+) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
     """
     FastAPI dependency enforcing a single CRM permission code with strict explicit-deny precedence.
     """
@@ -137,16 +194,27 @@ def require_crm_permission(permission_code: str) -> Callable[..., Coroutine[Any,
         explicit_denies = await load_explicit_crm_denies(
             session, current_user.id, raw_perms, is_super_admin=current_user.is_super_admin
         )
-        if not evaluate_crm_permission(current_user, raw_perms, explicit_denies, permission_code):
-            raise ForbiddenException(f"This action requires the {permission_code!r} permission.")
-        return current_user
+        if evaluate_crm_permission(current_user, raw_perms, explicit_denies, permission_code):
+            return current_user
+        if (
+            allow_active_salesperson
+            and not _is_salesperson_scope_denied(explicit_denies, salesperson_deny_scope)
+            and await is_active_configured_salesperson(session, current_user.id)
+        ):
+            return current_user
+        raise ForbiddenException(f"This action requires the {permission_code!r} permission.")
 
     return _checker
 
 
-def require_crm_any_permission(*permission_codes: str) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
+def require_crm_any_permission(
+    *permission_codes: str,
+    allow_active_salesperson: bool = False,
+    salesperson_deny_scope: str | None = None,
+) -> Callable[..., Coroutine[Any, Any, CurrentUser]]:
     """
     FastAPI dependency enforcing that the caller holds at least one of ``permission_codes``
+    (or is an active configured salesperson when explicitly opted in by the endpoint)
     while respecting explicit user-level denies (`deny:crm.leads.view`, `deny:<code_checked>`).
     """
 
@@ -158,13 +226,19 @@ def require_crm_any_permission(*permission_codes: str) -> Callable[..., Coroutin
         explicit_denies = await load_explicit_crm_denies(
             session, current_user.id, raw_perms, is_super_admin=current_user.is_super_admin
         )
-        if not any(
+        if any(
             evaluate_crm_permission(current_user, raw_perms, explicit_denies, code)
             for code in permission_codes
         ):
-            codes_display = " or ".join(repr(c) for c in permission_codes)
-            raise ForbiddenException(f"This action requires one of the following permissions: {codes_display}.")
-        return current_user
+            return current_user
+        if (
+            allow_active_salesperson
+            and not _is_salesperson_scope_denied(explicit_denies, salesperson_deny_scope)
+            and await is_active_configured_salesperson(session, current_user.id)
+        ):
+            return current_user
+        codes_display = " or ".join(repr(c) for c in permission_codes)
+        raise ForbiddenException(f"This action requires one of the following permissions: {codes_display}.")
 
     return _checker
 

@@ -139,7 +139,39 @@ describe("HRMS Wave 3 — P2/P3 Frontend Remediation Suite", () => {
     expect(screen.getByText(/Acquiring GPS location/i)).toBeDefined();
     expect(screen.queryByText(/Outside Geofence \(— m/i)).toBeNull();
 
-    // W3-01: Switch to Approval tab and cancel own pending regularization
+    // Normal employee MUST NOT see Approval or Settings tabs (HRMS RBAC redesign enforcement)
+    expect(screen.queryByRole("button", { name: /approval/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /settings/i })).toBeNull();
+
+    // W3-01: Department Manager (authorized team approver, cannot self-approve) can cancel own pending regularization in Approval tab
+    cleanup();
+    mockAuthState = {
+      profile: {
+        id: "emp-1",
+        username: "mgr1",
+        role: "department_manager",
+        full_name: "Test Manager",
+        permissions: ["hrms.attendance.own_view"],
+        hrms_is_manager: true,
+      },
+      user: {
+        id: "emp-1",
+        username: "mgr1",
+        role: "department_manager",
+        full_name: "Test Manager",
+        permissions: ["hrms.attendance.own_view"],
+        hrms_is_manager: true,
+      },
+      isSuperAdmin: false,
+      hasPermission: (perm: string) => perm === "hrms.attendance.own_view",
+    };
+
+    render(
+      <MemoryRouter>
+        <AttendancePage />
+      </MemoryRouter>
+    );
+
     fireEvent.click(screen.getByRole("button", { name: /approval/i }));
     const cancelBtn = await screen.findByTestId("cancel-reg-btn-reg-own-1");
     expect(cancelBtn).toBeDefined();

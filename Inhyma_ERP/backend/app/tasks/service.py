@@ -212,7 +212,10 @@ class TaskService:
         )
 
     async def _is_active_dept_manager_for_task(self, task: Task, actor_id: uuid.UUID) -> bool:
-        """Return True if actor holds an active DepartmentLeadershipAssignment for the task's creator or active assignees."""
+        """
+        Return True if actor holds a currently effective, active DepartmentLeadershipAssignment
+        for a valid non-deleted department of the task's creator or active assignees.
+        """
         target_user_ids = {task.created_by} if task.created_by else set()
         for a in getattr(task, "assignees", []) or []:
             if getattr(a, "user_id", None):
@@ -221,15 +224,35 @@ class TaskService:
         if not target_user_ids:
             return False
 
-        dept_subq = select(UserRole.role_id).where(
-            UserRole.user_id.in_(target_user_ids),
-            or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+        today = date.today()
+        dept_subq = (
+            select(UserRole.role_id)
+            .join(Role, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id.in_(target_user_ids),
+                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
+            )
         )
         mgr_stmt = (
             select(DepartmentLeadershipAssignment.id)
+            .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
             .where(
                 DepartmentLeadershipAssignment.employee_id == actor_id,
                 DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                or_(
+                    DepartmentLeadershipAssignment.effective_from.is_(None),
+                    DepartmentLeadershipAssignment.effective_from <= today,
+                ),
+                or_(
+                    DepartmentLeadershipAssignment.effective_to.is_(None),
+                    DepartmentLeadershipAssignment.effective_to >= today,
+                ),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
                 DepartmentLeadershipAssignment.department_id.in_(dept_subq),
             )
             .limit(1)
@@ -241,12 +264,13 @@ class TaskService:
         """
         Strict assignment-change authorization policy:
           - Admin (`is_super_admin` / `super_admin` / `*`) or administrative `task.manage`: ALLOWED.
-          - Original task creator (`task.created_by == actor_id`): ALLOWED if actor holds `task.assign`
-            (or `task.create` when called via authorized assignment workflow — note HTTP route also requires `task.assign`/`task.manage`).
-          - Active Department Manager of the task's creator or assignees: ALLOWED if actor holds `task.assign`.
+          - Explicit `deny:task.assign` / `block:task.assign`: DENIED.
+          - Original task creator (`task.created_by == actor_id`): ALLOWED (unless read-only viewer).
+          - Active Department Manager of the task's creator or assignees: ALLOWED automatically
+            within their managed department(s) without requiring manual permission grants.
           - Current assignee (who is NOT creator, NOT Admin/task.manage, NOT active Dept Manager): STRICTLY DENIED.
           - Previous assignee (who is NOT creator, NOT Admin/task.manage, NOT active Dept Manager): STRICTLY DENIED.
-          - Read-only viewers (`task.all_view`, `task.department_view`): STRICTLY DENIED.
+          - Read-only viewers (`task.all_view`, `task.department_view` without leadership/assign): STRICTLY DENIED.
         """
         if self._is_task_admin_manager(current_user):
             return True
@@ -256,13 +280,25 @@ class TaskService:
             return False
 
         user_perms = set(getattr(current_user, "permissions", []) or [])
-        if "task.assign" not in user_perms:
+        if "deny:task.assign" in user_perms or "block:task.assign" in user_perms:
+            return False
+
+        is_dept_mgr_for_task = await self._is_active_dept_manager_for_task(task, actor_id)
+        if is_dept_mgr_for_task:
+            return True
+
+        is_readonly_viewer = (
+            ("task.all_view" in user_perms or "task.department_view" in user_perms)
+            and "task.assign" not in user_perms
+            and "task.manage" not in user_perms
+        )
+        if is_readonly_viewer:
             return False
 
         if task.created_by == actor_id:
             return True
 
-        return await self._is_active_dept_manager_for_task(task, actor_id)
+        return False
 
     async def _assert_can_change_task_assignee(self, task: Task, current_user: Any) -> None:
         if not await self._can_change_task_assignee(task, current_user):
@@ -273,14 +309,16 @@ class TaskService:
     async def _assert_can_mutate_task(self, task: Task, current_user: Any, action: str = "update") -> None:
         """
         Enforce strict Object-Level Authorization for task mutations.
-        Viewing permissions (`task.view`, `task.department_view`, `task.all_view`)
-        and previous-assignee historical visibility NEVER grant mutation access.
+        Viewing permissions (`task.view`, `task.department_view`, `task.all_view`),
+        same-department peer membership, and previous-assignee historical visibility
+        NEVER grant mutation access on another employee's task.
         Allowed actors:
           - Admin (`is_super_admin` / `super_admin` / `*`) or administrative `task.manage`
-          - Creator (for update or delete)
-          - Active non-watcher assignees (for permitted edits/status/subtasks/dependencies;
+          - Creator (for own task update; delete still requires explicit `task.delete`/`task.manage`)
+          - Active non-watcher assignees (for permitted edits/status/completion/subtasks/dependencies;
             NEVER for delete or changing task assignees!)
-          - Active Department Manager of creator or any active assignee
+          - Active Department Manager of creator or any active assignee within their managed department
+            (NEVER delete without `task.delete`/`task.manage`; NEVER cross-department!)
         """
         normalized_action = (action or "").strip().lower()
         if normalized_action in ("assign", "assign users to", "bulk assign", "reassign"):
@@ -302,20 +340,16 @@ class TaskService:
             if "task.delete" not in user_perms or "deny:task.delete" in user_perms:
                 raise ForbiddenException("You do not have the 'task.delete' permission required to delete tasks.")
 
-        # Read-only viewers (e.g., task.view without task.create/task.update/task.manage) cannot mutate tasks
-        if (
-            normalized_action != "delete"
-            and "task.create" not in user_perms
-            and "task.update" not in user_perms
-            and "task.manage" not in user_perms
+        if normalized_action != "delete" and (
+            "deny:task.update" in user_perms or "block:task.update" in user_perms
         ):
-            raise ForbiddenException(f"Read-only accounts do not have permission to {action} this task.")
+            raise ForbiddenException(f"You do not have permission to {action} this task.")
 
         # Creator can update own task (and delete ONLY if holding task.delete above)
         if task.created_by == actor_id:
             return
 
-        # Active assignees can update status/fields/subtasks/dependencies, but CANNOT delete or reassign
+        # Active assignees can update/complete/work on own assigned task, but CANNOT delete or reassign
         is_assignee = self._is_active_task_assignee(task, actor_id)
         if is_assignee and normalized_action != "delete":
             return
@@ -402,29 +436,9 @@ class TaskService:
         if is_participant:
             return
 
-        # Active Department Manager of creator's or assignees' department(s)
-        target_user_ids = {task.created_by} if task.created_by else set()
-        for a in getattr(task, "assignees", []) or []:
-            if getattr(a, "user_id", None):
-                target_user_ids.add(a.user_id)
-
-        if target_user_ids:
-            dept_subq = select(UserRole.role_id).where(
-                UserRole.user_id.in_(target_user_ids),
-                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
-            )
-            mgr_stmt = (
-                select(DepartmentLeadershipAssignment.id)
-                .where(
-                    DepartmentLeadershipAssignment.employee_id == actor_id,
-                    DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
-                    DepartmentLeadershipAssignment.department_id.in_(dept_subq),
-                )
-                .limit(1)
-            )
-            res = await self.repository.session.execute(mgr_stmt)
-            if res.scalar_one_or_none():
-                return
+        # Active Department Manager of creator's or assignees' valid current department(s)
+        if await self._is_active_dept_manager_for_task(task, actor_id):
+            return
 
         raise ForbiddenException(f"You do not have permission to {action} this task.")
 
@@ -451,15 +465,35 @@ class TaskService:
             return
 
         if created_by is not None:
-            dept_subq = select(UserRole.role_id).where(
-                UserRole.user_id == created_by,
-                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+            today = date.today()
+            dept_subq = (
+                select(UserRole.role_id)
+                .join(Role, UserRole.role_id == Role.id)
+                .where(
+                    UserRole.user_id == created_by,
+                    or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                    or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                    or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                    Role.deleted_at.is_(None),
+                    Role.name.notin_(["super_admin", "user"]),
+                )
             )
             mgr_stmt = (
                 select(DepartmentLeadershipAssignment.id)
+                .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
                 .where(
                     DepartmentLeadershipAssignment.employee_id == actor_id,
                     DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                    or_(
+                        DepartmentLeadershipAssignment.effective_from.is_(None),
+                        DepartmentLeadershipAssignment.effective_from <= today,
+                    ),
+                    or_(
+                        DepartmentLeadershipAssignment.effective_to.is_(None),
+                        DepartmentLeadershipAssignment.effective_to >= today,
+                    ),
+                    Role.deleted_at.is_(None),
+                    Role.name.notin_(["super_admin", "user"]),
                     DepartmentLeadershipAssignment.department_id.in_(dept_subq),
                 )
                 .limit(1)
@@ -509,12 +543,6 @@ class TaskService:
         if not actor_id:
             return False
 
-        user_perms = set(getattr(current_user, "permissions", []) or [])
-
-        # Department Managers can view tasks across ALL departments (read-only; RBAC-BUG-002)
-        if hasattr(self.repository, "is_user_department_manager") and await self.repository.is_user_department_manager(actor_id, user_perms):
-            return True
-
         # Creator or Approver can always view
         if task.created_by == actor_id or getattr(task, "approver_id", None) == actor_id:
             return True
@@ -532,47 +560,33 @@ class TaskService:
                 target_user_ids.add(a.user_id)
         if target_user_ids and hasattr(self.repository, "get_direct_report_user_ids"):
             direct_reports = await self.repository.get_direct_report_user_ids(actor_id)
-            if target_user_ids & direct_reports:
+            if isinstance(direct_reports, (set, list, tuple)) and (target_user_ids & set(direct_reports)):
                 return True
 
-        # Department-level visibility (Department Managers only — active leadership or `task.department_view`)
+        # Department-level visibility (Department Managers ONLY — strictly own/managed department(s))
         dept_scope_ids = await self._resolve_user_department_scope_ids(current_user)
         task_dept_id, _ = await self._resolve_task_department(task.id)
         if task_dept_id and task_dept_id in dept_scope_ids:
             return True
 
-        # Check whether any task participant (creator / assignees) belongs to an authorized department
-        target_user_ids = {task.created_by} if task.created_by else set()
-        for a in getattr(task, "assignees", []):
-            if getattr(a, "user_id", None):
-                target_user_ids.add(a.user_id)
-
+        # Check whether any task participant (creator / assignees) currently belongs to an authorized department
         if target_user_ids:
-            dept_subq = select(UserRole.role_id).where(
-                UserRole.user_id.in_(target_user_ids),
-                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
-            )
-            mgr_stmt = (
-                select(DepartmentLeadershipAssignment.id)
-                .where(
-                    DepartmentLeadershipAssignment.employee_id == actor_id,
-                    DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
-                    DepartmentLeadershipAssignment.department_id.in_(dept_subq),
-                )
-                .limit(1)
-            )
-            res = await self.repository.session.execute(mgr_stmt)
-            if res.scalar_one_or_none():
+            if await self._is_active_dept_manager_for_task(task, actor_id):
                 return True
 
             if dept_scope_ids:
-                # Also allow if participant is an active member or active leader in actor's scoped department(s)
+                today = date.today()
                 scoped_member_stmt = (
                     select(UserRole.id)
+                    .join(Role, UserRole.role_id == Role.id)
                     .where(
                         UserRole.user_id.in_(target_user_ids),
                         UserRole.role_id.in_(dept_scope_ids),
                         or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                        or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                        or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                        Role.deleted_at.is_(None),
+                        Role.name.notin_(["super_admin", "user"]),
                     )
                     .limit(1)
                 )
@@ -582,10 +596,21 @@ class TaskService:
 
                 scoped_leader_stmt = (
                     select(DepartmentLeadershipAssignment.id)
+                    .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
                     .where(
                         DepartmentLeadershipAssignment.employee_id.in_(target_user_ids),
                         DepartmentLeadershipAssignment.department_id.in_(dept_scope_ids),
                         DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                        or_(
+                            DepartmentLeadershipAssignment.effective_from.is_(None),
+                            DepartmentLeadershipAssignment.effective_from <= today,
+                        ),
+                        or_(
+                            DepartmentLeadershipAssignment.effective_to.is_(None),
+                            DepartmentLeadershipAssignment.effective_to >= today,
+                        ),
+                        Role.deleted_at.is_(None),
+                        Role.name.notin_(["super_admin", "user"]),
                     )
                     .limit(1)
                 )
@@ -777,10 +802,15 @@ class TaskService:
             return
         is_admin_mgr = is_task_admin_manager(user_permissions, is_super_admin=is_super_admin)
         has_all_view = can_view_all_tasks(user_permissions, is_super_admin=is_super_admin)
-        has_assign_perm = is_admin_mgr or ("task.assign" in user_permissions)
+        is_assign_denied = "deny:task.assign" in user_permissions or "block:task.assign" in user_permissions
+        is_readonly_viewer = (
+            ("task.all_view" in user_permissions or "task.department_view" in user_permissions)
+            and "task.assign" not in user_permissions
+            and "task.manage" not in user_permissions
+        )
 
         managed_dept_users: set[uuid.UUID] = set()
-        if not is_admin_mgr and has_assign_perm and isinstance(self.repository.session, AsyncSession):
+        if not is_admin_mgr and not is_assign_denied and isinstance(self.repository.session, AsyncSession):
             managed_depts = await self.repository.get_user_managed_department_ids(current_user_id)
             if managed_depts:
                 managed_dept_users = await self.repository.get_department_user_ids(set(managed_depts))
@@ -797,15 +827,16 @@ class TaskService:
             is_active = self._is_active_task_assignee(t, current_user_id)
             if is_admin_mgr:
                 s.can_change_assignee = True
-            elif has_assign_perm:
+            elif is_assign_denied:
+                s.can_change_assignee = False
+            else:
                 participant_ids = ({t.created_by} if t.created_by else set()) | {
                     a.user_id for a in (getattr(t, "assignees", []) or []) if getattr(a, "user_id", None)
                 }
-                s.can_change_assignee = (t.created_by == current_user_id) or bool(
-                    managed_dept_users and (participant_ids & managed_dept_users)
+                in_managed_dept = bool(managed_dept_users and (participant_ids & managed_dept_users))
+                s.can_change_assignee = in_managed_dept or (
+                    not is_readonly_viewer and t.created_by == current_user_id
                 )
-            else:
-                s.can_change_assignee = False
 
             prev_row = prev_map.get(t.id)
             is_prev = bool(prev_row is not None and not is_active)
@@ -2287,10 +2318,36 @@ class TaskService:
             await self.repository.lock_task_row(task_id)
 
         task = await self.get_task(task_id, current_user=current_user)
-        if getattr(task, "_sanitize_for_previous_assignee", False) or not await self._has_standard_view_access(
-            task, current_user
-        ):
+        user_perms = set(getattr(current_user, "permissions", []) or [])
+        if "deny:task.escalate" in user_perms or "block:task.escalate" in user_perms:
             raise ForbiddenException("You do not have permission to escalate this task.")
+        if getattr(task, "_sanitize_for_previous_assignee", False):
+            raise ForbiddenException("You do not have permission to escalate this task.")
+        # Require active participation, creator, active dept manager, direct reporting manager, or Admin/task.manage
+        # (Read-only `task.all_view` / `task.department_view` viewers cannot escalate unrelated foreign tasks.)
+        if not self._is_task_admin_manager(current_user):
+            actor_id = getattr(current_user, "id", None)
+            is_creator_or_participant = bool(
+                actor_id
+                and (
+                    task.created_by == actor_id
+                    or getattr(task, "approver_id", None) == actor_id
+                    or any(getattr(a, "user_id", None) == actor_id for a in (getattr(task, "assignees", []) or []))
+                    or any(getattr(w, "user_id", None) == actor_id for w in (getattr(task, "watchers", []) or []))
+                )
+            )
+            can_esc = is_creator_or_participant
+            if not can_esc and actor_id:
+                can_esc = await self._is_active_dept_manager_for_task(task, actor_id)
+            if not can_esc and actor_id and hasattr(self.repository, "get_direct_report_user_ids"):
+                target_uids = ({task.created_by} if task.created_by else set()) | {
+                    a.user_id for a in (getattr(task, "assignees", []) or []) if getattr(a, "user_id", None)
+                }
+                direct_reports = await self.repository.get_direct_report_user_ids(actor_id)
+                if isinstance(direct_reports, (set, list, tuple)) and (target_uids & set(direct_reports)):
+                    can_esc = True
+            if not can_esc:
+                raise ForbiddenException("You do not have permission to escalate this task.")
         await self._validate_eligible_active_users([to_user], field_label="escalation target")
 
         # Idempotency guard: prevent duplicate DB rows when clients retry an identical escalation
@@ -2809,10 +2866,19 @@ class TaskService:
                     )
                 )
 
-        # 2. Department Managers for current user's departments
-        dept_ids_stmt = select(UserRole.role_id).where(
-            UserRole.user_id == current_user_id,
-            or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+        # 2. Department Managers for current user's current valid departments
+        today = date.today()
+        dept_ids_stmt = (
+            select(UserRole.role_id)
+            .join(Role, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == current_user_id,
+                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
+            )
         )
         dept_ids_res = await session.execute(dept_ids_stmt)
         my_depts = [row[0] for row in dept_ids_res.fetchall()]
@@ -2821,9 +2887,20 @@ class TaskService:
         if my_depts:
             ldr_stmt = (
                 select(DepartmentLeadershipAssignment)
+                .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
                 .where(
                     DepartmentLeadershipAssignment.department_id.in_(my_depts),
                     DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                    or_(
+                        DepartmentLeadershipAssignment.effective_from.is_(None),
+                        DepartmentLeadershipAssignment.effective_from <= today,
+                    ),
+                    or_(
+                        DepartmentLeadershipAssignment.effective_to.is_(None),
+                        DepartmentLeadershipAssignment.effective_to >= today,
+                    ),
+                    Role.deleted_at.is_(None),
+                    Role.name.notin_(["super_admin", "user"]),
                 )
             )
             ldr_res = await session.execute(ldr_stmt)
@@ -3120,14 +3197,16 @@ class TaskService:
         orig = await self.get_task(task_id, current_user=current_user)
         if getattr(orig, "_sanitize_for_previous_assignee", False):
             raise ForbiddenException("You do not have permission to duplicate a previously assigned task.")
-        user_perms = set(getattr(current_user, "permissions", []))
-        if not (
-            getattr(current_user, "is_super_admin", False)
-            or "super_admin" in user_perms
-            or "task.create" in user_perms
-            or "task.manage" in user_perms
-            or "*" in user_perms
-        ):
+        user_perms = set(getattr(current_user, "permissions", []) or [])
+        if "deny:task.create" in user_perms or "block:task.create" in user_perms:
+            raise ForbiddenException("You do not have permission to duplicate tasks.")
+        is_readonly_viewer = (
+            ("task.all_view" in user_perms or "task.department_view" in user_perms)
+            and not self._is_task_admin_manager(current_user)
+            and "task.create" not in user_perms
+            and not (await self.repository.get_user_managed_department_ids(current_user.id))
+        )
+        if is_readonly_viewer:
             raise ForbiddenException("You do not have permission to duplicate tasks.")
         new_title = options.new_title or f"{orig.title} (Copy)"
 
@@ -3248,7 +3327,9 @@ class TaskService:
     ) -> TaskBulkActionResponse:
         user_perms = set(getattr(current_user, "permissions", []) or [])
         if payload.action == "ASSIGN":
-            if not self._is_task_admin_manager(current_user) and ("task.assign" not in user_perms or "deny:task.assign" in user_perms):
+            if not self._is_task_admin_manager(current_user) and (
+                "deny:task.assign" in user_perms or "block:task.assign" in user_perms
+            ):
                 raise ForbiddenException("You do not have permission to change task assignees.")
         if payload.action == "DELETE":
             if not self._is_task_admin_manager(current_user) and ("task.delete" not in user_perms or "deny:task.delete" in user_perms):
@@ -4686,18 +4767,19 @@ class TaskService:
         Return authoritative accessible departments for Enterprise Tasks:
         - Admin, Admin-approved (`task.all_view`), or Task Manager (`task.manage`):
           All active non-system departments (`is_managed=True`).
-        - Department Manager (active leadership or `task.department_view`): Only own/managed department(s) (`is_managed=True`).
-        - Employee: Empty list (My Tasks only; no department-wide scope).
+        - Department Manager (active leadership or `task.department_view`):
+          ONLY own/managed department(s) (`is_managed=True`); NEVER other departments.
+        - Employee (including employee without department assignment):
+          Empty list (My Tasks only; no department-wide scope).
         """
-        actor_id = getattr(current_user, "id", None)
-        user_perms = set(getattr(current_user, "permissions", []) or [])
-        is_dept_mgr = bool(
-            actor_id
-            and hasattr(self.repository, "is_user_department_manager")
-            and await self.repository.is_user_department_manager(actor_id, user_perms)
-        )
-        if self._can_view_all_tasks(current_user) or is_dept_mgr:
-            own_managed = await self._resolve_user_department_scope_ids(current_user) if is_dept_mgr and not self._can_view_all_tasks(current_user) else None
+        if self._can_view_all_tasks(current_user):
+            is_admin_mgr = self._is_task_admin_manager(current_user)
+            actor_id = getattr(current_user, "id", None)
+            managed_ids = (
+                await self.repository.get_user_managed_department_ids(actor_id)
+                if (not is_admin_mgr and actor_id)
+                else set()
+            )
             stmt = (
                 select(Role)
                 .where(Role.name.notin_(["super_admin", "user"]), Role.deleted_at.is_(None))
@@ -4710,7 +4792,7 @@ class TaskService:
                     id=r.id,
                     name=r.name,
                     code=r.code,
-                    is_managed=(True if own_managed is None else (r.id in own_managed)),
+                    is_managed=(True if is_admin_mgr else (r.id in managed_ids)),
                 )
                 for r in roles
             ]
@@ -4719,7 +4801,11 @@ class TaskService:
         if dept_scope_ids:
             stmt = (
                 select(Role)
-                .where(Role.id.in_(dept_scope_ids), Role.deleted_at.is_(None))
+                .where(
+                    Role.id.in_(dept_scope_ids),
+                    Role.name.notin_(["super_admin", "user"]),
+                    Role.deleted_at.is_(None),
+                )
                 .order_by(Role.name)
             )
             res = await self.repository.session.execute(stmt)

@@ -275,9 +275,10 @@ async def get_salary_history(
     service: HrmsPayrollService = Depends(get_payroll_service),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Admin/HR (with payroll permission) or self: Retrieve salary revision history for an employee."""
+    """Admin/authorized payroll or self: Retrieve salary revision history for an employee."""
     ctx.require_module_access("payroll")
-    if not (ctx.is_admin or ctx.is_hr):
+    has_payroll_scope = ctx.can_access_company_payroll()
+    if not has_payroll_scope:
         try:
             parsed_emp_uuid = uuid.UUID(employee_id.strip())
             if parsed_emp_uuid != ctx.user_id:
@@ -288,7 +289,7 @@ async def get_salary_history(
         except ValueError:
             pass
     target_user = await resolve_hrms_employee_or_404(db, employee_id, error_label="employee")
-    if not (ctx.is_admin or ctx.is_hr) and target_user.id != ctx.user_id:
+    if not has_payroll_scope and target_user.id != ctx.user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied. You cannot access another employee's salary history.",
@@ -695,7 +696,7 @@ async def export_payroll_excel(
     ctx.require_module_access("payroll")
     cleaned_month = _validate_payroll_month(payroll_month)
 
-    is_admin = ctx.is_admin or ctx.is_hr
+    is_admin = ctx.can_access_company_payroll()
     allowed_ids = None
     target_emp_id = None
     require_approved_only = False

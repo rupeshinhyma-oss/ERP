@@ -196,7 +196,7 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
   /* 1. Navigation & RBAC Structure                                             */
   /* -------------------------------------------------------------------------- */
   describe("1. Navigation & RBAC Integration", () => {
-    it("ensures Feed navigation item is registered under DASHBOARD section with feed.view permission", () => {
+    it("ensures Feed navigation item is registered under DASHBOARD section without requiring a separate Feed permission", () => {
       const dashboardSection = NAV_SECTIONS.find((sec) => sec.label === "DASHBOARD");
       expect(dashboardSection).toBeDefined();
 
@@ -208,7 +208,7 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       expect(feedItem?.path).toBe("/feed");
       expect(feedItem?.label).toBe("Feed");
       expect(feedItem?.icon).toBe("messageSquare");
-      expect(feedItem?.permission).toBe("feed.view");
+      expect(feedItem?.permission).toBeUndefined();
     });
 
     it("ensures PAGE_TITLES registers feed with descriptive title", () => {
@@ -676,9 +676,15 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       expect(screen.queryByTestId("delete-post-post-2")).toBeNull();
     });
 
-    it("blocks access when feed.view is missing/denied and hides composer when user has feed.view only", async () => {
+    it("allows authenticated employees without feed.view to view Feed, hides composer without feed.create, and still honors explicit deny:feed.view", async () => {
+      // Explicit deny:feed.view blocks access
       mockAuthState = {
-        profile: { id: "user-no-perms", display_name: "Restricted User", email: "restricted@example.com" },
+        profile: {
+          id: "user-denied-feed",
+          display_name: "Denied Feed User",
+          email: "denied@example.com",
+          permissions: ["deny:feed.view"],
+        } as any,
         isSuperAdmin: false,
         hasPermission: () => false,
       };
@@ -693,11 +699,11 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       expect(feedApi.listPosts).not.toHaveBeenCalled();
       unmount();
 
-      // User with feed.view ONLY sees announcements but NOT the composer
+      // Authenticated employee with NO separate feed permissions still accesses Feed (composer hidden without feed.create)
       mockAuthState = {
-        profile: { id: "user-view-only", display_name: "Reader Employee", email: "reader@example.com" },
+        profile: { id: "user-no-perms", display_name: "Normal Employee", email: "emp@example.com", permissions: [] } as any,
         isSuperAdmin: false,
-        hasPermission: (perm: string) => perm === "feed.view",
+        hasPermission: () => false,
       };
 
       render(

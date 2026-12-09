@@ -106,22 +106,44 @@ class TaskRepository(BaseRepository[Task]):
         super().__init__(session, Task)
 
     async def get_user_managed_department_ids(self, user_id: uuid.UUID) -> set[uuid.UUID]:
-        """Fetch IDs of departments this user is explicitly authorized to manage via active DepartmentLeadershipAssignment."""
-        managed_stmt = select(DepartmentLeadershipAssignment.department_id).where(
-            DepartmentLeadershipAssignment.employee_id == user_id,
-            DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+        """
+        Fetch IDs of valid, non-deleted departments this user actively manages via
+        currently effective `DepartmentLeadershipAssignment` rows.
+        Automatically drives Department Manager visibility without manual permission grants.
+        """
+        today = date.today()
+        managed_stmt = (
+            select(DepartmentLeadershipAssignment.department_id)
+            .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
+            .where(
+                DepartmentLeadershipAssignment.employee_id == user_id,
+                DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                or_(
+                    DepartmentLeadershipAssignment.effective_from.is_(None),
+                    DepartmentLeadershipAssignment.effective_from <= today,
+                ),
+                or_(
+                    DepartmentLeadershipAssignment.effective_to.is_(None),
+                    DepartmentLeadershipAssignment.effective_to >= today,
+                ),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
+            )
         )
         managed_res = await self.session.execute(managed_stmt)
         return set(managed_res.scalars().all())
 
     async def get_user_assigned_department_ids(self, user_id: uuid.UUID) -> set[uuid.UUID]:
-        """Fetch IDs of departments this user is assigned to via UserRole (excluding system roles)."""
+        """Fetch IDs of valid, non-deleted departments this user is currently assigned to via active UserRole."""
+        today = date.today()
         role_stmt = (
             select(UserRole.role_id)
             .join(Role, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == user_id,
                 or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
                 Role.name.notin_(["super_admin", "user"]),
                 Role.deleted_at.is_(None),
             )
@@ -216,17 +238,40 @@ class TaskRepository(BaseRepository[Task]):
         return (await self.session.execute(role_stmt)).scalar_one_or_none() is not None
 
     async def get_department_user_ids(self, dept_ids: set[uuid.UUID] | list[uuid.UUID]) -> set[uuid.UUID]:
-        """Return all active member and leader user IDs for the given department role IDs."""
+        """Return all currently active, effective member and leader user IDs for the given valid department role IDs."""
         dept_list = list(dept_ids)
         if not dept_list:
             return set()
-        dept_users_subq = select(UserRole.user_id).where(
-            UserRole.role_id.in_(dept_list),
-            or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+        today = date.today()
+        dept_users_subq = (
+            select(UserRole.user_id)
+            .join(Role, UserRole.role_id == Role.id)
+            .where(
+                UserRole.role_id.in_(dept_list),
+                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
+            )
         )
-        lead_users_subq = select(DepartmentLeadershipAssignment.employee_id).where(
-            DepartmentLeadershipAssignment.department_id.in_(dept_list),
-            DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+        lead_users_subq = (
+            select(DepartmentLeadershipAssignment.employee_id)
+            .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
+            .where(
+                DepartmentLeadershipAssignment.department_id.in_(dept_list),
+                DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                or_(
+                    DepartmentLeadershipAssignment.effective_from.is_(None),
+                    DepartmentLeadershipAssignment.effective_from <= today,
+                ),
+                or_(
+                    DepartmentLeadershipAssignment.effective_to.is_(None),
+                    DepartmentLeadershipAssignment.effective_to >= today,
+                ),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
+            )
         )
         res = await self.session.execute(dept_users_subq.union(lead_users_subq))
         return set(res.scalars().all())
@@ -267,11 +312,18 @@ class TaskRepository(BaseRepository[Task]):
             FROM department_leadership_assignments dla
             JOIN roles r ON dla.department_id = r.id
             WHERE dla.status = 'ACTIVE'
+              AND (dla.effective_from IS NULL OR dla.effective_from <= CURRENT_DATE)
+              AND (dla.effective_to IS NULL OR dla.effective_to >= CURRENT_DATE)
+              AND r.deleted_at IS NULL
+              AND r.name NOT IN ('super_admin', 'user')
             UNION ALL
             SELECT ur.user_id, ur.role_id as department_id, r.name as dept_name, 2 as dept_rank
             FROM user_roles ur
             JOIN roles r ON ur.role_id = r.id
             WHERE (ur.status = 'ACTIVE' OR ur.status IS NULL)
+              AND (ur.effective_from IS NULL OR ur.effective_from <= CURRENT_DATE)
+              AND (ur.effective_to IS NULL OR ur.effective_to >= CURRENT_DATE)
+              AND r.deleted_at IS NULL
               AND r.name NOT IN ('super_admin', 'user')
         )
         SELECT DISTINCT ON (tu.task_id)
@@ -297,11 +349,23 @@ class TaskRepository(BaseRepository[Task]):
         from app.rbac.models import RoleAssignmentStatus, RoleAssignmentType
 
         # 1. Active leadership assignments ordered by leadership precedence
+        today = date.today()
         lead_stmt = (
             select(DepartmentLeadershipAssignment.department_id)
+            .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
             .where(
                 DepartmentLeadershipAssignment.employee_id == user_id,
                 DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                or_(
+                    DepartmentLeadershipAssignment.effective_from.is_(None),
+                    DepartmentLeadershipAssignment.effective_from <= today,
+                ),
+                or_(
+                    DepartmentLeadershipAssignment.effective_to.is_(None),
+                    DepartmentLeadershipAssignment.effective_to >= today,
+                ),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
             )
             .order_by(
                 case(
@@ -322,9 +386,14 @@ class TaskRepository(BaseRepository[Task]):
         # 2. Active UserRole assignments ordered by is_primary, PRIMARY assignment_type, then role_id
         role_stmt = (
             select(UserRole.role_id)
+            .join(Role, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == user_id,
-                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
             )
             .order_by(
                 UserRole.is_primary.desc(),
@@ -355,6 +424,7 @@ class TaskRepository(BaseRepository[Task]):
         result: dict[uuid.UUID, tuple[uuid.UUID | None, str | None]] = {}
 
         # 1. Active leadership assignments ordered by leadership precedence
+        today = date.today()
         lead_stmt = (
             select(
                 DepartmentLeadershipAssignment.employee_id,
@@ -365,7 +435,16 @@ class TaskRepository(BaseRepository[Task]):
             .where(
                 DepartmentLeadershipAssignment.employee_id.in_(unique_ids),
                 DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                or_(
+                    DepartmentLeadershipAssignment.effective_from.is_(None),
+                    DepartmentLeadershipAssignment.effective_from <= today,
+                ),
+                or_(
+                    DepartmentLeadershipAssignment.effective_to.is_(None),
+                    DepartmentLeadershipAssignment.effective_to >= today,
+                ),
                 Role.deleted_at.is_(None),
+                Role.name.notin_(["super_admin", "user"]),
             )
             .order_by(
                 DepartmentLeadershipAssignment.employee_id,
@@ -396,8 +475,11 @@ class TaskRepository(BaseRepository[Task]):
                 .join(Role, UserRole.role_id == Role.id)
                 .where(
                     UserRole.user_id.in_(remaining_ids),
-                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                    or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                    or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
                     Role.deleted_at.is_(None),
+                    Role.name.notin_(["super_admin", "user"]),
                 )
                 .order_by(
                     UserRole.user_id,
@@ -445,31 +527,61 @@ class TaskRepository(BaseRepository[Task]):
         normalized_view = (view_mode or "all").strip().lower()
 
         # --- Authoritative Role & Scope Determination ---
+        # 1. Admin (`is_super_admin`, `*`), `task.manage`, or explicit `task.all_view`:
+        #    full cross-department visibility across the organization.
+        # 2. Department Manager (active valid `DepartmentLeadershipAssignment` or `task.department_view`):
+        #    own tasks + all tasks belonging to their assigned/managed department(s) ONLY.
+        #    NEVER automatically exposed to other departments' tasks.
+        # 3. Direct Reporting Manager (`User.manager_id` / active `EmployeeReportingRelationship`):
+        #    own tasks + direct reports' tasks ONLY.
+        # 4. Normal Employee (including employees without a department assignment):
+        #    own assigned/created tasks ONLY.
         can_view_all = can_view_all_tasks(
             user_permissions, is_super_admin=is_super_admin
         )
-        is_dept_manager = (
-            False
+        dept_scope_ids: set[uuid.UUID] = (
+            set()
             if can_view_all
-            else await self.is_user_department_manager(current_user_id, user_permissions)
+            else await self.get_user_department_scope_ids(current_user_id, user_permissions)
         )
-        # Department Managers can view tasks across ALL departments (read-only; RBAC-BUG-002).
-        has_cross_dept_read = can_view_all or is_dept_manager
         direct_report_ids: set[uuid.UUID] = (
             set()
-            if has_cross_dept_read
+            if can_view_all
             else await self.get_direct_report_user_ids(current_user_id)
         )
         is_direct_manager = bool(direct_report_ids)
+        today = date.today()
 
         def get_dept_task_condition(dept_ids: list[uuid.UUID]):
-            dept_users_subq = select(UserRole.user_id).where(
-                UserRole.role_id.in_(dept_ids),
-                or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+            dept_users_subq = (
+                select(UserRole.user_id)
+                .join(Role, UserRole.role_id == Role.id)
+                .where(
+                    UserRole.role_id.in_(dept_ids),
+                    or_(UserRole.status == RoleAssignmentStatus.ACTIVE, UserRole.status.is_(None)),
+                    or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                    or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                    Role.deleted_at.is_(None),
+                    Role.name.notin_(["super_admin", "user"]),
+                )
             )
-            lead_users_subq = select(DepartmentLeadershipAssignment.employee_id).where(
-                DepartmentLeadershipAssignment.department_id.in_(dept_ids),
-                DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+            lead_users_subq = (
+                select(DepartmentLeadershipAssignment.employee_id)
+                .join(Role, DepartmentLeadershipAssignment.department_id == Role.id)
+                .where(
+                    DepartmentLeadershipAssignment.department_id.in_(dept_ids),
+                    DepartmentLeadershipAssignment.status == OrgRecordStatus.ACTIVE,
+                    or_(
+                        DepartmentLeadershipAssignment.effective_from.is_(None),
+                        DepartmentLeadershipAssignment.effective_from <= today,
+                    ),
+                    or_(
+                        DepartmentLeadershipAssignment.effective_to.is_(None),
+                        DepartmentLeadershipAssignment.effective_to >= today,
+                    ),
+                    Role.deleted_at.is_(None),
+                    Role.name.notin_(["super_admin", "user"]),
+                )
             )
             all_dept_users = dept_users_subq.union(lead_users_subq)
             return or_(
@@ -527,9 +639,9 @@ class TaskRepository(BaseRepository[Task]):
         if department_ids:
             target_depts.extend(department_ids)
 
-        if has_cross_dept_read:
-            # 1. Admin, task.all_view, task.manage, AND Department Managers:
-            #    cross-department READ visibility across all departments.
+        if can_view_all:
+            # 1. Admin (`super_admin` / `*`), `task.manage`, and explicit `task.all_view`:
+            #    cross-department visibility across all departments.
             if normalized_view == "my":
                 base_query = base_query.where(own_task_condition)
             elif normalized_view == "my_history":
@@ -538,8 +650,28 @@ class TaskRepository(BaseRepository[Task]):
                 base_query = base_query.where(any_reassigned_condition)
             if target_depts:
                 base_query = base_query.where(get_dept_task_condition(target_depts))
+        elif dept_scope_ids:
+            # 2. Department Manager: own tasks + all tasks belonging to their assigned/managed department(s).
+            #    Strict cross-department isolation: cannot view or filter unrelated departments.
+            if normalized_view == "organization":
+                raise ForbiddenException("You do not have permission to access organization-wide tasks.")
+            if target_depts and any(d not in dept_scope_ids for d in target_depts):
+                raise ForbiddenException("You do not have permission to view or filter tasks outside your assigned department.")
+            if normalized_view == "my":
+                base_query = base_query.where(own_task_condition)
+            elif normalized_view in ("history", "my_history"):
+                base_query = base_query.where(prev_assigned_condition)
+            else:
+                scoped_depts = target_depts if target_depts else list(dept_scope_ids)
+                dept_cond = get_dept_task_condition(scoped_depts)
+                if target_depts:
+                    base_query = base_query.where(dept_cond)
+                elif direct_team_condition is not None:
+                    base_query = base_query.where(or_(own_task_condition, dept_cond, direct_team_condition))
+                else:
+                    base_query = base_query.where(or_(own_task_condition, dept_cond))
         elif is_direct_manager and direct_team_condition is not None:
-            # 2. Direct Manager (User.manager_id / EmployeeReportingRelationship):
+            # 3. Direct Reporting Manager (User.manager_id / EmployeeReportingRelationship):
             #    own tasks + tasks created by or assigned to actual direct reports.
             if normalized_view == "organization":
                 raise ForbiddenException("You do not have permission to access organization-wide tasks.")
@@ -552,7 +684,8 @@ class TaskRepository(BaseRepository[Task]):
             else:
                 base_query = base_query.where(or_(own_task_condition, direct_team_condition))
         else:
-            # 3. Employee: strictly own active tasks (or own historical previous assignments in history view)
+            # 4. Normal Employee (including employee without a department assignment):
+            #    strictly own active tasks (or own historical previous assignments in history view).
             if normalized_view in ("department", "organization"):
                 raise ForbiddenException("You do not have permission to view department or organization tasks.")
             if target_depts:

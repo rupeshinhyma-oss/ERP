@@ -53,7 +53,7 @@ from app.federation.erp_main_client import (
 )
 from app.common.rate_limit import enforce_rate_limit, forgot_password_limiter
 from app.core.responses import build_success_response
-from app.hrms.rbac import resolve_hrms_visibility_for_profile
+from app.hrms.rbac import resolve_hrms_profile_flags, resolve_hrms_visibility_for_profile
 from app.rbac.dependencies import get_rbac_service
 from app.rbac.service import RBACService
 from app.users.repository import UserRepository
@@ -113,6 +113,7 @@ async def login(
     roles = await rbac_service.list_roles_for_user(user.id)
     role_names = [role.name for role in roles]
     permissions = await auth_service.get_user_effective_permissions(user.id, force_refresh=True)
+    from app.crm.dependencies import is_active_configured_salesperson
 
     hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
         rbac_service.role_repository.session,
@@ -121,6 +122,15 @@ async def login(
         roles=role_names,
         permissions=set(permissions),
         is_super_admin=(user.username == settings.BOOTSTRAP_ADMIN_USERNAME or "super_admin" in role_names),
+    )
+    hrms_is_mgr, hrms_has_visits = await resolve_hrms_profile_flags(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        roles=role_names,
+    )
+    crm_active_sp = await is_active_configured_salesperson(
+        rbac_service.role_repository.session,
+        user.id,
     )
     profile = ProfileResponse(
         id=user.id,
@@ -142,6 +152,9 @@ async def login(
         permissions=sorted(permissions),
         hrms_effective_modules=hrms_eff_mods,
         hrms_assigned_location_ids=hrms_loc_ids,
+        hrms_is_manager=hrms_is_mgr,
+        hrms_has_assigned_site_visits=hrms_has_visits,
+        crm_is_active_salesperson=crm_active_sp,
     )
 
     await audit_service.record(
@@ -318,6 +331,7 @@ async def get_profile(
 
     roles = await rbac_service.list_roles_for_user(user.id)
     role_names = [role.name for role in roles]
+    from app.crm.dependencies import is_active_configured_salesperson
 
     hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
         db,
@@ -327,6 +341,12 @@ async def get_profile(
         permissions=set(current_user.permissions),
         is_super_admin=current_user.is_super_admin,
     )
+    hrms_is_mgr, hrms_has_visits = await resolve_hrms_profile_flags(
+        db,
+        user_id=user.id,
+        roles=role_names,
+    )
+    crm_active_sp = await is_active_configured_salesperson(db, user.id)
     profile = ProfileResponse(
         id=user.id,
         first_name=user.first_name,
@@ -347,6 +367,9 @@ async def get_profile(
         permissions=sorted(current_user.permissions),
         hrms_effective_modules=hrms_eff_mods,
         hrms_assigned_location_ids=hrms_loc_ids,
+        hrms_is_manager=hrms_is_mgr,
+        hrms_has_assigned_site_visits=hrms_has_visits,
+        crm_is_active_salesperson=crm_active_sp,
     )
     return build_success_response(data=profile.model_dump(mode="json"), request_id=request.state.request_id)
 
@@ -476,6 +499,8 @@ async def sso_handover_login(
     roles = await rbac_service.list_roles_for_user(user.id)
     role_names = [role.name for role in roles]
     permissions = await auth_service.get_user_effective_permissions(user.id)
+    from app.hrms.rbac import resolve_hrms_profile_flags, resolve_hrms_visibility_for_profile
+
     hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
         db,
         user_id=user.id,
@@ -483,6 +508,17 @@ async def sso_handover_login(
         roles=role_names,
         permissions=set(permissions),
         is_super_admin=(user.username == settings.BOOTSTRAP_ADMIN_USERNAME or "super_admin" in role_names),
+    )
+    from app.crm.dependencies import is_active_configured_salesperson
+
+    hrms_is_mgr, hrms_has_visits = await resolve_hrms_profile_flags(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        roles=role_names,
+    )
+    crm_active_sp = await is_active_configured_salesperson(
+        rbac_service.role_repository.session,
+        user.id,
     )
 
     profile = ProfileResponse(
@@ -505,6 +541,9 @@ async def sso_handover_login(
         permissions=sorted(permissions),
         hrms_effective_modules=hrms_eff_mods,
         hrms_assigned_location_ids=hrms_loc_ids,
+        hrms_is_manager=hrms_is_mgr,
+        hrms_has_assigned_site_visits=hrms_has_visits,
+        crm_is_active_salesperson=crm_active_sp,
     )
 
     await audit_service.record(

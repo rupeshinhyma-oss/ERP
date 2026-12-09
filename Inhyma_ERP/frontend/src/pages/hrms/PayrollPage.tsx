@@ -314,6 +314,8 @@ export function PayrollPage() {
     if (
       isHrRole &&
       !explicitPerms.includes("hrms.payroll") &&
+      !explicitPerms.includes("hrms.payroll.own_view") &&
+      !explicitPerms.includes("hrms.payroll.review") &&
       !explicitPerms.includes("hrms.payroll.view") &&
       !explicitPerms.includes("hrms.payroll.configure") &&
       !explicitPerms.includes("hrms.payroll.approve")
@@ -322,6 +324,17 @@ export function PayrollPage() {
     }
     return false;
   }, [isTrueAdmin, explicitPerms, isHrRole]);
+
+  const canReviewCompanyPayroll = useMemo(() => {
+    if (isPayrollDenied) return false;
+    if (isTrueAdmin) return true;
+    if (explicitPerms.includes("deny:hrms.payroll.review")) return false;
+    return Boolean(
+      hasPermission("hrms.payroll.review") ||
+      hasPermission("hrms.manage") ||
+      (isHrRole && explicitPerms.includes("hrms.payroll"))
+    );
+  }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms, isHrRole]);
 
   const canConfigureSalary = useMemo(() => {
     if (isPayrollDenied) return false;
@@ -344,7 +357,7 @@ export function PayrollPage() {
   }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms]);
 
   // Check if current user can access Payroll administrative/review tabs vs self-service My Payslips.
-  // Ordinary employees and department managers without explicit Admin/HR payroll permissions
+  // Ordinary employees and department managers without explicit payroll review/config/approval permissions
   // are routed to self-service My Salary Slips (own approved payslips only).
   const isAdmin = useMemo(() => {
     if (isPayrollDenied) {
@@ -352,11 +365,11 @@ export function PayrollPage() {
     }
     return Boolean(
       isTrueAdmin ||
+      canReviewCompanyPayroll ||
       canConfigureSalary ||
-      canApprovePayroll ||
-      (isHrRole && explicitPerms.includes("hrms.payroll"))
+      canApprovePayroll
     );
-  }, [isPayrollDenied, isTrueAdmin, canConfigureSalary, canApprovePayroll, isHrRole, explicitPerms]);
+  }, [isPayrollDenied, isTrueAdmin, canReviewCompanyPayroll, canConfigureSalary, canApprovePayroll]);
 
   const [searchParams] = useSearchParams();
 

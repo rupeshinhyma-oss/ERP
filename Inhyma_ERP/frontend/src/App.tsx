@@ -30,15 +30,20 @@ import { ForbiddenPage } from "@/pages/Forbidden";
 export function HrmsRouteGuard({
   permission,
   anyPermissions,
+  allowActiveSalesperson,
   children,
 }: {
   permission?: string;
   anyPermissions?: string[];
+  allowActiveSalesperson?: "leads" | "pipelines";
   children: React.ReactNode;
 }) {
   const { hasPermission } = useAuth();
   if (!auth.isLoggedIn()) {
     return <ForbiddenPage />;
+  }
+  if (allowActiveSalesperson && auth.isActiveSalesperson(allowActiveSalesperson)) {
+    return <>{children}</>;
   }
   if (permission && !hasPermission(permission)) {
     return <ForbiddenPage />;
@@ -364,7 +369,7 @@ export function App() {
 
           <Route path="/planning" element={<Navigate to="/dashboard" replace />} />
           <Route path="/tasks/my" element={<Navigate to="/tasks?tab=my" replace />} />
-          <Route path="/tasks" element={<HrmsRouteGuard anyPermissions={["task.view", "task.create", "task.department_view", "task.all_view", "task.manage"]}><TasksPage /></HrmsRouteGuard>} />
+          <Route path="/tasks" element={<HrmsRouteGuard><TasksPage /></HrmsRouteGuard>} />
           <Route path="/tasks/kanban" element={<Navigate to="/tasks?tab=kanban" replace />} />
           <Route path="/tasks/calendar" element={<Navigate to="/tasks?tab=calendar" replace />} />
           <Route path="/technical-task/list" element={<HrmsRouteGuard><TechnicalTasksPage /></HrmsRouteGuard>} />
@@ -387,9 +392,9 @@ export function App() {
           <Route path="/marketing-tasks" element={<Navigate to="/tasks" replace />} />
 
           {/* CRM routes */}
-          <Route path="/crm/leads" element={<HrmsRouteGuard permission="crm.leads.view"><CrmLeadsPage /></HrmsRouteGuard>} />
+          <Route path="/crm/leads" element={<HrmsRouteGuard permission="crm.leads.view" allowActiveSalesperson="leads"><CrmLeadsPage /></HrmsRouteGuard>} />
           <Route path="/crm/lead-database" element={<Navigate to="/crm/leads" replace />} />
-          <Route path="/crm/pipelines" element={<HrmsRouteGuard anyPermissions={["crm.pipelines.view", "crm.pipelines.manage"]}><PipelineSetupPage /></HrmsRouteGuard>} />
+          <Route path="/crm/pipelines" element={<HrmsRouteGuard anyPermissions={["crm.pipelines.view", "crm.pipelines.manage"]} allowActiveSalesperson="pipelines"><PipelineSetupPage /></HrmsRouteGuard>} />
           <Route path="/crm/pipeline" element={<Navigate to="/crm/pipelines" replace />} />
           <Route path="/crm/distribution" element={<HrmsRouteGuard permission="crm.distribution.view"><SalespersonDistributionPage /></HrmsRouteGuard>} />
           <Route path="/crm/salespeople" element={<Navigate to="/crm/distribution" replace />} />

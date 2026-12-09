@@ -320,13 +320,26 @@ export function SetupPage() {
     toast(msg, "warning");
   };
 
-  // Auth context for permissions & scoping
+  // Auth context for separate HRMS Setup viewing, modification, location assignment & domain configuration permissions
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const explicitPerms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
   const isAdmin = Boolean(
     isSuperAdmin ||
     profile?.role === "ADMIN" ||
     profile?.username === "admin" ||
     hasPermission("hrms:admin")
+  );
+  const canModifySetup = Boolean(
+    isAdmin ||
+    (!explicitPerms.includes("deny:hrms.setup.manage") &&
+      !explicitPerms.includes("deny:hrms.setup") &&
+      (hasPermission("hrms.setup.manage") || hasPermission("hrms.setup") || hasPermission("hrms.manage")))
+  );
+  const canViewSetup = Boolean(
+    canModifySetup ||
+    (!explicitPerms.includes("deny:hrms.setup.view") &&
+      !explicitPerms.includes("deny:hrms.setup") &&
+      hasPermission("hrms.setup.view"))
   );
   const canManageLocationAssignments = Boolean(
     isSuperAdmin ||
@@ -334,18 +347,54 @@ export function SetupPage() {
     profile?.username === "admin" ||
     hasPermission("hrms.location_assignments.manage")
   );
+  const canConfigureLeave = Boolean(canModifySetup || hasPermission("hrms.leave.configure"));
+  const canConfigureExpenses = Boolean(canModifySetup || hasPermission("hrms.expenses.configure"));
+  const canConfigureAttendance = Boolean(canModifySetup || hasPermission("hrms.attendance.configure"));
+
+  const canSeeLeaveTypesTab = canViewSetup || canConfigureLeave;
+  const canSeeExpenseSettingsTab = canViewSetup || canConfigureExpenses;
+  const canSeeGeoFencingTab = canViewSetup || canConfigureAttendance;
+  const canSeeEmployeeLocationsTab = canViewSetup || canManageLocationAssignments;
+  const canSeeDetailedTrackingTab = canViewSetup || canConfigureAttendance;
+  const canSeeReturnTimerTab = canViewSetup || canConfigureAttendance;
+  const canSeeAttendanceDownloadTab = canViewSetup || canConfigureAttendance || hasPermission("hrms.employees.manage");
 
   const isExportPrivileged = Boolean(
     isAdmin ||
+    canModifySetup ||
+    hasPermission("hrms.employees.manage") ||
     String((profile as any)?.role || "").toLowerCase() === "hr" ||
     String((profile as any)?.role || "").toLowerCase() === "department_manager" ||
     profile?.roles?.some((r: any) =>
-      ["admin", "hr", "department_manager", "manager"].includes(String(r.name || r).toLowerCase())
+      ["admin", "hr", "department_manager"].includes(String(r.name || r).toLowerCase())
     ) ||
     hasPermission("hrms:admin") ||
-    hasPermission("hrms") ||
     hasPermission("hrms.manage")
   );
+
+  // Auto-select the first permitted tab when user holds only specific setup capabilities (e.g. Location Assignments only)
+  useEffect(() => {
+    const permittedTabs: Array<typeof activeTab> = [];
+    if (canSeeLeaveTypesTab) permittedTabs.push("leaveTypes");
+    if (canSeeExpenseSettingsTab) permittedTabs.push("expenseSettings");
+    if (canSeeGeoFencingTab) permittedTabs.push("geoFencing");
+    if (canSeeEmployeeLocationsTab) permittedTabs.push("employeeLocations");
+    if (canSeeDetailedTrackingTab) permittedTabs.push("detailedTracking");
+    if (canSeeReturnTimerTab) permittedTabs.push("returnTimer");
+    if (canSeeAttendanceDownloadTab) permittedTabs.push("attendanceDownload");
+    if (permittedTabs.length > 0 && !permittedTabs.includes(activeTab)) {
+      setActiveTab(permittedTabs[0]);
+    }
+  }, [
+    activeTab,
+    canSeeLeaveTypesTab,
+    canSeeExpenseSettingsTab,
+    canSeeGeoFencingTab,
+    canSeeEmployeeLocationsTab,
+    canSeeDetailedTrackingTab,
+    canSeeReturnTimerTab,
+    canSeeAttendanceDownloadTab,
+  ]);
 
   // -------------------------------------------------------------------------
   // COMMON: EMPLOYEES DIRECTORY
@@ -1489,22 +1538,31 @@ export function SetupPage() {
     }
   };
 
-  // Initial load based on tab
+  // Initial load based on tab (strictly gated by tab capability to avoid unauthorized fetches)
   useEffect(() => {
-    if (activeTab === "leaveTypes") fetchLeaveTypes();
-    else if (activeTab === "expenseSettings") fetchExpenseData();
-    else if (activeTab === "geoFencing") fetchLocations();
-    else if (activeTab === "detailedTracking") {
+    if (activeTab === "leaveTypes" && canSeeLeaveTypesTab) fetchLeaveTypes();
+    else if (activeTab === "expenseSettings" && canSeeExpenseSettingsTab) fetchExpenseData();
+    else if (activeTab === "geoFencing" && canSeeGeoFencingTab) fetchLocations();
+    else if (activeTab === "detailedTracking" && canSeeDetailedTrackingTab) {
       fetchDetailedTrackingEmployees();
-    } else if (activeTab === "returnTimer") {
+    } else if (activeTab === "returnTimer" && canSeeReturnTimerTab) {
       fetchReturnTimerData();
-    } else if (activeTab === "attendanceDownload") {
+    } else if (activeTab === "attendanceDownload" && canSeeAttendanceDownloadTab) {
       fetchEmployeesList();
-    } else if (activeTab === "employeeLocations") {
+    } else if (activeTab === "employeeLocations" && canSeeEmployeeLocationsTab) {
       fetchEmployeeLocations();
       fetchLocations();
     }
-  }, [activeTab]);
+  }, [
+    activeTab,
+    canSeeLeaveTypesTab,
+    canSeeExpenseSettingsTab,
+    canSeeGeoFencingTab,
+    canSeeDetailedTrackingTab,
+    canSeeReturnTimerTab,
+    canSeeAttendanceDownloadTab,
+    canSeeEmployeeLocationsTab,
+  ]);
 
   return (
     <AppShell activeKey="hrms-setup">
@@ -1519,70 +1577,121 @@ export function SetupPage() {
 
 
 
-        {/* Setup Internal Screen Tabs */}
+        {/* Read-only notice when user holds hrms.setup.view without modification rights */}
+        {canViewSetup && !canModifySetup && (
+          <div
+            data-testid="setup-readonly-banner"
+            style={{
+              background: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              color: "#1e40af",
+              borderRadius: "8px",
+              padding: "10px 14px",
+              fontSize: "13px",
+              marginBottom: "14px",
+              fontWeight: 500,
+            }}
+          >
+            Read-Only HRMS Setup Mode — You have Setup Viewing access without global modification permissions.
+          </div>
+        )}
+
+        {/* Setup Internal Screen Tabs — gated individually by capability */}
         <div className="hrms-tabs-nav">
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "leaveTypes" ? "active" : ""}`}
-            onClick={() => setActiveTab("leaveTypes")}
-          >
-            <IconCalendar />
-            <span>Leave Types</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "expenseSettings" ? "active" : ""}`}
-            onClick={() => setActiveTab("expenseSettings")}
-          >
-            <IconCreditCard />
-            <span>Expense Settings</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "geoFencing" ? "active" : ""}`}
-            onClick={() => setActiveTab("geoFencing")}
-          >
-            <IconPin />
-            <span>Geo Fencing</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "employeeLocations" ? "active" : ""}`}
-            onClick={() => setActiveTab("employeeLocations")}
-          >
-            <IconMap />
-            <span>Employee Location Assignment</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "detailedTracking" ? "active" : ""}`}
-            onClick={() => setActiveTab("detailedTracking")}
-          >
-            <IconMap />
-            <span>Detailed Tracking</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "returnTimer" ? "active" : ""}`}
-            onClick={() => setActiveTab("returnTimer")}
-          >
-            <IconClock />
-            <span>Return Timer</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "attendanceDownload" ? "active" : ""}`}
-            onClick={() => setActiveTab("attendanceDownload")}
-          >
-            <IconFileText />
-            <span>Attendance Download</span>
-          </button>
+          {canSeeLeaveTypesTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "leaveTypes" ? "active" : ""}`}
+              onClick={() => setActiveTab("leaveTypes")}
+            >
+              <IconCalendar />
+              <span>Leave Types</span>
+            </button>
+          )}
+          {canSeeExpenseSettingsTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "expenseSettings" ? "active" : ""}`}
+              onClick={() => setActiveTab("expenseSettings")}
+            >
+              <IconCreditCard />
+              <span>Expense Settings</span>
+            </button>
+          )}
+          {canSeeGeoFencingTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "geoFencing" ? "active" : ""}`}
+              onClick={() => setActiveTab("geoFencing")}
+            >
+              <IconPin />
+              <span>Geo Fencing</span>
+            </button>
+          )}
+          {canSeeEmployeeLocationsTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "employeeLocations" ? "active" : ""}`}
+              onClick={() => setActiveTab("employeeLocations")}
+            >
+              <IconMap />
+              <span>Employee Location Assignment</span>
+            </button>
+          )}
+          {canSeeDetailedTrackingTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "detailedTracking" ? "active" : ""}`}
+              onClick={() => setActiveTab("detailedTracking")}
+            >
+              <IconMap />
+              <span>Detailed Tracking</span>
+            </button>
+          )}
+          {canSeeReturnTimerTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "returnTimer" ? "active" : ""}`}
+              onClick={() => setActiveTab("returnTimer")}
+            >
+              <IconClock />
+              <span>Return Timer</span>
+            </button>
+          )}
+          {canSeeAttendanceDownloadTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "attendanceDownload" ? "active" : ""}`}
+              onClick={() => setActiveTab("attendanceDownload")}
+            >
+              <IconFileText />
+              <span>Attendance Download</span>
+            </button>
+          )}
         </div>
+
+        {/* ================================================================= */}
+        {/* NO ACCESS FALLBACK                                                */}
+        {/* ================================================================= */}
+        {!canSeeLeaveTypesTab &&
+          !canSeeExpenseSettingsTab &&
+          !canSeeGeoFencingTab &&
+          !canSeeEmployeeLocationsTab &&
+          !canSeeDetailedTrackingTab &&
+          !canSeeReturnTimerTab &&
+          !canSeeAttendanceDownloadTab && (
+            <div className="card" data-testid="setup-no-access-card" style={{ padding: "24px", textAlign: "center" }}>
+              <h2 className="hrms-section-title">HRMS Setup Access Restricted</h2>
+              <p className="hrms-section-desc" style={{ marginTop: "6px" }}>
+                You do not have permission to view or manage HRMS Setup configurations.
+              </p>
+            </div>
+          )}
 
         {/* ================================================================= */}
         {/* TAB 1: LEAVE TYPES                                                */}
         {/* ================================================================= */}
-        {activeTab === "leaveTypes" && (
+        {activeTab === "leaveTypes" && canSeeLeaveTypesTab && (
           <div className="hrms-tab-content">
             <div className="card">
               <div className="card-header">
@@ -1590,9 +1699,11 @@ export function SetupPage() {
                   <h2 className="hrms-section-title">Leave Types & Entitlements</h2>
                   <div className="hrms-section-desc">Manage standard organizational leave categories and accrual rules</div>
                 </div>
-                <button type="button" className="btn btn-primary" onClick={openAddLeaveModal}>
-                  + Add Leave Type
-                </button>
+                {canConfigureLeave && (
+                  <button type="button" className="btn btn-primary" onClick={openAddLeaveModal}>
+                    + Add Leave Type
+                  </button>
+                )}
               </div>
 
               {loadingLeaves ? (
@@ -1721,7 +1832,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {/* TAB 2: EXPENSE SETTINGS                                           */}
         {/* ================================================================= */}
-        {activeTab === "expenseSettings" && (
+        {activeTab === "expenseSettings" && canSeeExpenseSettingsTab && (
           <div className="hrms-tab-content">
             {/* Section A: Expense Categories */}
             <div className="card">
@@ -1730,9 +1841,11 @@ export function SetupPage() {
                   <h2 className="hrms-section-title">Expense Categories</h2>
                   <div className="hrms-section-desc">Manage reimbursable expense codes and classifications</div>
                 </div>
-                <button type="button" className="btn btn-primary" onClick={openAddCategoryModal}>
-                  + Add Category
-                </button>
+                {canConfigureExpenses && (
+                  <button type="button" className="btn btn-primary" onClick={openAddCategoryModal}>
+                    + Add Category
+                  </button>
+                )}
               </div>
 
               {loadingExpenses ? (
@@ -2000,11 +2113,13 @@ export function SetupPage() {
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "20px" }}>
-                <button type="submit" className="btn btn-primary" disabled={savingSettings}>
-                  {savingSettings ? "Saving Settings..." : "Save Expense Settings"}
-                </button>
-              </div>
+              {canConfigureExpenses && (
+                <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "20px" }}>
+                  <button type="submit" className="btn btn-primary" disabled={savingSettings}>
+                    {savingSettings ? "Saving Settings..." : "Save Expense Settings"}
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         )}
@@ -2012,7 +2127,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {/* TAB 3: GEO FENCING (OFFICE LOCATIONS)                             */}
         {/* ================================================================= */}
-        {activeTab === "geoFencing" && (
+        {activeTab === "geoFencing" && canSeeGeoFencingTab && (
           <div className="hrms-tab-content">
             <div className="card">
               <div className="card-header">
@@ -2020,9 +2135,11 @@ export function SetupPage() {
                   <h2 className="hrms-section-title">Geo Fencing Parameters</h2>
                   <div className="hrms-section-desc">Office boundary coordinates, GPS radius, and geofenced punch enforcement</div>
                 </div>
-                <button type="button" className="btn btn-primary" onClick={openAddOfficeModal}>
-                  + Add Office
-                </button>
+                {canModifySetup && (
+                  <button type="button" className="btn btn-primary" onClick={openAddOfficeModal}>
+                    + Add Office
+                  </button>
+                )}
               </div>
 
               {/* Part 5 — Verified Summary Card for Inspected / Selected Office */}
@@ -2037,13 +2154,15 @@ export function SetupPage() {
                       <span className="hrms-verified-badge">
                         ✓ GPS Verified
                       </span>
-                      <button
-                        type="button"
-                        className="hrms-btn-action"
-                        onClick={() => openEditOfficeModal(selectedOffice)}
-                      >
-                        Edit Geofence
-                      </button>
+                      {canModifySetup && (
+                        <button
+                          type="button"
+                          className="hrms-btn-action"
+                          onClick={() => openEditOfficeModal(selectedOffice)}
+                        >
+                          Edit Geofence
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="hrms-summary-address">
@@ -2202,7 +2321,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {/* SUB-TAB 1: DETAILED TRACKING                                      */}
         {/* ================================================================= */}
-        {activeTab === "detailedTracking" && (
+        {activeTab === "detailedTracking" && canSeeDetailedTrackingTab && (
           <div className="hrms-tab-content">
             {/* Header info */}
             <div className="card" style={{ marginBottom: "20px" }}>
@@ -2418,7 +2537,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {/* SUB-TAB 2: RETURN TIMER                                           */}
         {/* ================================================================= */}
-        {activeTab === "returnTimer" && (
+        {activeTab === "returnTimer" && canSeeReturnTimerTab && (
           <div className="hrms-tab-content">
             {/* Card 1: Organization Default */}
             <div className="card" style={{ marginBottom: "24px" }}>
@@ -2743,7 +2862,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {/* SUB-TAB 3: ATTENDANCE DOWNLOAD                                    */}
         {/* ================================================================= */}
-        {activeTab === "attendanceDownload" && (
+        {activeTab === "attendanceDownload" && canSeeAttendanceDownloadTab && (
           <div className="hrms-tab-content">
             <div className="card" style={{ maxWidth: "760px", margin: "0 auto" }}>
               <div className="card-header" style={{ borderBottom: "1px solid var(--color-border, #e2e8f0)" }}>
@@ -3009,7 +3128,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {/* SUB-TAB 7: EMPLOYEE LOCATION ASSIGNMENT                           */}
         {/* ================================================================= */}
-        {activeTab === "employeeLocations" && (
+        {activeTab === "employeeLocations" && canSeeEmployeeLocationsTab && (
           <div className="hrms-tab-content">
             <div className="card">
               <div className="card-header">

@@ -923,7 +923,12 @@ class CrmSalespersonDistributionService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_actor_scope(self, actor: CurrentUser) -> set[uuid.UUID] | None:
+    async def get_actor_scope(
+        self,
+        actor: CurrentUser,
+        *,
+        allow_explicit_distribution_admin: bool = False,
+    ) -> set[uuid.UUID] | None:
         """
         Evaluate actor permissions and organizational placement.
 
@@ -993,6 +998,16 @@ class CrmSalespersonDistributionService:
         )
 
         if not is_manager:
+            if allow_explicit_distribution_admin:
+                raw_perms = set(actor.permissions or ())
+                has_deny = any(
+                    p in raw_perms
+                    for p in ("deny:crm.distribution.view", "deny:crm.distribution.manage", "block:crm.distribution.view", "block:crm.distribution.manage")
+                )
+                if not has_deny and (
+                    "crm.distribution.manage" in raw_perms or "crm.distribution.view" in raw_perms
+                ):
+                    return None
             raise ForbiddenException("You do not have permission to view or manage salesperson distribution.")
 
         # Resolve departments managed by this manager
@@ -1033,7 +1048,7 @@ class CrmSalespersonDistributionService:
         List users eligible to act as salesperson configuration subjects with distribution settings.
         Enforces manager department scoping.
         """
-        allowed_scope = await self.get_actor_scope(actor)
+        allowed_scope = await self.get_actor_scope(actor, allow_explicit_distribution_admin=True)
 
         # 1. Fetch users
         users_stmt = select(User).where(User.deleted_at.is_(None))
@@ -1232,7 +1247,7 @@ class CrmSalespersonDistributionService:
         actor: CurrentUser,
     ) -> SalespersonDistributionItem:
         """Fetch distribution configuration and metrics for a single salesperson."""
-        allowed_scope = await self.get_actor_scope(actor)
+        allowed_scope = await self.get_actor_scope(actor, allow_explicit_distribution_admin=True)
         if allowed_scope is not None and user_id not in allowed_scope:
             raise ForbiddenException("Cannot access salesperson distribution outside your authorized department/team scope.")
 
@@ -1258,7 +1273,7 @@ class CrmSalespersonDistributionService:
         Update an individual salesperson's distribution settings.
         Validates user status, territory existence, and manager scope.
         """
-        allowed_scope = await self.get_actor_scope(actor)
+        allowed_scope = await self.get_actor_scope(actor, allow_explicit_distribution_admin=True)
         if allowed_scope is not None and user_id not in allowed_scope:
             raise ForbiddenException("Cannot configure salesperson outside your authorized department/team scope.")
 
@@ -1354,7 +1369,7 @@ class CrmSalespersonDistributionService:
         actor: CurrentUser,
     ) -> int:
         """Bulk update assignment eligibility for multiple users with confirmation."""
-        allowed_scope = await self.get_actor_scope(actor)
+        allowed_scope = await self.get_actor_scope(actor, allow_explicit_distribution_admin=True)
         for uid in payload.user_ids:
             if allowed_scope is not None and uid not in allowed_scope:
                 raise ForbiddenException("Cannot configure salespeople outside your authorized department/team scope.")

@@ -15,6 +15,7 @@ export interface NavSubItem {
   icon?: IconKey;
   permission?: string;
   anyPermissions?: string[];
+  allowActiveSalesperson?: "leads" | "pipelines";
   superAdminOnly?: boolean;
 }
 
@@ -25,6 +26,7 @@ export interface NavItem {
   icon: IconKey;
   permission?: string;
   anyPermissions?: string[];
+  allowActiveSalesperson?: "leads" | "pipelines";
   superAdminOnly?: boolean;
   children?: NavSubItem[];
 }
@@ -39,13 +41,13 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "DASHBOARD",
     items: [
       { key: "dashboard", label: "Dashboard", path: "/dashboard", icon: "dashboard" },
-      { key: "feed", label: "Feed", path: "/feed", icon: "messageSquare", permission: "feed.view" },
+      { key: "feed", label: "Feed", path: "/feed", icon: "messageSquare" },
     ],
   },
   {
     label: "TASK",
     items: [
-      { key: "tasks", label: "Tasks", path: "/tasks", icon: "task", permission: "task.view" },
+      { key: "tasks", label: "Tasks", path: "/tasks", icon: "task" },
       { key: "technical-tasks", label: "Technical Tasks", path: "/technical-task/list", icon: "wrench", permission: "technicaltask.view" },
       { key: "payments", label: "Payments", path: "/payments", icon: "currency", permission: "payment.view" },
       { key: "technician-operations", label: "Technician Ops & Wallet", path: "/technician-operations", icon: "truck", permission: "technician_operations.view" },
@@ -62,8 +64,8 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "CRM",
     items: [
-      { key: "crm-leads", label: "Lead Database", path: "/crm/leads", icon: "lead", permission: "crm.leads.view" },
-      { key: "crm-pipelines", label: "Pipeline Setup", path: "/crm/pipelines", icon: "pipeline", anyPermissions: ["crm.pipelines.view", "crm.pipelines.manage"] },
+      { key: "crm-leads", label: "Lead Database", path: "/crm/leads", icon: "lead", permission: "crm.leads.view", allowActiveSalesperson: "leads" },
+      { key: "crm-pipelines", label: "Pipeline Setup", path: "/crm/pipelines", icon: "pipeline", anyPermissions: ["crm.pipelines.view", "crm.pipelines.manage"], allowActiveSalesperson: "pipelines" },
       { key: "crm-distribution", label: "Salesperson Configuration", path: "/crm/distribution", icon: "users", permission: "crm.distribution.view" },
     ],
   },

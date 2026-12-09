@@ -81,7 +81,14 @@ async def lookup_products(
     q: str | None = Query(None, description="Search term for product name, code, or barcode"),
     limit: int = Query(50, ge=1, le=100),
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """Search and lookup non-deleted, active, sellable Product Master items."""
     res = await service.search_products(query=q, limit=limit, actor=current_user)
@@ -101,7 +108,14 @@ async def list_lead_products(
     request: Request,
     lead_id: uuid.UUID,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """List associated products of interest for a lead."""
     res = await service.list_lead_products(lead_id=lead_id, actor=current_user)
@@ -118,7 +132,15 @@ async def associate_lead_product(
     lead_id: uuid.UUID,
     payload: CrmLeadProductCreate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """Link an existing Product Master product to a lead."""
     res = await service.associate_product(lead_id=lead_id, payload=payload, actor=current_user)
@@ -156,7 +178,14 @@ async def list_lead_quotations(
     request: Request,
     lead_id: uuid.UUID,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """List all quotations created for a lead."""
     res = await service.list_lead_quotations(lead_id=lead_id, actor=current_user)
@@ -173,7 +202,15 @@ async def create_sales_quotation(
     lead_id: uuid.UUID,
     payload: CrmSalesQuotationCreate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """Create a new sales quotation with validated items and decimal-safe totals."""
     res = await service.create_quotation(lead_id=lead_id, payload=payload, actor=current_user)
@@ -188,7 +225,14 @@ async def get_sales_quotation(
     request: Request,
     quotation_id: uuid.UUID,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """Get single quotation details, checking lead access authorization."""
     res = await service.get_quotation(quotation_id=quotation_id, actor=current_user)
@@ -208,7 +252,15 @@ async def update_sales_quotation(
     quotation_id: uuid.UUID,
     payload: CrmSalesQuotationUpdate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """Update quotation draft or finalize revision snapshot."""
     res = await service.update_quotation(quotation_id=quotation_id, payload=payload, actor=current_user)
@@ -224,7 +276,15 @@ async def update_quotation_status(
     quotation_id: uuid.UUID,
     payload: CrmQuotationStatusUpdate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """Change quotation lifecycle status."""
     res = await service.update_quotation_status(quotation_id=quotation_id, payload=payload, actor=current_user)
@@ -239,7 +299,14 @@ async def update_quotation_status(
 async def list_quotation_versions(
     quotation_id: uuid.UUID,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> list[CrmQuotationVersionRead]:
     """Retrieve archived revision snapshots of a sales quotation."""
     return await service.list_quotation_versions(quotation_id=quotation_id, actor=current_user)
@@ -255,7 +322,14 @@ async def get_quotation_pdf(
     quotation_id: uuid.UUID,
     version: int | None = Query(None, description="Optional revision version number (defaults to current version)"),
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.view", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.view",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> Response:
     """
     Generate and stream official Sales Quotation PDF from saved snapshot.
@@ -303,7 +377,15 @@ async def record_quotation_share_activity(
     quotation_id: uuid.UUID,
     payload: CrmQuotationShareActivityCreate,
     service: CrmQuotationService = Depends(get_quotation_service),
-    current_user: CurrentUser = Depends(require_crm_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")),
+    current_user: CurrentUser = Depends(
+        require_crm_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
+    ),
 ) -> dict[str, Any]:
     """
     Log sharing attempt or opened composer action for email/whatsapp.

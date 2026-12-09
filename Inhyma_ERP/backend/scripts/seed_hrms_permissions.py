@@ -23,12 +23,43 @@ from app.rbac.repository import PermissionRepository, RoleRepository
 logger = get_logger(__name__)
 
 NEW_PERMISSIONS = [
-    ("hrms.view", "hrms", "hrms", "view", "ALL", "View HRMS modules: Attendance, Leave, Expenses, Site Visit, Payroll, Setup."),
-    ("hrms.create", "hrms", "hrms", "create", "ALL", "Create leave requests, regularization requests, and HRMS records."),
-    ("hrms.update", "hrms", "hrms", "update", "ALL", "Edit HRMS records, leave types, holidays, and policies."),
-    ("hrms.approve", "hrms", "hrms", "approve", "ALL", "Approve or reject leave requests and attendance regularizations."),
-    ("hrms.manage", "hrms", "hrms", "manage", "ALL", "Full administrative control over HRMS setup, leave types, adjustments, and approvals."),
-    ("hrms.location_assignments.manage", "hrms", "hrms-setup", "manage", "ALL", "Assign primary and additional office locations to employees for multi-location attendance."),
+    # A. Employee Self-Service
+    ("hrms.attendance.own_view", "hrms", "attendance", "view", "OWN", "View own attendance calendar, punch in/out when assigned an eligible office location, and submit own regularization requests."),
+    ("hrms.leave.own_view", "hrms", "leave", "view", "OWN", "View own permitted leave balances and history, and submit or cancel own leave requests."),
+    ("hrms.expenses.own_view", "hrms", "expenses", "view", "OWN", "View own expense claims and create, edit, or submit own expense claims."),
+    ("hrms.payroll.own_view", "hrms", "payroll", "view", "OWN", "View and download own approved monthly payslips and permitted personal payroll statements."),
+    ("hrms.site_visits.own_view", "hrms", "site_visits", "view", "OWN", "View own assigned site visits, detailed visit tracking, and check in/out on assigned visits only."),
+    ("hrms.assets.own_view", "hrms", "assets", "view", "OWN", "View own assigned company assets (read-only)."),
+    # B–F. Module Access & Configuration
+    ("hrms.attendance", "hrms", "attendance", "view", "ALL", "Access HRMS Attendance module (view own attendance; no Approval or Settings tabs unless separately authorized)."),
+    ("hrms.attendance.configure", "hrms", "attendance", "manage", "ALL", "Access Attendance Settings tab and configure shift timings, grace rules, late/half-day thresholds, and return-timer policies."),
+    ("hrms.leave", "hrms", "leave", "view", "ALL", "Access HRMS Leave module for employee leave balances and requests."),
+    ("hrms.leave.configure", "hrms", "leave", "manage", "ALL", "Configure Leave Types, Leave Plans, Holiday Master, and Employee Leave Balance Adjustments."),
+    ("hrms.expenses", "hrms", "expenses", "view", "ALL", "Access HRMS Expense Management module for employee expense claims."),
+    ("hrms.expenses.configure", "hrms", "expenses", "manage", "ALL", "Configure Expense Categories and Expense Claim Settings/Workflow Rules."),
+    ("hrms.payroll", "hrms", "payroll", "view", "ALL", "Access HRMS Payroll module (own approved payslips for employees; company review for authorized HR)."),
+    ("hrms.payroll.review", "hrms", "payroll", "view", "ALL", "Review company-wide employee salary structures, monthly payroll snapshots, and adjustments in read-only mode."),
+    ("hrms.payroll.configure", "hrms", "payroll", "manage", "ALL", "Configure payroll components, preview salary rules, assign/revise employee salaries, edit items, add adjustments, and calculate monthly payroll."),
+    ("hrms.payroll.approve", "hrms", "payroll", "approve", "ALL", "Approve and lock calculated monthly payroll runs, or reopen approved payroll runs with audit history."),
+    ("hrms.site_visits", "hrms", "site_visits", "view", "ALL", "Access HRMS Site Visit and GPS tracking module within assigned or managed scope."),
+    ("hrms.site_visits.manage", "hrms", "site_visits", "manage", "ALL", "Administer Site Visits: create, edit, reassign, and cancel visits and oversee tracking within authorized scope."),
+    # G. Independent Approvals
+    ("hrms.attendance.approve", "hrms", "attendance", "approve", "ALL", "Access Attendance Approval tab and approve or reject attendance regularization requests within authorized scope."),
+    ("hrms.leave.approve", "hrms", "leave", "approve", "ALL", "Access Leave Approvals tab and approve or reject employee leave requests within authorized scope."),
+    ("hrms.expenses.approve", "hrms", "expenses", "approve", "ALL", "Access Expense Approvals view and approve, reject, or reimburse expense claims within authorized scope."),
+    ("hrms.approve", "hrms", "hrms", "approve", "ALL", "Legacy broad approval permission covering Attendance, Leave, and Expense approvals (prefer independent per-module approval permissions)."),
+    # H. HRMS Setup
+    ("hrms.setup.view", "hrms", "setup", "view", "ALL", "View HRMS Setup configurations (Locations, Leave Types, Expense Settings, Tracking, Return Timer) in read-only mode."),
+    ("hrms.setup.manage", "hrms", "setup", "manage", "ALL", "Modify global HRMS Setup configurations (Geo-Fencing Locations, Tracking Defaults/Overrides, Return Timers, Leave & Expense setup)."),
+    ("hrms.setup", "hrms", "setup", "manage", "ALL", "Legacy combined access to view and modify HRMS Setup configuration (Admin / authorized Setup Admins only)."),
+    ("hrms.location_assignments.manage", "hrms", "hrms-setup", "manage", "ALL", "Assign primary and additional eligible office locations to employees and inspect assignment history."),
+    # I. Administration
+    ("hrms.employees.manage", "hrms", "hrms", "manage", "ALL", "Company-wide HRMS employee directory and workforce administration access."),
+    ("hrms.assets", "hrms", "assets", "manage", "ALL", "Administer HRMS Asset Management module (company-wide asset inventory, assignments, returns, and maintenance)."),
+    ("hrms.view", "hrms", "hrms", "view", "ALL", "Legacy base HRMS read-only marker (not required for employee self-service)."),
+    ("hrms.create", "hrms", "hrms", "create", "ALL", "Legacy broad HRMS create marker (not required for employee self-service)."),
+    ("hrms.update", "hrms", "hrms", "update", "ALL", "Legacy broad HRMS edit marker (not required for employee self-service)."),
+    ("hrms.manage", "hrms", "hrms", "manage", "ALL", "Full administrative control over all HRMS modules, approvals, configurations, and global setup."),
 ]
 
 
@@ -55,6 +86,16 @@ async def seed_permissions() -> None:
                 created_perms.append(perm)
                 logger.info(f"Created permission: {code}")
             else:
+                if (
+                    existing.page != page
+                    or existing.action != action
+                    or existing.scope != scope
+                    or existing.description != description
+                ):
+                    existing.page = page
+                    existing.action = action
+                    existing.scope = scope
+                    existing.description = description
                 created_perms.append(existing)
 
         await session.flush()

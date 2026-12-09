@@ -100,6 +100,7 @@ export interface CrmPipelineItem {
 export function PipelineSetupPage() {
   const showToast = useToast();
   const canManage = auth.hasPermission("crm.pipelines.manage");
+  const canCreate = canManage || auth.isActiveSalesperson("pipelines");
 
   // Main data states
   const [pipelines, setPipelines] = useState<CrmPipelineItem[]>([]);
@@ -486,12 +487,12 @@ export function PipelineSetupPage() {
         await apiPut(`/api/v1/crm/pipelines/${editingPipeline.id}`, payload);
         showToast(`Pipeline "${trimmedName}" updated successfully.`, "success");
       } else {
-        // Create
+        // Create (only authorized pipeline managers may mark a new pipeline as default or inactive)
         const payload: Record<string, any> = {
           name: trimmedName,
           description: pipelineDesc.trim() || null,
-          is_default: pipelineIsDefault,
-          is_active: pipelineIsActive,
+          is_default: canManage ? pipelineIsDefault : false,
+          is_active: canManage ? pipelineIsActive : true,
           stages: createStages.map((s, idx) => ({
             name: s.name.trim(),
             stage_type: s.stage_type,
@@ -867,7 +868,7 @@ export function PipelineSetupPage() {
               Refresh
             </button>
 
-            {canManage && (
+            {canCreate && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1203,7 +1204,7 @@ export function PipelineSetupPage() {
                             }}
                           >
                             <IconSliders style={{ width: "13px", height: "13px" }} />
-                            Manage Stages
+                            {canManage ? "Manage Stages" : "View Stages"}
                           </button>
 
                           {canManage && !pipe.is_default && pipe.is_active && (
@@ -1407,59 +1408,63 @@ export function PipelineSetupPage() {
                 />
               </div>
 
-              {/* 4. Default Pipeline checkbox (compact row) */}
-              <div style={{ marginBottom: "12px" }}>
-                <label
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                    fontSize: "13.5px",
-                    fontWeight: 600,
-                    color: "#1e293b",
-                    userSelect: "none",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={pipelineIsDefault}
-                    onChange={(e) => setPipelineIsDefault(e.target.checked)}
-                    style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
-                  />
-                  <span>Default Pipeline</span>
-                </label>
-                <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
-                  Routes unassigned new leads directly into this pipeline.
+              {/* 4. Default Pipeline checkbox (Pipeline Managers only — cannot override existing default) */}
+              {canManage && (
+                <div style={{ marginBottom: "12px" }}>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      cursor: "pointer",
+                      fontSize: "13.5px",
+                      fontWeight: 600,
+                      color: "#1e293b",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pipelineIsDefault}
+                      onChange={(e) => setPipelineIsDefault(e.target.checked)}
+                      style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
+                    />
+                    <span>Default Pipeline</span>
+                  </label>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
+                    Routes unassigned new leads directly into this pipeline.
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 5. Active Pipeline checkbox (compact row) */}
-              <div style={{ marginBottom: "20px" }}>
-                <label
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                    fontSize: "13.5px",
-                    fontWeight: 600,
-                    color: "#1e293b",
-                    userSelect: "none",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={pipelineIsActive}
-                    onChange={(e) => setPipelineIsActive(e.target.checked)}
-                    style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
-                  />
-                  <span>Active Pipeline</span>
-                </label>
-                <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
-                  Inactive pipelines cannot accept new leads.
+              {/* 5. Active Pipeline checkbox (Pipeline Managers only) */}
+              {canManage && (
+                <div style={{ marginBottom: "20px" }}>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      cursor: "pointer",
+                      fontSize: "13.5px",
+                      fontWeight: 600,
+                      color: "#1e293b",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pipelineIsActive}
+                      onChange={(e) => setPipelineIsActive(e.target.checked)}
+                      style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
+                    />
+                    <span>Active Pipeline</span>
+                  </label>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
+                    Inactive pipelines cannot accept new leads.
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* 6. Stage Setup section (Create mode only) */}
               {!editingPipeline && (

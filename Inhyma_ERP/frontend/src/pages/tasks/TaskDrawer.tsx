@@ -361,9 +361,14 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
   const [timeline, setTimeline] = useState<TaskTimelineItem[]>([]);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
 
+  const rawPerms = Array.isArray(profile?.permissions) ? profile.permissions : [];
+  const isAssignDenied =
+    rawPerms.includes("deny:task.assign") || rawPerms.includes("block:task.assign");
+  const isEscalateDenied =
+    rawPerms.includes("deny:task.escalate") || rawPerms.includes("block:task.escalate");
   const canManage = hasPermission("task.manage") || isSuperAdmin;
-  const canAssign = hasPermission("task.assign") || canManage;
-  const canEscalate = hasPermission("task.escalate") || canManage;
+  const canAssign = canManage || !isAssignDenied;
+  const canEscalate = canManage || !isEscalateDenied;
 
   const loadTask = async (id: string) => {
     setLoading(true);
@@ -911,8 +916,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
   const isActiveDeptManagerOfTask = Boolean(
     task &&
       !canManage &&
-      !hasPermission("task.all_view") &&
-      (hasPermission("task.create") || hasPermission("task.assign")) &&
       (task as any).department_id &&
       managedDeptIds.includes((task as any).department_id)
   );
@@ -920,7 +923,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
     task && (canManage || isCreatorOrAssignee || isActiveDeptManagerOfTask)
   );
   // Strict assignee-change authorization: active assignees CANNOT reassign tasks;
-  // only Admin / task.manage, original creator (with task.assign), or active Dept Manager (with task.assign).
+  // only Admin / task.manage, original creator, or active Dept Manager of the task's department.
   const canChangeAssignee = Boolean(
     task &&
       (typeof task.can_change_assignee === "boolean"
@@ -933,6 +936,9 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       (canEditTask ||
         watchersList.some((w) => w.user_id === profile?.id) ||
         (profile?.id && task.approver_id === profile.id))
+  );
+  const canEscalateTask = Boolean(
+    task && canEscalate && !isPreviousAssigneeReadOnly && canCollaborate
   );
   const canApproveTask = Boolean(
     task &&
@@ -1226,7 +1232,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            {canEscalate && onEscalateRequest && task && !isPreviousAssigneeReadOnly && (
+            {canEscalateTask && onEscalateRequest && task && (
               <button
                 type="button"
                 className="btn btn-small"
@@ -2452,7 +2458,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
                   Unlimited Escalation Records ({task.escalations.length})
                 </span>
-                {canEscalate && onEscalateRequest && (
+                {canEscalateTask && onEscalateRequest && (
                   <button
                     type="button"
                     className="btn btn-small"

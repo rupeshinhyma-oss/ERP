@@ -1992,11 +1992,20 @@ class HrmsLeaveService:
 
     async def is_user_authorized_to_adjust(self, user_id: uuid.UUID) -> bool:
         perm_set = await self._get_effective_permissions(user_id)
-        if "deny:hrms.leave" in perm_set or "block:hrms.leave" in perm_set or "deny:hrms.adjust" in perm_set:
+        if (
+            "deny:hrms.leave" in perm_set
+            or "block:hrms.leave" in perm_set
+            or "deny:hrms.adjust" in perm_set
+            or "deny:hrms.leave.configure" in perm_set
+            or "block:hrms.leave.configure" in perm_set
+        ):
             return False
         if await self.is_user_admin(user_id):
             return True
-        return any(p in perm_set for p in ("hrms.adjust", "hrms.manage", "hrms:admin"))
+        return any(
+            p in perm_set
+            for p in ("hrms.leave.configure", "hrms.adjust", "hrms.manage", "hrms.setup", "hrms.setup.manage", "hrms:admin")
+        )
 
     async def get_managed_employee_ids(self, manager_user_id: uuid.UUID) -> set[uuid.UUID]:
         """Return IDs of employees reporting to this manager (or in their department ONLY if caller is a manager)."""
@@ -2018,11 +2027,9 @@ class HrmsLeaveService:
                 )
             )
         ).all()
-        # ONLY expand to department peers when caller holds an explicit Department Manager role (HRMS-BUG-21)
-        is_dept_manager = bool(
-            "department_manager" in role_names
-            or any("manager" in r.lower() for r in role_names)
-        )
+        # ONLY expand to department peers when caller holds an explicit Department Manager role
+        # or active DepartmentLeadershipAssignment (preserves RBAC-BUG-014 — never substring 'manager')
+        is_dept_manager = any(r.lower() == "department_manager" for r in role_names)
 
         if is_dept_manager:
             dept = None
@@ -2067,8 +2074,9 @@ class HrmsLeaveService:
                 return True
 
         if (
-            any(p in perm_set for p in ("hrms.approve", "hrms:approval", "hrms.manage"))
+            any(p in perm_set for p in ("hrms.leave.approve", "hrms.approve", "hrms:approval", "hrms.manage"))
             and "deny:hrms.approve" not in perm_set
+            and "deny:hrms.leave.approve" not in perm_set
         ):
             return True
         return False
@@ -2167,8 +2175,10 @@ class HrmsLeaveService:
                 return
 
         has_hr_approval = (
-            any(p in perm_set for p in ("hrms.approve", "hrms:approval", "hrms.manage"))
+            any(p in perm_set for p in ("hrms.leave.approve", "hrms.approve", "hrms:approval", "hrms.manage"))
             and "deny:hrms.approve" not in perm_set
+            and "deny:hrms.leave.approve" not in perm_set
+            and "block:hrms.leave.approve" not in perm_set
             and "deny:hrms.leave" not in perm_set
             and "block:hrms.leave" not in perm_set
         )

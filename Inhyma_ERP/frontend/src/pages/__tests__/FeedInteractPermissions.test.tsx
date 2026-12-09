@@ -241,16 +241,16 @@ describe("Company Feed — feed.interact vs feed.create Frontend RBAC (KNOWN-01)
     });
   });
 
-  it("Strictly read-only user (feed.view ONLY) has disabled reactions, no comment input, and no DM reply input", async () => {
+  it("Authenticated employee with NO feed.view/feed.interact grants can still view Feed, react, comment, and reply in own DM without requiring separate Feed permissions", async () => {
     mockAuthState = {
       profile: {
-        id: "ro-1",
-        display_name: "Read Only",
-        email: "ro@example.com",
-        permissions: ["feed.view"],
+        id: "emp-plain-1",
+        display_name: "Plain Employee",
+        email: "plain@example.com",
+        permissions: [],
       },
       isSuperAdmin: false,
-      hasPermission: (perm: string) => perm === "feed.view",
+      hasPermission: () => false,
     };
 
     const { unmount } = render(
@@ -264,14 +264,13 @@ describe("Company Feed — feed.interact vs feed.create Frontend RBAC (KNOWN-01)
     });
 
     const likeBtn = screen.getByTestId("reaction-like-post-101") as HTMLButtonElement;
-    expect(likeBtn.disabled).toBe(true);
-    expect(likeBtn.title).toBe("Requires feed.interact permission to react");
+    expect(likeBtn.disabled).toBe(false);
 
     fireEvent.click(screen.getByTestId("toggle-comments-post-101"));
     await waitFor(() => {
       expect(feedApi.listComments).toHaveBeenCalled();
     });
-    expect(screen.queryByTestId("comment-input-post-101")).toBeNull();
+    expect(screen.getByTestId("comment-input-post-101")).toBeDefined();
     unmount();
 
     render(
@@ -283,7 +282,7 @@ describe("Company Feed — feed.interact vs feed.create Frontend RBAC (KNOWN-01)
       expect(screen.getAllByText("Suresh OpsManager").length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.queryByTestId("start-dm-btn")).toBeNull();
-    expect(screen.queryByTestId("dm-message-input")).toBeNull();
+    expect(screen.getByTestId("dm-message-input")).toBeDefined();
   });
 
   it("Explicit deny:feed.interact disables interactions and DM reply even when feed.create is present", async () => {
@@ -358,13 +357,13 @@ describe("Company Feed — feed.interact vs feed.create Frontend RBAC (KNOWN-01)
     });
   });
 
-  it("Unauthorized user without feed.view sees Access Restricted state", () => {
+  it("Explicit deny:feed.view override still renders Access Restricted state", () => {
     mockAuthState = {
       profile: {
-        id: "unauth-1",
-        display_name: "No Feed",
-        email: "nofeed@example.com",
-        permissions: [],
+        id: "denied-view-1",
+        display_name: "Denied Feed",
+        email: "deniedfeed@example.com",
+        permissions: ["deny:feed.view"],
       },
       isSuperAdmin: false,
       hasPermission: () => false,
