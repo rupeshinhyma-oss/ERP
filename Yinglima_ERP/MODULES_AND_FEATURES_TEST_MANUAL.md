@@ -2072,6 +2072,8 @@ Manage complete vendor team directory:
 
 ### 13.1. Layer 1: Buyer Inquiries Directory
 
+- **Header:** Displays the `Inquiries — Company Wise` title cleanly without the former helper subtitle (`Select a buyer company to see its consignments (e.g. FB1, FB2, ING1…).`).
+
 - **Summary Cards / Top KPIs (Interactive Filters):**
 
   - **Pending RFQs:** Count of items awaiting supplier quotes. Clickable &rarr; sets tab to `Pending`.

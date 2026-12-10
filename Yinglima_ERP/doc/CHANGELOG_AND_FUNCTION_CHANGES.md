@@ -3,6 +3,9 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 48. Inquiries — Remove Helper Subtitle Under Company-Wise Header (`Inquiries.tsx`) (2026-12-10)
+- **Header Cleanup (`frontend/src/pages/Inquiries.tsx`):** Removed the muted `<p>` helper text (`Select a buyer company to see its consignments (e.g. FB1, FB2, ING1…).`) directly below the `Inquiries — Company Wise` page title.
+
 ### 47. Notification Rules — Strict Active-Recipient Filtering, Stale ID Pruning & Quick Remove UI (`notifications/service.py`, `NotificationSettings.tsx`) (2026-12-07)
 - **Backend Recipient Validation & Pruning (`backend/app/notifications/service.py`, `backend/app/notifications/routes.py`):** Added `_parse_uuid_list` deduplication/validation, auto-pruned unknown or soft-deleted `user_ids` and `role_ids` in `NotificationService.get_rules` (persisted via `db.commit()` in `GET /notifications/rules` when dirty) and `NotificationService.update_rule` (while preserving temporarily inactive non-deleted users so they resume on re-activation), and enforced active-user (`is_active=True`, `deleted_at IS NULL`, `status=ACTIVE`) and non-deleted `Role` filtering in `NotificationService.dispatch_event` so only explicitly assigned active recipients receive alerts.
 - **Notification Rules UI Cleanup (`frontend/src/pages/NotificationSettings.tsx`):** Distinguished unmapped/inactive IDs (`"Unknown / Inactive User"` / `"Unknown Department"` in amber pills instead of `"User"`), added one-click `×` removal on department/user pills for `notification_settings.manage` users, and added **Clear All** and **Remove Unlisted** actions inside the Edit Rule modal.
