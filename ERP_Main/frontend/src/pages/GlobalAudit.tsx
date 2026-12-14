@@ -5,125 +5,72 @@
  * integration, and operational actions executed across the control plane.
  */
 
-import { useEffect, useRef, useState, useMemo } from "react";
-import { apiGet } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiGetEnvelope, isAbortError } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
 import { LoadingSpinner, Banner, Modal, EmptyState } from "@/components/ui";
 import { Pagination } from "@/components/Pagination";
 import { ICONS } from "@/components/icons";
 import type { GlobalAuditEvent } from "@/types";
 
-// Categorized Event Groups for Operational Filtering
-const EVENT_CATEGORIES: Record<string, string[]> = {
-  ALL: [],
-  IDENTITY: [
-    "GLOBAL_USER_CREATED",
-    "GLOBAL_USER_UPDATED",
-    "GLOBAL_USER_SUSPENDED",
-    "GLOBAL_USER_REGISTERED",
-    "GLOBAL_LOGIN_SUCCESS",
-    "GLOBAL_LOGIN_FAILURE",
-    "GLOBAL_LOGOUT",
-    "MEMBERSHIP_CREATED",
-    "MEMBERSHIP_VERIFIED",
-    "MEMBERSHIP_SUSPENDED",
-    "MEMBERSHIP_RESTORED",
-    "MEMBERSHIP_REVOKED",
-    "GLOBAL_USER_LINKED",
-    "GLOBAL_USER_UNLINKED",
-    "IDENTITY_CONFLICT_CREATED",
-    "IDENTITY_CONFLICT_RESOLVED",
-    "MEMBERSHIP_AUTO_PROVISIONED",
-  ],
-  AUTHZ: [
-    "PLATFORM_ROLE_CREATED",
-    "PLATFORM_ROLE_UPDATED",
-    "PLATFORM_PERMISSION_CREATED",
-    "PLATFORM_ROLE_PERMISSION_GRANTED",
-    "PLATFORM_ROLE_PERMISSION_REVOKED",
-    "PLATFORM_AUTHORIZATION_DENIED",
-    "PLATFORM_ROLE_DELETED",
-    "PLATFORM_ROLE_ASSIGNED",
-    "SYSTEM_PERMISSIONS_SEEDED",
-  ],
-  SYSTEM: [
-    "SYSTEM_BOOTSTRAP_SUPERADMIN",
-    "DATA_SEED_COMPLETED",
-    "ERP_REGISTERED",
-    "ERP_DECOMMISSIONED",
-    "ERP_REACTIVATED",
-  ],
-  INTEGRATION: [
-    "INTEGRATION_EVENT_RECEIVED",
-    "INTEGRATION_EVENT_DUPLICATE",
-    "INTEGRATION_EVENT_ROUTED",
-    "INTEGRATION_EVENT_DEAD_LETTERED",
-    "INTEGRATION_EVENT_REPLAYED",
-    "INTEGRATION_SUBSCRIPTION_CREATED",
-    "INTEGRATION_SUBSCRIPTION_UPDATED",
-    "CROSS_ERP_EVENT_RECEIVED",
-    "CROSS_ERP_EVENT_ROUTED",
-    "CROSS_ERP_EVENT_FAILED",
-    "CROSS_ERP_EVENT_DEAD_LETTERED",
-    "DEAD_LETTER_REPLAYED",
-  ],
-  REPORTING: [
-    "RECONCILIATION_EXECUTED",
-    "PROJECTION_REBUILD_EXECUTED",
-    "REPORT_EXPORT_REQUESTED",
-  ],
-  SECURITY: [
-    "SECURITY_INVALID_REDIRECT_URI",
-    "SECURITY_INVALID_STATE",
-    "SECURITY_INVALID_NONCE",
-    "SECURITY_INVALID_AUDIENCE",
-    "SECURITY_EXPIRED_TOKEN",
-    "SECURITY_REPLAY_ATTEMPT",
-  ],
-  PROJECTIONS: [
-    "BUYER_PROJECTION_UPSERTED",
-    "BUYER_PROJECTION_REBUILT",
-    "BUYER_PROJECTION_RECONCILED",
-  ],
-};
-
 export function GlobalAudit() {
   const [events, setEvents] = useState<GlobalAuditEvent[]>([]);
+  const [totalRecords, setTotalRecords] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
-  const inFlightRef = useRef(false);
+  const requestSeqRef = useRef(0);
 
-  // Filters
+  // Filters & Pagination (server-side so all events are reachable beyond the per-request cap)
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [page, setPage] = useState(1);
-  const pageSize = 25;
+  const [pageSize, setPageSize] = useState(25);
 
   // Detail Inspection Drawer
   const [selectedAudit, setSelectedAudit] = useState<GlobalAuditEvent | null>(null);
 
-  const fetchAudit = async (silent = false) => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    if (!silent) {
-      setLoading(true);
-    }
-    setError(null);
-    try {
-      const data = await apiGet<GlobalAuditEvent[]>("/global/audit?limit=200");
-      setEvents(Array.isArray(data) ? data : []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      inFlightRef.current = false;
+  const fetchAudit = useCallback(
+    async (silent = false, signal?: AbortSignal) => {
+      const seq = ++requestSeqRef.current;
       if (!silent) {
-        setLoading(false);
+        setLoading(true);
       }
-    }
-  };
+      setError(null);
+      try {
+        const params = new URLSearchParams();
+        params.set("limit", String(pageSize));
+        params.set("offset", String((page - 1) * pageSize));
+        if (categoryFilter !== "ALL") {
+          params.set("category", categoryFilter);
+        }
+        if (search.trim() !== "") {
+          params.set("search", search.trim());
+        }
+
+        const res = await apiGetEnvelope<GlobalAuditEvent[]>(
+          `/global/audit?${params.toString()}`,
+          signal ? { signal } : undefined
+        );
+        if (seq !== requestSeqRef.current) return;
+        const items = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
+        const metaTotal = !Array.isArray(res) ? res?.meta?.pagination?.total_records : undefined;
+        setEvents(items);
+        setTotalRecords(typeof metaTotal === "number" ? metaTotal : items.length);
+      } catch (err) {
+        if (seq !== requestSeqRef.current || isAbortError(err)) return;
+        setError(err);
+      } finally {
+        if (seq === requestSeqRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [page, pageSize, categoryFilter, search]
+  );
 
   useEffect(() => {
-    fetchAudit();
+    const controller = new AbortController();
+    fetchAudit(false, controller.signal);
 
     // Conservative 30s monitoring poll that pauses when hidden
     const interval = setInterval(() => {
@@ -139,41 +86,15 @@ export function GlobalAudit() {
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      controller.abort();
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, []);
+  }, [fetchAudit]);
 
-  const filtered = useMemo(() => {
-    return events.filter((evt) => {
-      const eventType = evt.event_type || evt.action || "";
-      const actor = evt.actor_label || evt.actor_email || evt.actor_type || "";
-      const targetType = evt.target_type || "";
-      const targetId = evt.target_id || "";
-
-      // Category filter
-      if (categoryFilter !== "ALL") {
-        const allowedTypes = EVENT_CATEGORIES[categoryFilter] || [];
-        if (!allowedTypes.includes(eventType)) return false;
-      }
-
-      // Search match
-      if (search.trim() !== "") {
-        const q = search.toLowerCase();
-        const matchesType = eventType.toLowerCase().includes(q);
-        const matchesActor = actor.toLowerCase().includes(q);
-        const matchesTarget = targetType.toLowerCase().includes(q) || targetId.toLowerCase().includes(q);
-        if (!matchesType && !matchesActor && !matchesTarget) return false;
-      }
-
-      return true;
-    });
-  }, [events, categoryFilter, search]);
-
-  const pagedEvents = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, page, pageSize]);
+  const totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
+  const startItem = totalRecords > 0 ? (page - 1) * pageSize + 1 : 0;
+  const endItem = totalRecords > 0 ? Math.min((page - 1) * pageSize + events.length, totalRecords) : 0;
 
   return (
     <AppShell
@@ -216,6 +137,7 @@ export function GlobalAudit() {
           </div>
 
           <select
+            aria-label="Filter by category"
             className="form-select"
             style={{ width: "auto", height: "36px" }}
             value={categoryFilter}
@@ -227,6 +149,7 @@ export function GlobalAudit() {
             <option value="ALL">All Categories</option>
             <option value="IDENTITY">Identity &amp; Users</option>
             <option value="AUTHZ">Platform RBAC</option>
+            <option value="SYSTEM">System &amp; Federation</option>
             <option value="INTEGRATION">Cross-ERP Integration</option>
             <option value="REPORTING">Reporting &amp; Reconciliation</option>
             <option value="SECURITY">Security Warnings</option>
@@ -234,13 +157,14 @@ export function GlobalAudit() {
         </div>
 
         <div style={{ fontSize: "13px", color: "var(--color-muted)" }}>
-          Showing <strong>{filtered.length}</strong> of <strong>{events.length}</strong> logged control plane events
+          Showing <strong>{totalRecords === 0 ? 0 : `${startItem}–${endItem}`}</strong> of{" "}
+          <strong>{totalRecords}</strong> logged control plane events
         </div>
       </div>
 
       {loading ? (
         <LoadingSpinner text="Loading global audit log..." />
-      ) : filtered.length === 0 ? (
+      ) : events.length === 0 ? (
         <EmptyState
           title="No Audit Events Found"
           description={
@@ -265,7 +189,7 @@ export function GlobalAudit() {
                 </tr>
               </thead>
               <tbody>
-                {pagedEvents.map((evt) => (
+                {events.map((evt) => (
                   <tr key={evt.id}>
                     <td style={{ fontSize: "12px", color: "var(--color-muted)", whiteSpace: "nowrap" }}>
                       {new Date(evt.created_at || evt.occurred_at || "").toLocaleString([], {
@@ -312,14 +236,19 @@ export function GlobalAudit() {
           <Pagination
             pagination={{
               current_page: page,
-              total_pages: Math.ceil(filtered.length / pageSize) || 1,
-              total_records: filtered.length,
+              total_pages: totalPages,
+              total_records: totalRecords,
               page_size: pageSize,
               has_previous: page > 1,
-              has_next: page < (Math.ceil(filtered.length / pageSize) || 1),
+              has_next: page < totalPages,
             }}
             pageSize={pageSize}
+            pageSizeOptions={[25, 50, 100, 200, 500]}
             onPageChange={(p) => setPage(p)}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
           />
         </div>
       )}

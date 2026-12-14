@@ -61,13 +61,38 @@ describe("GlobalAudit Page", () => {
     );
 
     vi.spyOn(apiModule, "apiGet").mockImplementation(async (url: string) => {
-      if (url.startsWith("/global/audit")) {
-        return mockAuditLogs;
-      }
       if (url.startsWith("/auth/sessions/current")) {
         return { is_valid: true };
       }
       return null;
+    });
+
+    vi.spyOn(apiModule, "apiGetEnvelope").mockImplementation(async (url: string) => {
+      if (url.startsWith("/global/audit")) {
+        const parsed = new URL(url, "http://localhost");
+        const category = parsed.searchParams.get("category");
+        const limit = Number(parsed.searchParams.get("limit") || 25);
+        const offset = Number(parsed.searchParams.get("offset") || 0);
+        const items =
+          category === "SECURITY"
+            ? mockAuditLogs.filter((evt) => evt.event_type.startsWith("SECURITY_"))
+            : mockAuditLogs;
+        return {
+          success: true,
+          data: items,
+          meta: {
+            pagination: {
+              current_page: Math.floor(offset / limit) + 1,
+              total_pages: 1,
+              total_records: items.length,
+              page_size: limit,
+              has_previous: offset > 0,
+              has_next: false,
+            },
+          },
+        };
+      }
+      return { success: true, data: null as unknown as [] };
     });
   });
 
@@ -87,7 +112,10 @@ describe("GlobalAudit Page", () => {
     renderAudit();
 
     await waitFor(() => {
-      expect(apiModule.apiGet).toHaveBeenCalledWith("/global/audit?limit=200");
+      expect(apiModule.apiGetEnvelope).toHaveBeenCalledWith(
+        "/global/audit?limit=25&offset=0",
+        expect.anything()
+      );
       expect(screen.getByRole("heading", { name: /Global Audit Log/i })).toBeDefined();
       expect(screen.getByText("GLOBAL USER CREATED")).toBeDefined();
       expect(screen.getByText("INTEGRATION EVENT ROUTED")).toBeDefined();
@@ -104,12 +132,60 @@ describe("GlobalAudit Page", () => {
       expect(screen.getByText("GLOBAL USER CREATED")).toBeDefined();
     });
 
-    const categorySelect = screen.getByRole("combobox");
+    const categorySelect = screen.getByLabelText("Filter by category");
     fireEvent.change(categorySelect, { target: { value: "SECURITY" } });
 
     await waitFor(() => {
+      expect(apiModule.apiGetEnvelope).toHaveBeenCalledWith(
+        "/global/audit?limit=25&offset=0&category=SECURITY",
+        expect.anything()
+      );
       expect(screen.getByText("SECURITY INVALID REDIRECT URI")).toBeDefined();
       expect(screen.queryByText("GLOBAL USER CREATED")).toBeNull();
+    });
+  });
+
+  it("paginates across total records beyond 200 without client-side cap", async () => {
+    vi.spyOn(apiModule, "apiGetEnvelope").mockImplementation(async (url: string) => {
+      if (url.startsWith("/global/audit")) {
+        const parsed = new URL(url, "http://localhost");
+        const offset = Number(parsed.searchParams.get("offset") || 0);
+        const limit = Number(parsed.searchParams.get("limit") || 25);
+        return {
+          success: true,
+          data: offset === 0 ? mockAuditLogs : [mockAuditLogs[2]],
+          meta: {
+            pagination: {
+              current_page: Math.floor(offset / limit) + 1,
+              total_pages: 14,
+              total_records: 350,
+              page_size: limit,
+              has_previous: offset > 0,
+              has_next: offset + limit < 350,
+            },
+          },
+        };
+      }
+      return { success: true, data: null as unknown as [] };
+    });
+
+    renderAudit();
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          (_, el) => el?.tagName === "SPAN" && el?.textContent?.trim() === "Showing 1–25 of 350 total (Page 1 of 14)"
+        )
+      ).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Next$/i }));
+
+    await waitFor(() => {
+      expect(apiModule.apiGetEnvelope).toHaveBeenCalledWith(
+        "/global/audit?limit=25&offset=25",
+        expect.anything()
+      );
     });
   });
 

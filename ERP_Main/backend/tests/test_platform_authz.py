@@ -599,3 +599,59 @@ async def test_delete_role_flexible_and_protected(super_admin_client):
     # 3. Verify it's gone
     get_resp = await super_admin_client.get(f"/api/v1/global/authz/roles/{role_id}")
     assert get_resp.status_code == 404
+
+
+async def test_seeded_catalog_grants_settings_view_to_super_admin_global_user(client, super_admin_client):
+    """Seeded PLATFORM_SUPER_ADMIN and PLATFORM_ADMIN GlobalUsers can view /global/settings while keeping boundaries."""
+    from app.database.session import get_db_session
+    from scripts.seed_platform_authz import seed_with_session
+
+    gen = get_db_session()
+    db = await anext(gen)
+    await seed_with_session(db)
+    try:
+        await anext(gen)
+    except StopAsyncIteration:
+        pass
+
+    super_user_id, super_token = await _register_global_user_and_login(
+        client, email="seeded-super@example.com"
+    )
+    assign_super = await super_admin_client.post(
+        f"/api/v1/global/authz/users/{super_user_id}/roles",
+        json={"role_key": "PLATFORM_SUPER_ADMIN", "scope": "GLOBAL"},
+    )
+    assert assign_super.status_code == 201, assign_super.text
+
+    settings_resp = await client.get(
+        "/api/v1/global/settings", headers={"Authorization": f"Bearer {super_token}"}
+    )
+    assert settings_resp.status_code == 200, settings_resp.text
+
+    # Unassigned GlobalUser still gets 403
+    _plain_id, plain_token = await _register_global_user_and_login(client, email="plain-user@example.com")
+    denied_resp = await client.get(
+        "/api/v1/global/settings", headers={"Authorization": f"Bearer {plain_token}"}
+    )
+    assert denied_resp.status_code == 403
+
+    # PLATFORM_ADMIN GlobalUser can view settings, but cannot perform SUPER_ADMIN role management
+    admin_user_id, admin_token = await _register_global_user_and_login(
+        client, email="seeded-admin@example.com"
+    )
+    assign_admin = await super_admin_client.post(
+        f"/api/v1/global/authz/users/{admin_user_id}/roles",
+        json={"role_key": "PLATFORM_ADMIN", "scope": "GLOBAL"},
+    )
+    assert assign_admin.status_code == 201, assign_admin.text
+
+    admin_settings_resp = await client.get(
+        "/api/v1/global/settings", headers={"Authorization": f"Bearer {admin_token}"}
+    )
+    assert admin_settings_resp.status_code == 200
+    admin_roles_resp = await client.post(
+        "/api/v1/global/authz/roles",
+        json={"role_key": "SHOULD_FORBID", "display_name": "Forbid"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert admin_roles_resp.status_code == 403

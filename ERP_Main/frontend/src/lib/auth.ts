@@ -209,7 +209,11 @@ export const Auth = {
     if (admin && admin.is_active) {
       if (admin.role === "SUPER_ADMIN") return true;
       if (admin.role === "PLATFORM_ADMIN") {
-        return permissionKey.startsWith("platform.user.") || permissionKey === "platform.audit.view";
+        return (
+          permissionKey.startsWith("platform.user.") ||
+          permissionKey === "platform.audit.view" ||
+          permissionKey === "platform.settings.view"
+        );
       }
       if (admin.role === "OPERATOR") {
         return (permissionKey.startsWith("platform.user.") && permissionKey !== "platform.user.disable") || permissionKey === "platform.audit.view";
@@ -229,7 +233,11 @@ export const Auth = {
       }
       if (role === "PLATFORM_SUPER_ADMIN" || role === "SUPER_ADMIN") return true;
       if (role === "PLATFORM_ADMIN") {
-        return permissionKey.startsWith("platform.user.") || permissionKey === "platform.audit.view";
+        return (
+          permissionKey.startsWith("platform.user.") ||
+          permissionKey === "platform.audit.view" ||
+          permissionKey === "platform.settings.view"
+        );
       }
       if (role === "PLATFORM_OPERATOR") {
         return (permissionKey.startsWith("platform.user.") && permissionKey !== "platform.user.disable") || permissionKey === "platform.audit.view";

@@ -130,7 +130,7 @@ export function refreshAccessToken(): Promise<RefreshOutcome> {
   return refreshInFlight;
 }
 
-async function request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
+async function requestEnvelope<T>(endpoint: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
   const { timeoutMs = 30000, _afterRefresh = false, ...fetchOptions } = options;
 
   const url = endpoint.startsWith("http")
@@ -182,7 +182,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
         // definitely refuses renewal (session signed out / ended / account disabled), never on a network hiccup.
         const outcome = _afterRefresh ? "rejected" : await refreshAccessToken();
         if (outcome === "ok") {
-          return request<T>(endpoint, { ...options, _afterRefresh: true });
+          return requestEnvelope<T>(endpoint, { ...options, _afterRefresh: true });
         }
         if (outcome === "rejected") {
           Auth.clear();
@@ -193,7 +193,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     }
 
     if (response.status === 204) {
-      return null as unknown as T;
+      return { success: true, data: null as unknown as T };
     }
 
     const contentType = response.headers.get("content-type") || "";
@@ -225,15 +225,15 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     }
 
     if (!isJson) {
-      return (await response.text()) as unknown as T;
+      return { success: true, data: (await response.text()) as unknown as T };
     }
 
     const json = (await response.json()) as ApiResponse<T> | T;
     if (json && typeof json === "object" && "data" in json && "success" in json) {
-      return (json as ApiResponse<T>).data;
+      return json as ApiResponse<T>;
     }
 
-    return json as T;
+    return { success: true, data: json as T };
   } catch (err: unknown) {
     clearTimeout(timeoutId);
     if (isAbortError(err)) {
@@ -246,8 +246,17 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
   }
 }
 
+async function request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
+  const envelope = await requestEnvelope<T>(endpoint, options);
+  return envelope.data;
+}
+
 export async function apiGet<T>(endpoint: string, options?: RequestOptions): Promise<T> {
   return request<T>(endpoint, { ...options, method: "GET" });
+}
+
+export async function apiGetEnvelope<T>(endpoint: string, options?: RequestOptions): Promise<ApiResponse<T>> {
+  return requestEnvelope<T>(endpoint, { ...options, method: "GET" });
 }
 
 export async function apiPost<T>(endpoint: string, body?: unknown, options?: RequestOptions): Promise<T> {

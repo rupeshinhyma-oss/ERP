@@ -58,10 +58,36 @@ _SEED_ACTOR_LABEL = "seed_platform_authz script"
 # here is created if missing; nothing is ever deleted by this script.
 _PERMISSION_CATALOG: list[tuple[str, str]] = [
     ("platform.audit.view", "View the audit module and platform audit logs."),
+    ("platform.settings.view", "View read-only control-plane runtime settings."),
     ("platform.user.read", "View Global User accounts."),
     ("platform.user.create", "Create a Global User account."),
     ("platform.user.update", "Update a Global User account."),
     ("platform.user.disable", "Disable a Global User account."),
+    ("platform.membership.read", "View ERP memberships."),
+    ("platform.membership.create", "Create ERP memberships."),
+    ("platform.membership.update", "Update ERP memberships."),
+    ("platform.membership.verify", "Verify pending ERP memberships."),
+    ("platform.membership.suspend", "Suspend active ERP memberships."),
+    ("platform.membership.restore", "Restore suspended ERP memberships."),
+    ("platform.membership.revoke", "Revoke ERP memberships."),
+    ("platform.membership.delete", "Delete ERP memberships."),
+    ("platform.erp.read", "View registered ERP instances."),
+    ("platform.erp.create", "Register a new ERP instance."),
+    ("platform.erp.update", "Update registered ERP instance configuration."),
+    ("platform.erp.suspend", "Suspend a registered ERP instance."),
+    ("platform.erp.decommission", "Decommission a registered ERP instance."),
+    ("platform.federation.read", "View OAuth2/OIDC federation clients."),
+    ("platform.federation.create", "Create OAuth2/OIDC federation clients."),
+    ("platform.federation.update", "Update OAuth2/OIDC federation clients."),
+    ("platform.service_identity.read", "View ERP service-to-service credentials."),
+    ("platform.service_identity.create", "Issue ERP service-to-service credentials."),
+    ("platform.service_identity.rotate", "Rotate ERP service-to-service credentials."),
+    ("platform.service_identity.revoke", "Revoke ERP service-to-service credentials."),
+    ("platform.search.read", "Query cross-ERP global search projections."),
+    ("platform.report.view", "View cross-ERP reports."),
+    ("platform.report.export", "Export cross-ERP reports."),
+    ("platform.projection.rebuild", "Trigger projection rebuild jobs."),
+    ("platform.reconciliation.execute", "Execute cross-ERP reconciliation checks."),
     (
         "platform.system.manage",
         "Administer platform roles, permissions, and role assignments (create/update/delete a role, "
@@ -81,18 +107,31 @@ _PERMISSION_CATALOG: list[tuple[str, str]] = [
 # PLATFORM_ADMIN's list below is deliberately its OWN explicit list, not
 # derived from the full catalog: per this module's own docstring, Admin
 # gets "everything except... role/permission administration itself" --
-# platform.system.manage is intentionally excluded here (only
-# PLATFORM_SUPER_ADMIN holds it). Keep this list in sync by hand when a
-# new non-system-admin permission is added to the catalog; deriving it
-# automatically would silently re-grant every future permission
-# (including any future destructive/system one) to PLATFORM_ADMIN,
-# exactly the bug this fix corrects for platform.system.manage itself.
+# destructive/credential/federation permissions and platform.system.manage
+# are intentionally excluded here (only PLATFORM_SUPER_ADMIN holds them).
+# Keep this list in sync with `_PLATFORM_ADMIN_ALLOWED_PERMISSIONS` in
+# `app.platform_authz.dependencies`.
 _ADMIN_PERMISSIONS: list[str] = [
     "platform.audit.view",
+    "platform.settings.view",
     "platform.user.read",
     "platform.user.create",
     "platform.user.update",
     "platform.user.disable",
+    "platform.membership.read",
+    "platform.membership.create",
+    "platform.membership.update",
+    "platform.membership.verify",
+    "platform.membership.suspend",
+    "platform.membership.restore",
+    "platform.membership.revoke",
+    "platform.membership.delete",
+    "platform.erp.read",
+    "platform.erp.create",
+    "platform.erp.update",
+    "platform.search.read",
+    "platform.report.view",
+    "platform.report.export",
 ]
 
 _OPERATOR_PERMISSIONS: list[str] = [
@@ -164,6 +203,48 @@ async def _ensure_role(
     print(f"  Ensured {len(grants)} permission grant(s) for {role_key}.")
 
 
+async def seed_with_session(db) -> None:
+    """Seed the permission catalog and starter roles using an existing AsyncSession."""
+    audit = GlobalAuditService(repository=GlobalAuditRepository(db))
+    service = PlatformAuthzService(
+        role_repository=PlatformRoleRepository(db),
+        permission_repository=PlatformPermissionRepository(db),
+        assignment_repository=PlatformRoleAssignmentRepository(db),
+        global_user_repository=GlobalUserRepository(db),
+        erp_instance_repository=ErpInstanceRepository(db),
+        audit=audit,
+    )
+
+    for permission_key, description in _PERMISSION_CATALOG:
+        await _ensure_permission(service, permission_key, description)
+
+    all_permission_keys = [key for key, _ in _PERMISSION_CATALOG]
+    role_grants = {
+        "PLATFORM_SUPER_ADMIN": all_permission_keys,
+        "PLATFORM_ADMIN": _ADMIN_PERMISSIONS,
+        "PLATFORM_OPERATOR": _OPERATOR_PERMISSIONS,
+        "PLATFORM_VIEWER": _VIEWER_PERMISSIONS,
+    }
+
+    # Check if the database has already been bootstrapped with the root system role
+    existing_super_admin = await service.role_repository.get_by_key("PLATFORM_SUPER_ADMIN")
+    is_initial_bootstrap = existing_super_admin is None
+
+    # Always ensure mandatory fixed system roles exist and hold their permissions
+    for role_key, display_name, description in _MANDATORY_SYSTEM_ROLES:
+        await _ensure_role(service, role_key, display_name, description, role_grants[role_key])
+
+    # Only seed starter demonstration roles on initial bootstrap.
+    # If the platform was already initialized, preserve user deletions so removed roles never resurrect.
+    if is_initial_bootstrap:
+        for role_key, display_name, description in _STARTER_ROLES:
+            await _ensure_role(service, role_key, display_name, description, role_grants[role_key])
+    else:
+        print("Platform already initialized: skipping starter demo roles to preserve custom role state.")
+
+    await db.commit()
+
+
 async def seed() -> None:
     """Create tables if needed (local/dev only), then seed the permission catalog and starter roles."""
     engine = get_engine()
@@ -172,44 +253,7 @@ async def seed() -> None:
 
     session_factory = get_sessionmaker()
     async with session_factory() as db:
-        audit = GlobalAuditService(repository=GlobalAuditRepository(db))
-        service = PlatformAuthzService(
-            role_repository=PlatformRoleRepository(db),
-            permission_repository=PlatformPermissionRepository(db),
-            assignment_repository=PlatformRoleAssignmentRepository(db),
-            global_user_repository=GlobalUserRepository(db),
-            erp_instance_repository=ErpInstanceRepository(db),
-            audit=audit,
-        )
-
-        for permission_key, description in _PERMISSION_CATALOG:
-            await _ensure_permission(service, permission_key, description)
-
-        all_permission_keys = [key for key, _ in _PERMISSION_CATALOG]
-        role_grants = {
-            "PLATFORM_SUPER_ADMIN": all_permission_keys,
-            "PLATFORM_ADMIN": _ADMIN_PERMISSIONS,
-            "PLATFORM_OPERATOR": _OPERATOR_PERMISSIONS,
-            "PLATFORM_VIEWER": _VIEWER_PERMISSIONS,
-        }
-
-        # Check if the database has already been bootstrapped with the root system role
-        existing_super_admin = await service.role_repository.get_by_key("PLATFORM_SUPER_ADMIN")
-        is_initial_bootstrap = existing_super_admin is None
-
-        # Always ensure mandatory fixed system roles exist and hold their permissions
-        for role_key, display_name, description in _MANDATORY_SYSTEM_ROLES:
-            await _ensure_role(service, role_key, display_name, description, role_grants[role_key])
-
-        # Only seed starter demonstration roles on initial bootstrap.
-        # If the platform was already initialized, preserve user deletions so removed roles never resurrect.
-        if is_initial_bootstrap:
-            for role_key, display_name, description in _STARTER_ROLES:
-                await _ensure_role(service, role_key, display_name, description, role_grants[role_key])
-        else:
-            print("Platform already initialized: skipping starter demo roles to preserve custom role state.")
-
-        await db.commit()
+        await seed_with_session(db)
 
     await dispose_engine()
     print("\nDone. No user, PlatformAdmin, or GlobalUser was created or assigned a role by this script.")

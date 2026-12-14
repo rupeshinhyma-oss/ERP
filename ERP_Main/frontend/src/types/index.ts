@@ -308,13 +308,17 @@ export interface ExportJob {
 }
 
 export interface ApiResponse<T> {
-
   success: boolean;
   data: T;
   error?: {
     code: string;
     message: string;
     details?: unknown;
+  };
+  meta?: {
+    request_id?: string;
+    timestamp?: string;
+    pagination?: PaginationMeta;
   };
   request_id?: string;
   message?: string;
