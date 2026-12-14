@@ -484,7 +484,7 @@ export function IndustrialZonesPage() {
               }}
             >
               <IconPlus style={{ width: "14px", height: "14px" }} />
-              + ADD NEW
+              ADD NEW
             </button>
 
             {/* DELETE Button (matches screenshot 3 green button) */}

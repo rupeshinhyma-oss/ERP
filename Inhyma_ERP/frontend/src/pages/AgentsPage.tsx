@@ -598,7 +598,7 @@ export function AgentsPage() {
               }}
             >
               <IconPlus style={{ width: "14px", height: "14px" }} />
-              + ADD NEW
+              ADD NEW
             </button>
 
             <button
