@@ -632,7 +632,7 @@ Manage complete vendor team directory:
 
 1. **Checkbox:** Select row.
 
-2. **SR. NO.:** Row counter with sort.
+2. **SR. NO.:** Row counter with sort and freeze pin (compact `72px` width, `minWidth: 70px`, clean 2-line `SR.` / `NO.` header without `S...` truncation).
 
 3. **COMPANY NAME:** Clickable title opening Buyer Detail Side Drawer.
 

@@ -3,6 +3,9 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 49. Buyers Table — Fix Truncated `SR. NO.` Column Header (`Buyers.tsx`) (2026-12-14)
+- **Compact 2-Line Header Fix (`frontend/src/pages/Buyers.tsx`):** Kept the `SR. NO.` column (`colIdx === 1`) compact at `width: "72px"` (`minWidth: "70px"`, `maxWidth: "78px"`, `padding: "8px 4px"`) across header, body, and skeleton rows, tightened header flex gaps (`2px`/`3px`), and switched the `SR. NO.` header label from `nowrap`/`ellipsis` to `whiteSpace: "normal"` (`lineHeight: 1.15`) so `SR.` / `NO.` wraps cleanly without truncating to `"S..."` or taking extra width.
+
 ### 48. Inquiries — Remove Helper Subtitle Under Company-Wise Header (`Inquiries.tsx`) (2026-12-10)
 - **Header Cleanup (`frontend/src/pages/Inquiries.tsx`):** Removed the muted `<p>` helper text (`Select a buyer company to see its consignments (e.g. FB1, FB2, ING1…).`) directly below the `Inquiries — Company Wise` page title.
 
