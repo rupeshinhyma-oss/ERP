@@ -3,6 +3,17 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 50. Shipment Planning — Eliminate N+1 Queries & Speed Up Cell Value/Status Saves (`planning/service.py`, `planning/routes.py`) (2026-12-14)
+- **Eliminated N+1 DB Round-Trips (`backend/app/planning/service.py`):**
+  - Replaced the per-Mum-column `get_by_row_and_column` loop in `get_mum_group_approval_dates_for_row` with a single `list_for_rows([row_id])` (or prefetched row cells), cutting up to 48+ DB queries per edit down to 0–1.
+  - Updated `recompute_and_store_cell` to reuse `prefetched_row_cells` instead of re-querying each cell and skip DB `UPDATE`s when the recomputed value is unchanged.
+  - Added per-call linked-record cache (`prefetched_record_cache`) and `prefetched_mum_label` forwarding in `compute_cell_display_value` / `_compute_mum_derived_value`, and short-circuited `_compute_mum_derived_value` before fetching `PKG QTY` when the Mum cell is empty.
+  - Passed prefetched `row`, `column`, `cell`, and `mum_label` from `set_cell_value` into `set_cell_status` and computed `out_derived_values` in a single pass inside `recompute_and_store_row`.
+- **Single-Pass Response & Background Notifications (`backend/app/planning/routes.py`):**
+  - `PUT /planning/sheets/{id}/rows/{row_id}/columns/{col_id}/value` now reuses `out_derived_values` from `set_cell_value` instead of re-running `get_row_formula_display_values` a second time.
+  - Deferred `shipment_requirement_raised` and `shipment_status_ordered` notifications to FastAPI `BackgroundTasks` (`_dispatch_deferred_notifications` using a dedicated `get_sessionmaker()` session) after transaction commit on both `PUT .../value` and `PUT .../status`.
+- **Unit Tests (`backend/tests/test_planning_cell_rules.py`):** Added `test_set_cell_value_single_pass_no_n_plus_one_on_many_mum_columns` (9/9 planning cell tests passing).
+
 ### 49. Buyers Table — Fix Truncated `SR. NO.` Column Header (`Buyers.tsx`) (2026-12-14)
 - **Compact 2-Line Header Fix (`frontend/src/pages/Buyers.tsx`):** Kept the `SR. NO.` column (`colIdx === 1`) compact at `width: "72px"` (`minWidth: "70px"`, `maxWidth: "78px"`, `padding: "8px 4px"`) across header, body, and skeleton rows, tightened header flex gaps (`2px`/`3px`), and switched the `SR. NO.` header label from `nowrap`/`ellipsis` to `whiteSpace: "normal"` (`lineHeight: 1.15`) so `SR.` / `NO.` wraps cleanly without truncating to `"S..."` or taking extra width.
 

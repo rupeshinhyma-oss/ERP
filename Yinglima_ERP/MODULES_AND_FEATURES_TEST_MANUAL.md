@@ -2972,7 +2972,7 @@ Manage complete vendor team directory:
 
 - [ ] Click `+ Add Column`, create column `Test Number` with type `NUMBER` and source `MANUAL`. Verify column appears in grid.
 
-- [ ] Edit a cell in the grid, change value, click off, verify cell value persists on reload.
+- [ ] Edit a cell in the grid (e.g. a `MUM 48` quantity cell), change value, click off — verify `PUT .../value` completes quickly without N+1 lag, status turns Blue (`Ordered`), `Approval Date` and derived formula totals (`NO. OF PKG`, `TOTAL WEIGHT`, `TOTAL CBM`) update accurately, and value persists on reload.
 
 - [ ] Hover over a cell, click the status swatch, select Green (`Purchased`). Verify cell displays green status tag.
 
