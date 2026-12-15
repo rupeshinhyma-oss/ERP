@@ -3,6 +3,10 @@
 **System:** Yinglima_ERP (China Procurement)  
 **Scope:** Functional updates, schema changes, UI hardening, and bug fixes.
 
+### 51. Product Master — Fast Product Edit via Changed-Only FK Validation & Background Planning Refresh (`products/service.py`, `products/routes.py`, `planning/ws_manager.py`) (2026-12-14)
+- **Changed-Only FK Validation (`backend/app/masters/products/service.py`):** Updated `ProductService.update()` to only query/validate foreign keys (`category_id`, `sub_category_id`, `brand_id`, `hsn_id`, `uom_id`, `secondary_uom_id`, `supplier_id`) that were actually supplied and changed (preserving cross-field `sub_category`/`category` and `secondary_uom`/`uom` invariants) and added an opt-in `defer_planning_refresh: bool = False` flag (backward-compatible default `False` for direct service/import callers).
+- **Background Planning Cell Refresh (`backend/app/planning/ws_manager.py`, `backend/app/masters/products/routes.py`):** Added `refresh_planning_cells_in_background(module_key, record_id)` (opens a dedicated `get_sessionmaker()` session, runs `refresh_planning_cells_for_record`, commits, then broadcasts `notify_source_record_changed`) and wired `PATCH /api/v1/masters/products/{product_id}` to pass `defer_planning_refresh=True` and schedule it via FastAPI `BackgroundTasks` after commit.
+
 ### 50. Shipment Planning — Eliminate N+1 Queries & Speed Up Cell Value/Status Saves (`planning/service.py`, `planning/routes.py`) (2026-12-14)
 - **Eliminated N+1 DB Round-Trips (`backend/app/planning/service.py`):**
   - Replaced the per-Mum-column `get_by_row_and_column` loop in `get_mum_group_approval_dates_for_row` with a single `list_for_rows([row_id])` (or prefetched row cells), cutting up to 48+ DB queries per edit down to 0–1.

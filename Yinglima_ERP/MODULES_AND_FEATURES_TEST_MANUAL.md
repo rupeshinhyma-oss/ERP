@@ -977,7 +977,7 @@ Manage complete vendor team directory:
 
 - [ ] In Add Product modal, type an existing Product Code. Verify bold red warning appears directly beneath: `⚠️ Product Code "[Code]" already exists (used by "[Name]")!` and clicking Save blocks submission.
 
-- [ ] Edit an existing product without changing its name or code. Verify no duplicate warning appears and product saves successfully.
+- [ ] Edit an existing product without changing its name or code. Verify no duplicate warning appears, `PATCH /masters/products/{id}` completes quickly (changed-only FK validation + background Shipment Planning refresh), and any linked Shipment Planning cells update cleanly right after.
 
 - [ ] Import an Excel/CSV file containing duplicate product names or codes; verify batch rejection with clear duplicate collision error.
 
