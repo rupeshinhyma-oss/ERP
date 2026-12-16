@@ -48,12 +48,40 @@ class YlContactsScreen extends StatefulWidget {
 class _YlContactsScreenState extends State<YlContactsScreen> {
   Map<String, String> _filters = {};
   Map<String, String> _countries = const {};
+  Map<String, String> _states = const {};
+  Map<String, String> _cities = const {};
+  Map<String, String> _categories = const {};
+  Map<String, String> _subCategories = const {};
+  Map<String, String> _supplierTypes = const {'Manufacturer': 'Manufacturer', 'Trader': 'Trader', 'Importer': 'Importer'};
   int _tick = 0;
+
+  bool get _inhymaSupplier => widget.ctx.target.key == 'inhyma' && widget.kind == YlContactKind.supplier;
 
   @override
   void initState() {
     super.initState();
     _Countries.load(widget.ctx).then((c) => mounted ? setState(() => _countries = c) : null);
+    if (_inhymaSupplier) _loadInhymaFilters();
+  }
+
+  Future<void> _loadInhymaFilters() async {
+    final res = await Future.wait([
+      idNameLookup(widget.ctx, '/masters/states/lookup'),
+      idNameLookup(widget.ctx, '/masters/cities/lookup'),
+      idNameLookup(widget.ctx, '/masters/product-categories/lookup'),
+      idNameLookup(widget.ctx, '/masters/product-sub-categories/lookup'),
+      idNameLookup(widget.ctx, '/masters/supplier-types/lookup'),
+    ]);
+    if (!mounted) return;
+    Map<String, String> byId(List<Map<String, dynamic>> rows) => {for (final r in rows) '${r['id']}': '${r['name'] ?? ''}'};
+    final types = {for (final r in res[4]) if ('${r['name'] ?? ''}'.isNotEmpty) '${r['name']}': '${r['name']}'};
+    setState(() {
+      _states = byId(res[0]);
+      _cities = byId(res[1]);
+      _categories = byId(res[2]);
+      _subCategories = byId(res[3]);
+      if (types.isNotEmpty) _supplierTypes = types;
+    });
   }
 
   @override
@@ -67,7 +95,12 @@ class _YlContactsScreenState extends State<YlContactsScreen> {
             count: _filters.length,
             onPressed: () async {
               final next = await showFilterSheet(context, current: _filters, fields: [
+                if (_inhymaSupplier && _categories.isNotEmpty) FilterField(key: 'category_id', label: 'Product category', options: _categories),
+                if (_inhymaSupplier && _subCategories.isNotEmpty) FilterField(key: 'sub_category_id', label: 'Product sub-category', options: _subCategories),
+                if (_inhymaSupplier) FilterField(key: 'supplier_type', label: 'Supplier type', options: _supplierTypes),
                 FilterField(key: k.gradeKey, label: 'Grade', options: const {'A': 'A', 'B': 'B', 'C': 'C'}),
+                if (_inhymaSupplier && _states.isNotEmpty) FilterField(key: 'state_id', label: 'State', options: _states),
+                if (_inhymaSupplier && _cities.isNotEmpty) FilterField(key: 'city_id', label: 'City', options: _cities),
                 const FilterField(key: 'current_status', label: 'Current status', options: {'new': 'New', 'existing': 'Existing'}),
                 const FilterField(key: 'potential', label: 'Potential', options: {'yes': 'Yes', 'no': 'No'}),
                 const FilterField(key: 'is_active', label: 'Record', options: {'true': 'Active', 'false': 'Deactivated'}),
@@ -131,6 +164,7 @@ class _YlContactDetail extends StatelessWidget {
           builder: (context, c, reload) {
             final what = kind == YlContactKind.buyer ? 'buyer' : 'supplier';
             final canEdit = ctx.isSuperAdmin || ctx.canAny(['$what.update', '$what.manage']);
+            final canDelete = ctx.isSuperAdmin || ctx.canAny(['$what.delete', '$what.manage']);
             final contacts = (c['contacts'] is List ? c['contacts'] as List : const []).whereType<Map>().toList();
             return ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
               Card(
@@ -154,29 +188,44 @@ class _YlContactDetail extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              if (canEdit)
+              if (canEdit || canDelete)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: Wrap(spacing: 8, children: [
-                    FilledButton.tonalIcon(
-                      icon: const Icon(Icons.edit_outlined),
-                      label: const Text('Edit'),
-                      onPressed: () async {
-                        final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => ContactFormScreen(ctx: ctx, path: kind.path, supplier: kind == YlContactKind.supplier, existing: c)));
-                        if (ok == true) await reload();
-                      },
-                    ),
-                    OutlinedButton(
-                      onPressed: () async {
-                        try {
-                          await ctx.api.post('${kind.path}/$id/${c['is_active'] == false ? 'activate' : 'deactivate'}', body: const {});
-                          await reload();
-                        } on ApiException catch (e) {
-                          if (context.mounted) showSnack(context, e.message, error: true);
-                        }
-                      },
-                      child: Text(c['is_active'] == false ? 'Activate' : 'Deactivate'),
-                    ),
+                  child: Wrap(spacing: 8, runSpacing: 8, children: [
+                    if (canEdit)
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.edit_outlined),
+                        label: const Text('Edit'),
+                        onPressed: () async {
+                          final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => ContactFormScreen(ctx: ctx, path: kind.path, supplier: kind == YlContactKind.supplier, existing: c)));
+                          if (ok == true) await reload();
+                        },
+                      ),
+                    if (canEdit)
+                      OutlinedButton(
+                        onPressed: () async {
+                          try {
+                            await ctx.api.post('${kind.path}/$id/${c['is_active'] == false ? 'activate' : 'deactivate'}', body: const {});
+                            await reload();
+                          } on ApiException catch (e) {
+                            if (context.mounted) showSnack(context, e.message, error: true);
+                          }
+                        },
+                        child: Text(c['is_active'] == false ? 'Activate' : 'Deactivate'),
+                      ),
+                    if (canDelete)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                        label: const Text('Delete', style: TextStyle(color: AppColors.danger)),
+                        onPressed: () async {
+                          try {
+                            await ctx.api.delete('${kind.path}/$id');
+                            if (context.mounted) Navigator.of(context).pop();
+                          } on ApiException catch (e) {
+                            if (context.mounted) showSnack(context, e.message, error: true);
+                          }
+                        },
+                      ),
                   ]),
                 ),
               DetailSection(title: 'Company', rows: [

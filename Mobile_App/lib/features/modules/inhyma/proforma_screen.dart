@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_exception.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
+import '../../../core/widgets/lookup_kit.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
 import '../../../core/widgets/pdf_download.dart';
@@ -30,9 +33,26 @@ class _ProformaScreenState extends State<ProformaScreen> {
   ];
   Map<String, dynamic> _counts = const {};
   Map<String, String> _filters = {};
+  Map<String, String> _leadSources = const {};
+  Map<String, String> _salesPersons = const {};
   String? _tab;
   WorkflowRules? _rules;
   int _tick = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.wait([
+      fetchLookup(widget.ctx, '/masters/lead-sources/lookup'),
+      fetchLookup(widget.ctx, '/companies/sales-persons'),
+    ]).then((res) {
+      if (!mounted) return;
+      setState(() {
+        _leadSources = {for (final r in res[0]) if (lookupLabel(r).isNotEmpty) lookupLabel(r): lookupLabel(r)};
+        _salesPersons = {for (final r in res[1]) if (lookupLabel(r).isNotEmpty) lookupLabel(r): lookupLabel(r)};
+      });
+    });
+  }
 
   bool get _canViewAll => widget.ctx.isSuperAdmin || widget.ctx.can('proforma.view') || widget.ctx.can('proforma.manage');
   bool _canView(String k) => k == 'all' ? _canViewAll : (_canViewAll || widget.ctx.can('proforma.$k.view'));
@@ -53,8 +73,10 @@ class _ProformaScreenState extends State<ProformaScreen> {
           FilterButton(
             count: _filters.length,
             onPressed: () async {
-              final next = await showFilterSheet(context, current: _filters, fields: const [
-                FilterField(key: 'warehouse', label: 'Warehouse', options: {'Mumbai': 'Mumbai', 'Ahmedabad': 'Ahmedabad', 'Indore': 'Indore'}),
+              final next = await showFilterSheet(context, current: _filters, fields: [
+                const FilterField(key: 'warehouse', label: 'Warehouse', options: {'Mumbai': 'Mumbai', 'Ahmedabad': 'Ahmedabad', 'Indore': 'Indore'}),
+                if (_salesPersons.isNotEmpty) FilterField(key: 'sales_person', label: 'Sales person', options: _salesPersons),
+                if (_leadSources.isNotEmpty) FilterField(key: 'lead_source', label: 'Lead source', options: _leadSources),
               ]);
               if (next != null) setState(() => _filters = next);
             },
@@ -171,17 +193,42 @@ class ProformaDetailScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            if (ctx.isSuperAdmin || ctx.can('proforma.manage') || ctx.can('proforma.download'))
+            if (ctx.isSuperAdmin || ctx.can('proforma.manage') || ctx.can('proforma.download') || ctx.can('proforma.update') || ctx.can('proforma.delete'))
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.picture_as_pdf_outlined),
-                    label: const Text('Proforma PDF'),
-                    onPressed: () => openServerPdf(context, ctx.api, '/proforma-invoice/${p['id']}/pdf', 'PI_${p['proforma_no'] ?? p['id']}.pdf'),
-                  ),
-                ),
+                child: Wrap(spacing: 8, runSpacing: 8, children: [
+                  if (ctx.isSuperAdmin || ctx.can('proforma.manage') || ctx.can('proforma.download'))
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Proforma PDF'),
+                      onPressed: () => openServerPdf(context, ctx.api, '/proforma-invoice/${p['id']}/pdf', 'PI_${p['proforma_no'] ?? p['id']}.pdf'),
+                    ),
+                  if ((ctx.isSuperAdmin || ctx.canAny(['proforma.update', 'proforma.manage'])) && '${p['status']}'.toLowerCase() != 'cancelled')
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('Edit'),
+                      onPressed: () async {
+                        final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => ProformaFormScreen(ctx: ctx, existing: p)));
+                        if (ok == true) {
+                          _changed = true;
+                          await reload();
+                        }
+                      },
+                    ),
+                  if (ctx.isSuperAdmin || ctx.canAny(['proforma.delete', 'proforma.manage']))
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                      label: const Text('Delete', style: TextStyle(color: AppColors.danger)),
+                      onPressed: () async {
+                        try {
+                          await ctx.api.delete('/proforma-invoice/${p['id']}');
+                          if (context.mounted) Navigator.of(context).pop(true);
+                        } on ApiException catch (e) {
+                          if (context.mounted) showSnack(context, e.message, error: true);
+                        }
+                      },
+                    ),
+                ]),
               ),
             if ('${p['status']}'.toLowerCase() == 'confirmed' && (ctx.isSuperAdmin || ctx.canAny(['saleorder.create', 'saleorder.manage'])))
               Padding(

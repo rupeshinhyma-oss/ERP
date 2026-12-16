@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_exception.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
 import '../../../core/widgets/date_range_filter.dart';
+import '../../../core/widgets/lookup_kit.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
 import '../../../core/widgets/pdf_download.dart';
@@ -69,9 +72,20 @@ class _SalesProcessScreenState extends State<SalesProcessScreen> {
   late final List<(String, String)> _stages = saleStages.where((s) => _access.canViewStage(s.$1)).toList();
   late String _stage = _stages.isEmpty ? 'all' : _stages.first.$1;
   DateFilter _dates = DateFilter.empty;
+  Map<String, String> _filters = {};
+  Map<String, String> _states = const {};
   Map<String, dynamic> _metrics = const {};
   WorkflowRules? _rules;
   int _tick = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    fetchLookup(widget.ctx, '/masters/states/lookup').then((rows) {
+      if (!mounted) return;
+      setState(() => _states = {for (final r in rows) if (lookupLabel(r).isNotEmpty) lookupLabel(r): lookupLabel(r)});
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -80,6 +94,16 @@ class _SalesProcessScreenState extends State<SalesProcessScreen> {
     }
     return Scaffold(
       appBar: AppBar(title: const Text('Sales Process'), actions: [
+        FilterButton(
+          count: _filters.length,
+          onPressed: () async {
+            final next = await showFilterSheet(context, current: _filters, fields: [
+              if (_states.isNotEmpty) FilterField(key: 'state', label: 'State', options: _states),
+              const FilterField(key: 'dispatch', label: 'Dispatched', options: {'yes': 'Yes', 'no': 'No'}),
+            ]);
+            if (next != null) setState(() => _filters = next);
+          },
+        ),
         if (_access.canManage || widget.ctx.canAny(['report.view', 'saleorder.delete']))
           IconButton(tooltip: 'Deleted orders', icon: const Icon(Icons.restore_from_trash_outlined), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => DeletedOrdersScreen(ctx: widget.ctx)))),
       ]),
@@ -94,7 +118,7 @@ class _SalesProcessScreenState extends State<SalesProcessScreen> {
             )
           : null,
       body: PagedList<Map<String, dynamic>>(
-        filterKey: '$_stage|${_dates.toQuery()}|$_tick',
+        filterKey: '$_stage|${_dates.toQuery()}|$_filters|$_tick',
         searchHint: 'Search order no, company, PI, invoice…',
         emptyTitle: 'No sale orders in this stage',
         header: Column(children: [
@@ -115,6 +139,7 @@ class _SalesProcessScreenState extends State<SalesProcessScreen> {
             'page_size': size,
             'search': search,
             if (_stage != 'all') 'status': _stage,
+            ..._filters,
             ..._dates.toQuery(),
           }, cancel: cancel) as Map;
           if (d['metrics'] is Map && mounted) setState(() => _metrics = Map<String, dynamic>.from(d['metrics'] as Map));
@@ -196,6 +221,15 @@ class SaleOrderDetailScreen extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             _PdfButtons(ctx: ctx, order: o),
+            _OrderManageButtons(
+              ctx: ctx,
+              order: o,
+              onReload: () async {
+                _changed = true;
+                await reload();
+              },
+              onDeleted: () => Navigator.of(context).pop(true),
+            ),
             WorkflowActions(
               ctx: ctx,
               rules: rules,
@@ -331,6 +365,60 @@ class _PdfButtons extends StatelessWidget {
         ),
         if (hasGatepass)
           OutlinedButton.icon(icon: const Icon(Icons.local_shipping_outlined), label: const Text('Gate pass'), onPressed: () => openServerPdf(context, ctx.api, '/sales/orders/$id/gatepass/pdf', 'Gatepass_${order['gatepass_no']}.pdf')),
+      ]),
+    );
+  }
+}
+
+class _OrderManageButtons extends StatelessWidget {
+  const _OrderManageButtons({required this.ctx, required this.order, required this.onReload, required this.onDeleted});
+  final ErpContext ctx;
+  final Map<String, dynamic> order;
+  final Future<void> Function() onReload;
+  final VoidCallback onDeleted;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = '${order['status'] ?? ''}'.toLowerCase();
+    final manage = ctx.isSuperAdmin || ctx.can('saleorder.manage');
+    final canEdit = (manage || ctx.can('saleorder.update')) && const {'pending', 'sales_confirmed'}.contains(status);
+    final canDuplicate = manage || ctx.canAny(['saleorder.create', 'saleorder.duplicate']);
+    final canDelete = manage || ctx.can('saleorder.delete');
+    if (!canEdit && !canDuplicate && !canDelete) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(spacing: 8, runSpacing: 8, children: [
+        if (canEdit)
+          FilledButton.tonalIcon(
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Edit'),
+            onPressed: () async {
+              final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => SaleOrderFormScreen(ctx: ctx, existing: order)));
+              if (ok == true) await onReload();
+            },
+          ),
+        if (canDuplicate)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.copy_outlined),
+            label: const Text('Duplicate'),
+            onPressed: () async {
+              final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => SaleOrderFormScreen(ctx: ctx, duplicateFrom: order)));
+              if (ok == true) await onReload();
+            },
+          ),
+        if (canDelete)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+            label: const Text('Delete', style: TextStyle(color: AppColors.danger)),
+            onPressed: () async {
+              try {
+                await ctx.api.delete('/sales/orders/${order['id']}');
+                onDeleted();
+              } on ApiException catch (e) {
+                if (context.mounted) showSnack(context, e.message, error: true);
+              }
+            },
+          ),
       ]),
     );
   }

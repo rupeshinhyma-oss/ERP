@@ -52,8 +52,9 @@ Render deploys each service by its `rootDir`, so this folder never affects the w
    `NSLocationAlwaysAndWhenInUseUsageDescription` and enable Background Modes → Location updates in Xcode.
 5. Run:
    ```bash
-   flutter run --dart-define-from-file=env/production.json
+   flutter run
    ```
+   `pubspec.yaml` bundles `env/` and `AppConfig.loadBundledEnv()` loads `env/production.json` automatically when `--dart-define-from-file` is omitted (also preconfigured in `.idea/runConfigurations/main_dart.xml`). You can still pass `--dart-define-from-file=env/local.json` (or `env/production.json`) explicitly to override at compile time.
    Release build: `flutter build apk --release --dart-define-from-file=env/production.json`
    (or `appbundle` for Play Store, `ipa` for iOS).
 
@@ -110,15 +111,19 @@ Menus are regenerated from the web sidebars with `node tool/gen_nav.js` (see the
 ## Project layout
 
 ```
+doc/           SYSTEM_ARCHITECTURE_AND_API_DOCS.md (system design + full API reference)
+env/           production.json (bundled fallback env), production.example.json
 lib/
-  core/        config, theme, network (ApiClient), storage, session models,
-               permissions (ported from each web auth.ts), widgets (PagedList, date presets), push
+  core/        config (AppConfig build/asset/runtime cascade), theme, network (ApiClient, OfflineStore, LiveEvents),
+               storage, session models, permissions (ported from each web auth.ts),
+               widgets (PagedList, FormKit, LookupKit, UploadField, date presets, WorkflowActions), push
   features/
-    auth/      ecosystem API, token handler, SessionController, login / choose-ERP / lock screens
+    auth/      ecosystem API, token handler, SessionController, login / setup / choose-ERP / lock screens
     shell/     nav registry (generated from the web), drawer, ERP switcher, module registry
-    home/      module home with search
-    modules/   module screen (native screen or "open in web" with automatic sign-in)
-    profile/   profile, signed-in phones, biometric lock, sign out
+    home/      module home with KPI dashboard tiles and search
+    modules/   common (masters, product master, reports, RBAC, settings), control_plane, inhyma, yinglima
+    profile/   profile, signed-in phones, biometric lock, sign out, offline queue
+test/          unit & widget tests (startup_config_test, inhyma_parity_test, permission_policy_test, etc.)
 tool/gen_nav.js   regenerates the menus from the web sidebars
 ```
 
@@ -195,8 +200,11 @@ tool/gen_nav.js   regenerates the menus from the web sidebars
 | Setup | Yinglima | Shipment Planning | Sheets (create, rename, group label, duplicate, delete, history); items as a searchable list with organization filter; an item opens as a card of all its columns: edit manual values (text / number / date / Y-N), status colours (red / blue / green / custom tags), notes, item rename / delete / history; add rows from the item source; columns (add, rename, move, status colours, description, delete). Formulas, linked sources and column locks are configured on the web and shown here as they are |
 | Setup | Yinglima | Notification Rules | Turn each event on / off and choose the departments and users who receive it |
 | Setup | ERP_Main | Roles; System Settings | Platform roles (create, edit, activate, delete) with permission switches; the server's running settings (read only, as on the web) |
+| Parity | Inhyma | Extended workflows & reports | Two-step company form + sub-contacts CRUD + duplicate phone check; Agents & Industrial Zones full forms + duplicate checks; standalone Call Log & Follow-Ups report (`/follow-ups`); Local & Import Purchase create/edit + bill upload; Proforma & Sale Order lead-source/salesperson filters + date range; Product Master category/sub-category/brand filters, package dimensions report, universal machine spares view & spec doc/image upload; General Reports Sales Summary tab |
 
 Every menu entry of all three ERPs now has a native screen. A menu entry added to the web later opens the web page, signed in automatically, until it is added here.
+
+See [doc/SYSTEM_ARCHITECTURE_AND_API_DOCS.md](doc/SYSTEM_ARCHITECTURE_AND_API_DOCS.md) for full architecture diagrams and complete API documentation.
 
 ## Adding a module natively
 
@@ -209,5 +217,7 @@ opens the web page signed in automatically.
 ## Tests
 
 ```bash
+flutter analyze --no-fatal-infos
 flutter test
 ```
+44 tests covering startup URL validation/env fallback (`startup_config_test.dart`), Inhyma parity widgets & forms (`inhyma_parity_test.dart`), RBAC permission policies, workflows, offline queueing, masters, and utilities.

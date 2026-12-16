@@ -328,6 +328,7 @@ class DiscountPaymentsScreen extends StatefulWidget {
 
 class _DiscountPaymentsScreenState extends State<DiscountPaymentsScreen> {
   String _tab = 'all';
+  Map<String, String> _filters = {};
   Map<String, dynamic> _counts = const {};
   int _tick = 0;
 
@@ -378,9 +379,19 @@ class _DiscountPaymentsScreenState extends State<DiscountPaymentsScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Discount Payments')),
+        appBar: AppBar(title: const Text('Discount Payments'), actions: [
+          FilterButton(
+            count: _filters.length,
+            onPressed: () async {
+              final next = await showFilterSheet(context, current: _filters, fields: const [
+                FilterField(key: 'warehouse', label: 'Warehouse', options: {'Mumbai': 'Mumbai', 'Ahmedabad': 'Ahmedabad', 'Indore': 'Indore'}),
+              ]);
+              if (next != null) setState(() => _filters = next);
+            },
+          ),
+        ]),
         body: PagedList<Map<String, dynamic>>(
-          filterKey: '$_tab|$_tick',
+          filterKey: '$_tab|$_filters|$_tick',
           searchHint: 'Search order, customer, sales person…',
           emptyTitle: 'No discount payments',
           header: StageTabs(
@@ -394,7 +405,7 @@ class _DiscountPaymentsScreenState extends State<DiscountPaymentsScreen> {
           ),
           loader: (page, search, cancel) async {
             const size = 50;
-            final body = await widget.ctx.api.getEnvelope('/sales/discount-payments', query: {'status': _tab == 'all' ? null : _tab, 'search': search, 'skip': (page - 1) * size, 'limit': size}, cancel: cancel);
+            final body = await widget.ctx.api.getEnvelope('/sales/discount-payments', query: {'status': _tab == 'all' ? null : _tab, ..._filters, 'search': search, 'skip': (page - 1) * size, 'limit': size}, cancel: cancel);
             final data = body['data'];
             final meta = Map<String, dynamic>.from((body['meta'] ?? const {}) as Map);
             final items = data is Map ? (data['items'] as List? ?? const []) : (data is List ? data : const []);
@@ -407,6 +418,7 @@ class _DiscountPaymentsScreenState extends State<DiscountPaymentsScreen> {
             title: '${Fmt.text(p['payment_no'])} · ${Fmt.text(p['customer_name'])}',
             trailing: StatusChip('${p['status']}'.toLowerCase()),
             lines: [
+              if (p['gst_no'] != null && '${p['gst_no']}'.isNotEmpty) MetaLine(Icons.badge_outlined, 'GST ${p['gst_no']}'),
               MetaLine(Icons.receipt_outlined, 'Order ${Fmt.text(p['order_ref'])}  ·  ${Fmt.date(p['payment_date'])}'),
               if (p['sales_person'] != null) MetaLine(Icons.person_outline, '${p['sales_person']}'),
               MetaLine(Icons.percent, '${Fmt.qty(p['discount_percent'])}% of ${Fmt.money(p['total_order_amount'])}'),

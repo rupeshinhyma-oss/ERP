@@ -15,12 +15,12 @@ dependencies:
   flutter_riverpod: ^2.6.1
   go_router: ^14.6.2
   dio: ^5.7.0
-  flutter_secure_storage: ^9.2.2
+  flutter_secure_storage: ^11.2.0
   shared_preferences: ^2.3.3
   local_auth: ^2.3.0
   connectivity_plus: ^6.1.0
-  package_info_plus: ^8.1.1
-  device_info_plus: ^11.1.1
+  package_info_plus: ^10.2.2
+  device_info_plus: ^13.3.0
   url_launcher: ^6.3.1
   # Pinned by flutter_localizations to the version that matches the installed Flutter SDK.
   intl: any
@@ -28,9 +28,8 @@ dependencies:
   firebase_core: ^3.8.0
   firebase_messaging: ^15.1.5
   image_picker: ^1.1.2
-  # 10.3.3+ compiles against Flutter's compileSdk (8.x was fixed at 34 and fails the
-  # AAR check with Flutter 3.50). Stay below 11 — 11.0 made the API static.
-  file_picker: ^10.3.10
+  # 13.6.3+ supports Built-in Kotlin (AGP 9+) and uses the federated/static FilePicker API.
+  file_picker: ^13.6.3
   geolocator: ^13.0.2
   path_provider: ^2.1.5
   open_filex: ^4.5.0
@@ -43,3 +42,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - env/

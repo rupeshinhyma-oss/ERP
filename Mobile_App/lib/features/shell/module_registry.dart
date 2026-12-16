@@ -17,6 +17,7 @@ import '../modules/common/reports_admin.dart';
 import '../modules/inhyma/forms/sales_forms.dart';
 import '../modules/inhyma/attendance_screen.dart';
 import '../modules/inhyma/companies_screen.dart';
+import '../modules/inhyma/contacts_extra_screens.dart';
 import '../modules/inhyma/crm_leads_screen.dart';
 import '../modules/inhyma/expenses_screen.dart';
 import '../modules/inhyma/feed_screen.dart';
@@ -82,8 +83,8 @@ final Map<String, ModuleBuilder> nativeModules = {
   'inhyma/trash': (_, ctx, __) => TrashScreen(ctx: ctx),
   'inhyma/reports-general': (_, ctx, __) => GeneralReportsScreen(ctx: ctx),
   'inhyma/reports-financial-planning': (_, ctx, __) => FinancialPlanningScreen(ctx: ctx),
-  'inhyma/agents': (_, ctx, __) => agentsScreen(ctx),
-  'inhyma/industrial-zones': (_, ctx, __) => industrialZonesScreen(ctx),
+  'inhyma/agents': (_, ctx, __) => AgentsScreen(ctx: ctx),
+  'inhyma/industrial-zones': (_, ctx, __) => IndustrialZonesScreen(ctx: ctx),
   // ---- Phase 4 (Yinglima) ----
   'yinglima/buyers': (_, ctx, __) => YlContactsScreen(ctx: ctx, kind: YlContactKind.buyer),
   'yinglima/suppliers': (_, ctx, __) => YlContactsScreen(ctx: ctx, kind: YlContactKind.supplier),

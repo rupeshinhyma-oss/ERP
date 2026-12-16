@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_exception.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
+import '../../../core/widgets/simple_list.dart';
 import '../../auth/state/session_state.dart';
+import '../common/master_kit.dart';
+import '../common/product_master.dart';
 
 const _warehouses = ['mumbai', 'ahmedabad', 'indore'];
 
@@ -34,6 +39,24 @@ class _ProductStockScreenState extends State<ProductStockScreen> {
       appBar: AppBar(
         title: const Text('Product Stock'),
         actions: [
+          IconButton(
+            tooltip: 'Goods expected report',
+            icon: const Icon(Icons.local_shipping_outlined),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => SimpleListScreen(
+                ctx: widget.ctx,
+                title: 'Goods Expected Report',
+                path: '/inventory/goods-expected-report',
+                titleOf: (r) => pick(r, ['product_name', 'machine', 'consignment_no']),
+                subtitleOf: (r) => [
+                  pick(r, ['consignment_no', 'invoice_no'], ''),
+                  pick(r, ['warehouse'], ''),
+                  if (r['expected_arrival_date'] != null) 'ETA ${Fmt.date(r['expected_arrival_date'])}',
+                ].where((e) => e.isNotEmpty && e != '-').join('  ·  '),
+                trailingOf: (r) => r['quantity'] == null ? null : Text(Fmt.qty(r['quantity']), style: const TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            )),
+          ),
           FilterButton(
             count: _filters.length,
             onPressed: () async {
@@ -102,14 +125,41 @@ class _ProductStockScreenState extends State<ProductStockScreen> {
   }
 }
 
-class ProductStockDetailScreen extends StatelessWidget {
+class ProductStockDetailScreen extends StatefulWidget {
   const ProductStockDetailScreen({super.key, required this.ctx, required this.item});
   final ErpContext ctx;
   final Map<String, dynamic> item;
 
   @override
+  State<ProductStockDetailScreen> createState() => _ProductStockDetailScreenState();
+}
+
+class _ProductStockDetailScreenState extends State<ProductStockDetailScreen> {
+  String _breakupType = 'physical';
+
+  Future<void> _openProductMaster() async {
+    final code = '${widget.item['product_code'] ?? ''}'.trim();
+    final name = '${widget.item['product_name'] ?? ''}'.trim();
+    try {
+      final d = await widget.ctx.api.get('/masters/products', query: {'search': code.isNotEmpty ? code : name, 'limit': 10});
+      final rows = rowsOf(d);
+      final match = rows.where((r) => code.isNotEmpty ? '${r['product_code']}' == code : '${r['product_name_tally'] ?? r['product_name']}' == name).firstOrNull ?? rows.firstOrNull;
+      if (!mounted) return;
+      if (match == null) {
+        showSnack(context, 'Product Master record not found.', error: true);
+        return;
+      }
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => MasterDetailScreen(ctx: widget.ctx, config: productMasterConfig(widget.ctx), row: match),
+      ));
+    } on ApiException catch (e) {
+      if (mounted) showSnack(context, e.message, error: true);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final p = item;
+    final p = widget.item;
     final orders = p['orders_info'];
     return Scaffold(
       appBar: AppBar(title: Text(Fmt.text(p['product_name']), overflow: TextOverflow.ellipsis)),
@@ -122,7 +172,10 @@ class ProductStockDetailScreen extends StatelessWidget {
               const SizedBox(height: 4),
               Text('Total ${Fmt.qty(p['total_qty'])} ${p['uom'] ?? ''}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: AppColors.primary)),
               const SizedBox(height: 8),
-              StatusChip(p['status']),
+              Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                StatusChip(p['status']),
+                OutlinedButton.icon(icon: const Icon(Icons.inventory_2_outlined, size: 18), label: const Text('Product Master'), onPressed: _openProductMaster),
+              ]),
             ]),
           ),
         ),
@@ -182,6 +235,67 @@ class ProductStockDetailScreen extends StatelessWidget {
           )
         else if (orders is String && orders.isNotEmpty)
           DetailSection(title: 'Open orders', rows: [('Orders', orders)]),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Container / Order breakup', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'physical', label: Text('SO Booked')),
+                  ButtonSegment(value: 'transit', label: Text('In Transit')),
+                  ButtonSegment(value: 'ordered', label: Text('Ordered')),
+                ],
+                selected: {_breakupType},
+                onSelectionChanged: (s) => setState(() => _breakupType = s.first),
+              ),
+              const SizedBox(height: 10),
+              FutureBuilder<dynamic>(
+                key: ValueKey(_breakupType),
+                future: widget.ctx.api.get('/inventory/product-stock/breakup', query: {
+                  'product_name': '${p['product_name'] ?? ''}',
+                  'warehouse': 'all',
+                  'type': _breakupType,
+                }),
+                builder: (context, snap) {
+                  if (snap.connectionState != ConnectionState.done) return const LinearProgressIndicator();
+                  if (snap.hasError || snap.data is! Map) return const Text('No breakup details available.', style: TextStyle(color: AppColors.slate500));
+                  final d = snap.data as Map;
+                  final items = (d['items'] as List? ?? const []).whereType<Map>().toList();
+                  if (items.isEmpty) return const Text('No entries.', style: TextStyle(color: AppColors.slate500));
+                  return Column(children: [
+                    for (final r in items) ...[
+                      const Divider(height: 14),
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          _breakupType == 'physical'
+                              ? '${r['order_no'] ?? ''} · ${r['company_name'] ?? ''}'
+                              : '${r['consignment_no'] ?? r['invoice_no'] ?? ''} · ${r['supplier_name'] ?? ''}',
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                        ),
+                        subtitle: Text(
+                          _breakupType == 'physical'
+                              ? [r['city_state'], Fmt.date(r['delivery_date']), r['status']].where((e) => e != null && '$e'.isNotEmpty && e != '-').join(' · ')
+                              : [
+                                  r['warehouse'],
+                                  if (r['etd_origin_date'] != null) 'ETD ${Fmt.date(r['etd_origin_date'])}',
+                                  if (r['eta_port_date'] != null) 'ETA ${Fmt.date(r['eta_port_date'])}',
+                                  if (r['expected_arrival_date'] != null) 'Arr ${Fmt.date(r['expected_arrival_date'])}',
+                                ].where((e) => e != null && '$e'.isNotEmpty).join(' · '),
+                        ),
+                        trailing: Text(Fmt.qty(r['quantity']), style: const TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ],
+                  ]);
+                },
+              ),
+            ]),
+          ),
+        ),
       ]),
     );
   }

@@ -36,6 +36,14 @@ class _MemorySecureStore extends SecureStore {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    AppConfig.allowBundledEnv = false;
+    AppConfig.resetBundledForTest();
+    AppConfig.setRuntimeErpMainApiUrl(null);
+  });
+
+  tearDown(() {
+    AppConfig.allowBundledEnv = true;
+    AppConfig.resetBundledForTest();
     AppConfig.setRuntimeErpMainApiUrl(null);
   });
 
@@ -57,6 +65,19 @@ void main() {
     AppConfig.setRuntimeErpMainApiUrl('https://erp-main.example.com/api/v1/');
     expect(AppConfig.isConfigured, isTrue);
     expect(api.central.apiV1, 'https://erp-main.example.com/api/v1');
+  });
+
+  test('applyBundledEnvMap populates ERP_Main and fallback spoke URLs from env/production.json', () {
+    AppConfig.applyBundledEnvMap({
+      'APP_ENV': 'production',
+      'ERP_MAIN_API_URL': 'https://erp-main-backend-ti6d.onrender.com/',
+      'INHYMA_API_URL': 'https://inhyma.onrender.com/api/v1',
+      'YINGLIMA_API_URL': '',
+    });
+    expect(AppConfig.isConfigured, isTrue);
+    expect(AppConfig.hasBuildTimeConfig, isTrue);
+    expect(AppConfig.erpMainApiBase, 'https://erp-main-backend-ti6d.onrender.com');
+    expect(AppConfig.fallbackErpApis, {'inhyma': 'https://inhyma.onrender.com'});
   });
 
   testWidgets('unconfigured startup routes cleanly to SetupScreen without baseUrl crash', (tester) async {

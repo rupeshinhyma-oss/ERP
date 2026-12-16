@@ -124,19 +124,61 @@ class _FinancialPlanningScreenState extends State<FinancialPlanningScreen> {
       );
 }
 
-/// General Reports: technical call-log report (date range, call type) and the open / closed monthly summary.
+/// General Reports: technical call-log report, open/closed monthly summary, and sales metrics summary.
 class GeneralReportsScreen extends StatelessWidget {
   const GeneralReportsScreen({super.key, required this.ctx});
   final ErpContext ctx;
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-        length: 2,
+        length: 3,
         child: Scaffold(
-          appBar: AppBar(title: const Text('General Reports'), bottom: const TabBar(tabs: [Tab(text: 'Call log report'), Tab(text: 'Monthly summary')])),
-          body: TabBarView(children: [_CallLogReport(ctx: ctx), _MonthlySummary(ctx: ctx)]),
+          appBar: AppBar(
+            title: const Text('General Reports'),
+            bottom: const TabBar(isScrollable: true, tabs: [Tab(text: 'Call log report'), Tab(text: 'Monthly summary'), Tab(text: 'Sales summary')]),
+          ),
+          body: TabBarView(children: [_CallLogReport(ctx: ctx), _MonthlySummary(ctx: ctx), _SalesMetricsSummary(ctx: ctx)]),
         ),
       );
+}
+
+class _SalesMetricsSummary extends StatefulWidget {
+  const _SalesMetricsSummary({required this.ctx});
+  final ErpContext ctx;
+  @override
+  State<_SalesMetricsSummary> createState() => _SalesMetricsSummaryState();
+}
+
+class _SalesMetricsSummaryState extends State<_SalesMetricsSummary> {
+  DateFilter _dates = const DateFilter(preset: RangePreset.thisMonth);
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Align(alignment: Alignment.centerLeft, child: DateRangeFilterChip(value: _dates, onChanged: (d) => setState(() => _dates = d))),
+        ),
+        Expanded(
+          child: DetailLoader<Map<String, dynamic>>(
+            key: ValueKey(_dates.toQuery().toString()),
+            load: () async => Map<String, dynamic>.from(await widget.ctx.api.get('/sales/metrics', query: _dates.toQuery()) as Map),
+            builder: (context, d, _) => ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
+              for (final e in d.entries)
+                if (e.value is Map)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      title: Text(Fmt.label(e.key), style: const TextStyle(fontWeight: FontWeight.w600)),
+                      trailing: Text(
+                        '${toInt((e.value as Map)['count'])} orders · ${Fmt.money((e.value as Map)['amount'], whole: true)}',
+                        style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary),
+                      ),
+                    ),
+                  ),
+            ]),
+          ),
+        ),
+      ]);
 }
 
 class _CallLogReport extends StatefulWidget {

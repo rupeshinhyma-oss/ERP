@@ -36,8 +36,7 @@ Future<PickedFile?> pickFile(BuildContext context, {bool allowDocuments = true})
   );
   if (source == null) return null;
   if (source == 'file') {
-    final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx']);
-    final f = r?.files.single;
+    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx']);
     if (f == null || f.path == null) return null;
     return PickedFile(path: f.path!, name: f.name);
   }

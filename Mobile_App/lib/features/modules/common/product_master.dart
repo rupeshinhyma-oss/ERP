@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_exception.dart';
+import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
+import '../../../core/widgets/file_upload.dart';
 import '../../../core/widgets/form_kit.dart';
+import '../../../core/widgets/lookup_kit.dart';
+import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/simple_list.dart';
 import '../../auth/state/session_state.dart';
 import 'master_kit.dart';
@@ -23,6 +28,32 @@ MasterConfig productMasterConfig(ErpContext ctx) {
         ? MasterPerms.of('product')
         : const MasterPerms(create: ['product.create'], update: ['product.update'], delete: ['product.delete'], toggle: ['product.update']),
     formBuilder: (ctx, existing) => ProductFormScreen(ctx: ctx, existing: existing),
+    filterFields: (ctx) async {
+      final res = await Future.wait([
+        fetchLookup(ctx, '/masters/product-categories/lookup'),
+        fetchLookup(ctx, '/masters/product-sub-categories/lookup'),
+        fetchLookup(ctx, '/masters/brands/lookup'),
+      ]);
+      Map<String, String> byId(List<Map<String, dynamic>> rows) => {
+            for (final r in rows)
+              if (r['id'] != null) '${r['id']}': '${r['name'] ?? ''}',
+          };
+      return [
+        if (res[0].isNotEmpty) FilterField(key: 'category_id', label: 'Category', options: byId(res[0])),
+        if (res[1].isNotEmpty) FilterField(key: 'sub_category_id', label: 'Sub-category', options: byId(res[1])),
+        if (res[2].isNotEmpty) FilterField(key: 'brand_id', label: 'Brand', options: byId(res[2])),
+      ];
+    },
+    actions: inhyma
+        ? [
+            MasterAction('Machine spares view', Icons.build_circle_outlined, (context, ctx, _) async {
+              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _MachineSparesUniversalScreen(ctx: ctx)));
+            }),
+            MasterAction('Package dimensions', Icons.straighten_outlined, (context, ctx, _) async {
+              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _PackageDimensionsReportScreen(ctx: ctx)));
+            }),
+          ]
+        : const [],
     fields: [
       const MasterField('product_code', 'Product code', inList: true),
       const MasterField('product_name_tally', 'Name (as per Tally)'),
@@ -93,6 +124,16 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
   late bool _purchasable = e['is_purchasable'] != false;
   late bool _sellable = e['is_sellable'] != false;
   late String _status = '${e['status'] ?? 'active'}';
+  late final List<String> _images = [for (final u in (e['images'] as List? ?? const [])) '$u'];
+  late String? _specDocId = _s(e['specification_doc_id']);
+  late String? _specDocName = _s(e['specification_doc_name']);
+  late String? _specDocMime = _s(e['specification_doc_mime']);
+  late String? _specDocUrl = _s(e['specification_doc_url']);
+  late final List<Map<String, dynamic>> _dimRows = [
+    for (final r in (e['dimensions_rows'] as List? ?? const []).whereType<Map>()) Map<String, dynamic>.from(r),
+  ];
+  late final Set<String> _machineIds = {for (final id in (e['applicable_machine_ids'] as List? ?? const [])) '$id'};
+  bool _uploadingMedia = false;
 
   final Map<String, Future<List<Map<String, dynamic>>>> _lists = {};
 
@@ -170,11 +211,21 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
       'standard_price': _num(_price) ?? (_inhyma ? 0 : null),
       'specification': _spec.text.trim().isEmpty ? null : _spec.text.trim(),
       'status': _status,
+      'images': _images,
+      if (_specDocId != null) ...{
+        'specification_doc_id': _specDocId,
+        'specification_doc_name': _specDocName,
+        'specification_doc_mime': _specDocMime,
+        'specification_doc_url': _specDocUrl,
+      },
+      if (_dimRows.isNotEmpty) 'dimensions_rows': _dimRows,
     };
     if (_inhyma) {
       final cats = await _list('/masters/product-categories');
       final catName = '${cats.where((c) => '${c['id']}' == _category).firstOrNull?['name'] ?? ''}'.toLowerCase();
-      body['product_type'] = catName.contains('spare') ? 'Spare Part' : 'Machine';
+      final isSpare = catName.contains('spare');
+      body['product_type'] = isSpare ? 'Spare Part' : 'Machine';
+      if (isSpare) body['applicable_machine_ids'] = _machineIds.toList();
       if (!editing) {
         // Same organization the web form assigns every Inhyma product to.
         body['organization_id'] = '85c12bcb-10a1-4b1f-92ed-6ca72ac1b3b5';
@@ -211,10 +262,89 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
     }
   }
 
-  /// Several packages (dimension rows) are edited on the web; the phone leaves them untouched.
-  bool _isMultiPackage() {
-    final rows = (e['dimensions_rows'] as List? ?? const []).whereType<Map>().toList();
-    return rows.length > 1 || rows.any((r) => '${r['package_name'] ?? ''}'.isNotEmpty);
+  /// Multi-package products have multiple rows in `dimensions_rows`.
+  bool _isMultiPackage() => _dimRows.length > 1 || _dimRows.any((r) => '${r['package_name'] ?? ''}'.isNotEmpty);
+
+  Future<void> _uploadPhoto() async {
+    final file = await pickFile(context, allowDocuments: false);
+    if (file == null) return;
+    setState(() => _uploadingMedia = true);
+    try {
+      final up = await uploadFile(widget.ctx.api, '/masters/products/upload-image', file);
+      if (mounted) setState(() => _images.add(up.url));
+    } on ApiException catch (e) {
+      if (mounted) showSnack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _uploadingMedia = false);
+    }
+  }
+
+  Future<void> _uploadSpecDoc() async {
+    final file = await pickFile(context);
+    if (file == null) return;
+    setState(() => _uploadingMedia = true);
+    try {
+      final up = await uploadFile(widget.ctx.api, '/masters/products/specification-document', file);
+      if (mounted) {
+        setState(() {
+          _specDocUrl = up.url;
+          _specDocName = up.name;
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) showSnack(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _uploadingMedia = false);
+    }
+  }
+
+  Future<void> _addPackageRow() async {
+    final pkg = TextEditingController();
+    final l = TextEditingController();
+    final w = TextEditingController();
+    final h = TextEditingController();
+    final net = TextEditingController();
+    final gross = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Add package row'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: pkg, decoration: const InputDecoration(labelText: 'Package name (e.g. Box 1)')),
+            TextField(controller: l, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Length (cm)')),
+            TextField(controller: w, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Width (cm)')),
+            TextField(controller: h, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Height (cm)')),
+            TextField(controller: net, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Net weight (kg)')),
+            TextField(controller: gross, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Gross weight (kg)')),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(d, pkg.text.trim().isNotEmpty), child: const Text('Add')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final lv = double.tryParse(l.text.trim()) ?? 0;
+      final wv = double.tryParse(w.text.trim()) ?? 0;
+      final hv = double.tryParse(h.text.trim()) ?? 0;
+      final cbm = (lv > 0 && wv > 0 && hv > 0) ? double.parse((lv * wv * hv / 1000000).toStringAsFixed(2)) : 0.0;
+      setState(() {
+        _dimRows.add({
+          'package_name': pkg.text.trim(),
+          'length': lv,
+          'width': wv,
+          'height': hv,
+          'cbm': cbm,
+          'net_weight': double.tryParse(net.text.trim()) ?? 0,
+          'gross_weight': double.tryParse(gross.text.trim()) ?? 0,
+        });
+      });
+    }
+    for (final c in [pkg, l, w, h, net, gross]) {
+      c.dispose();
+    }
   }
 
   Future<void> _checkDuplicates(String tally) async {
@@ -343,7 +473,94 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
             FormKit.text(_desc, 'Description', lines: 3),
           ],
           FormKit.text(_spec, 'Specification', lines: 4),
+          FormKit.section('Media & packages'),
+          if (_uploadingMedia) const Padding(padding: EdgeInsets.only(bottom: 8), child: LinearProgressIndicator()),
+          if (_images.isNotEmpty)
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (var i = 0; i < _images.length; i++)
+                Chip(
+                  label: Text('Photo ${i + 1}'),
+                  onDeleted: () => setState(() => _images.removeAt(i)),
+                ),
+            ]),
+          OutlinedButton.icon(onPressed: _uploadingMedia ? null : _uploadPhoto, icon: const Icon(Icons.add_a_photo_outlined), label: const Text('Upload product photo')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _uploadingMedia ? null : _uploadSpecDoc,
+            icon: Icon(_specDocUrl == null ? Icons.description_outlined : Icons.check_circle, color: _specDocUrl == null ? null : Colors.green),
+            label: Text(_specDocName ?? 'Upload specification document'),
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < _dimRows.length; i++)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text('${_dimRows[i]['package_name'] ?? 'Pkg ${i + 1}'}'),
+              subtitle: Text('${_dimRows[i]['length']}×${_dimRows[i]['width']}×${_dimRows[i]['height']} cm · CBM ${_dimRows[i]['cbm']} · Gross ${_dimRows[i]['gross_weight']} kg'),
+              trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => setState(() => _dimRows.removeAt(i))),
+            ),
+          OutlinedButton.icon(onPressed: _addPackageRow, icon: const Icon(Icons.straighten), label: const Text('Add package dimension row')),
+          if (_inhyma)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 12),
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.precision_manufacturing_outlined),
+                label: Text(_machineIds.isEmpty ? 'Applicable machines (for spare parts)' : 'Applicable machines (${_machineIds.length})'),
+                onPressed: () async {
+                  final rows = await _list('/masters/products');
+                  if (!mounted) return;
+                  final machines = rows.where((r) => '${r['product_type'] ?? ''}'.toLowerCase() != 'spare part' && '${r['id']}' != '${e['id']}').toList();
+                  final picked = await showMultiPicker(context, title: 'Applicable machines', rows: machines, selectedIds: _machineIds, labelOf: (r) => '${r['product_name_tally'] ?? r['product_name'] ?? ''}');
+                  if (picked != null) setState(() => _machineIds..clear()..addAll(picked));
+                },
+              ),
+            ),
           FormKit.dropdown<String>('Status', _status, const {'active': 'Active', 'inactive': 'Inactive'}, (v) => setState(() => _status = v ?? 'active')),
         ],
+      );
+}
+
+class _MachineSparesUniversalScreen extends StatelessWidget {
+  const _MachineSparesUniversalScreen({required this.ctx});
+  final ErpContext ctx;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Machine spares view')),
+        body: DetailLoader<List<Map<String, dynamic>>>(
+          load: () async => rowsOf(await ctx.api.get('/masters/products/machine-spares/universal-view')),
+          builder: (context, list, _) => ListView(padding: const EdgeInsets.all(12), children: [
+            for (final m in list)
+              Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: ExpansionTile(
+                  title: Text('${m['machine_name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('${m['machine_code'] ?? ''} · Stock ${Fmt.qty(m['current_stock'])} · ${(m['spares'] as List? ?? const []).length} spares'),
+                  children: [
+                    for (final s in (m['spares'] as List? ?? const []).whereType<Map>())
+                      ListTile(
+                        dense: true,
+                        title: Text('${s['spare_part_name'] ?? ''}'),
+                        subtitle: Text('${s['spare_part_code'] ?? ''} · Stock ${Fmt.qty(s['current_stock'])} ${s['uom'] ?? ''}'),
+                      ),
+                  ],
+                ),
+              ),
+          ]),
+        ),
+      );
+}
+
+class _PackageDimensionsReportScreen extends StatelessWidget {
+  const _PackageDimensionsReportScreen({required this.ctx});
+  final ErpContext ctx;
+
+  @override
+  Widget build(BuildContext context) => SimpleListScreen(
+        ctx: ctx,
+        title: 'Package dimensions',
+        path: '/masters/products/package-dimensions/report',
+        titleOf: (r) => '${pick(r, const ['product_name'])} · ${pick(r, const ['package_name', 'title'], 'Pkg')}',
+        subtitleOf: (r) => '${r['length']}×${r['width']}×${r['height']} cm · CBM ${r['cbm']} · Net/Gross ${r['net_weight']}/${r['gross_weight']} kg',
       );
 }

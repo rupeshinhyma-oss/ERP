@@ -5,6 +5,8 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
 import '../../../core/widgets/common.dart';
 import '../../../core/widgets/date_range_filter.dart';
+import '../../../core/widgets/form_kit.dart';
+import '../../../core/widgets/lookup_kit.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
 import '../../auth/state/session_state.dart';
@@ -85,6 +87,8 @@ class _TechnicalTasksScreenState extends State<TechnicalTasksScreen> {
   late String _tab = _visible.isEmpty ? 'all' : _visible.first.$1;
   DateFilter _dates = DateFilter.empty;
   Map<String, String> _filters = {};
+  Map<String, String> _taskTypes = const {};
+  Map<String, String> _callTypes = const {};
   Map<String, dynamic> _counts = const {};
   int _reloadTick = 0;
 
@@ -92,6 +96,12 @@ class _TechnicalTasksScreenState extends State<TechnicalTasksScreen> {
   void initState() {
     super.initState();
     _loadCounts();
+    FormKit.options(widget.ctx.api, 'technical_task.task_type', const ['Telecall', 'Onsite Visit - Client Location', 'Onsite Visit - Third-Party Location', 'In-House']).then((v) {
+      if (mounted) setState(() => _taskTypes = {for (final x in v) x: x});
+    });
+    fetchLookup(widget.ctx, '/masters/call-types/lookup').then((rows) {
+      if (mounted) setState(() => _callTypes = {for (final r in rows) if (lookupLabel(r).isNotEmpty) lookupLabel(r): lookupLabel(r)});
+    });
   }
 
   Future<void> _loadCounts() async {
@@ -115,10 +125,12 @@ class _TechnicalTasksScreenState extends State<TechnicalTasksScreen> {
           FilterButton(
             count: _filters.length,
             onPressed: () async {
-              final next = await showFilterSheet(context, current: _filters, fields: const [
-                FilterField(key: 'priority', label: 'Priority', options: {'A': 'A', 'B': 'B'}),
-                FilterField(key: 'service_type', label: 'Service type', options: {'Chargeable': 'Chargeable', 'Free': 'Free'}),
-                FilterField(key: 'payment_collected', label: 'Payment', options: {'yes': 'Collected', 'pending': 'Pending'}),
+              final next = await showFilterSheet(context, current: _filters, fields: [
+                if (_taskTypes.isNotEmpty) FilterField(key: 'task_type', label: 'Task type', options: _taskTypes),
+                if (_callTypes.isNotEmpty) FilterField(key: 'call_type', label: 'Call type', options: _callTypes),
+                const FilterField(key: 'priority', label: 'Priority', options: {'A': 'A', 'B': 'B'}),
+                const FilterField(key: 'service_type', label: 'Service type', options: {'Chargeable': 'Chargeable', 'Free': 'Free'}),
+                const FilterField(key: 'payment_collected', label: 'Payment', options: {'yes': 'Collected', 'pending': 'Pending'}),
               ]);
               if (next != null) setState(() => _filters = next);
             },
@@ -276,10 +288,19 @@ class _TechnicalTaskDetailScreenState extends State<TechnicalTaskDetailScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              if (next.isNotEmpty || _access.canAddCallLog)
+              if (next.isNotEmpty || _access.canAddCallLog || ((status == 'Pending' || status == 'Approved') && (_access.privileged || widget.ctx.can('technicaltask.update'))))
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Wrap(spacing: 8, runSpacing: 8, children: [
+                    if ((status == 'Pending' || status == 'Approved') && (_access.privileged || widget.ctx.can('technicaltask.update')))
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.edit_outlined),
+                        label: const Text('Edit'),
+                        onPressed: () async {
+                          final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => TechnicalTaskFormScreen(ctx: widget.ctx, existing: t)));
+                          if (ok == true) _refresh();
+                        },
+                      ),
                     for (final s in next)
                       FilledButton.tonalIcon(
                         icon: Icon(_statusIcon(s, status)),

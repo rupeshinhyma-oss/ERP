@@ -169,6 +169,7 @@ class MasterConfig {
     this.canCreate,
     this.allowCreate = true,
     this.formBuilder,
+    this.filterFields,
   });
 
   final String title;
@@ -207,6 +208,9 @@ class MasterConfig {
 
   /// Last chance to adjust the request body (create: existing == null).
   final Map<String, dynamic> Function(Map<String, dynamic> body, Map<String, dynamic>? existing)? prepare;
+
+  /// Optional extra server/list filter fields for [MasterListScreen].
+  final Future<List<FilterField>> Function(ErpContext ctx)? filterFields;
 
   String itemPath(Map<String, dynamic> row) => itemPathOf?.call(row) ?? '$path/${row['id']}';
   String get one => singular ?? (title.endsWith('ies') ? '${title.substring(0, title.length - 3)}y' : (title.endsWith('s') ? title.substring(0, title.length - 1) : title));
@@ -288,9 +292,19 @@ class MasterListScreen extends StatefulWidget {
 class _MasterListScreenState extends State<MasterListScreen> {
   int _tick = 0;
   String _status = '';
+  Map<String, String> _extraFilters = {};
+  List<FilterField> _filterFields = const [];
   List<Map<String, dynamic>>? _all;
 
   MasterConfig get c => widget.config;
+
+  @override
+  void initState() {
+    super.initState();
+    c.filterFields?.call(widget.ctx).then((fields) {
+      if (mounted && fields.isNotEmpty) setState(() => _filterFields = fields);
+    });
+  }
 
   Future<void> _create() async {
     final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => c.formBuilder?.call(widget.ctx, null) ?? MasterFormScreen(ctx: widget.ctx, config: c)));
@@ -307,6 +321,7 @@ class _MasterListScreenState extends State<MasterListScreen> {
     if (c.paged) {
       final body = await widget.ctx.api.getEnvelope(c.listPath ?? c.path, query: {
         ...c.listQuery,
+        ..._extraFilters,
         'search': search,
         'page': page,
         'page_size': size,
@@ -338,6 +353,20 @@ class _MasterListScreenState extends State<MasterListScreen> {
     final listFields = c.fields.where((f) => f.inList).toList();
     return Scaffold(
       appBar: AppBar(title: Text(c.title), actions: [
+        if (_filterFields.isNotEmpty)
+          FilterButton(
+            count: _extraFilters.length,
+            onPressed: () async {
+              final next = await showFilterSheet(context, current: _extraFilters, fields: _filterFields);
+              if (next != null) {
+                setState(() {
+                  _extraFilters = next;
+                  _all = null;
+                  _tick++;
+                });
+              }
+            },
+          ),
         PopupMenuButton<String>(
           tooltip: 'Status',
           icon: Icon(Icons.filter_list, color: _status.isEmpty ? null : AppColors.primary),
@@ -354,7 +383,7 @@ class _MasterListScreenState extends State<MasterListScreen> {
       ]),
       floatingActionButton: canCreate ? FloatingActionButton.extended(onPressed: _create, icon: const Icon(Icons.add), label: Text('New ${c.one.toLowerCase()}')) : null,
       body: PagedList<Map<String, dynamic>>(
-        filterKey: '$_tick|$_status',
+        filterKey: '$_tick|$_status|$_extraFilters',
         searchHint: 'Search ${c.title.toLowerCase()}…',
         emptyTitle: 'No ${c.title.toLowerCase()} yet',
         loader: (page, search, cancel) => _load(page, search),

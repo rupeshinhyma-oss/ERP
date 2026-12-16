@@ -8,6 +8,7 @@ import '../../../../core/widgets/form_kit.dart';
 import '../../../../core/widgets/module_widgets.dart';
 import '../../../../core/widgets/paged_list.dart';
 import '../../../auth/state/session_state.dart';
+import 'company_form.dart';
 import 'technical_task_form.dart';
 
 /// Create (POST /crm/leads) or edit (PATCH /crm/leads/{id}) a lead.
@@ -91,6 +92,19 @@ class _LeadFormScreenState extends State<LeadFormScreen> {
                   setState(() {
                     companyId = '${c['id']}';
                     company.text = '${c['company_name'] ?? ''}';
+                  });
+                }
+              },
+            ),
+            IconButton(
+              tooltip: 'Add new company',
+              icon: const Icon(Icons.add_business_outlined),
+              onPressed: () async {
+                final created = await Navigator.of(context).push<dynamic>(MaterialPageRoute(builder: (_) => CompanyFormScreen(ctx: widget.ctx)));
+                if (created is Map<String, dynamic>) {
+                  setState(() {
+                    companyId = '${created['id'] ?? ''}';
+                    company.text = '${created['company_name'] ?? ''}';
                   });
                 }
               },

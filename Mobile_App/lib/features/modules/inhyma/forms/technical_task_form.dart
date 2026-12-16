@@ -6,37 +6,38 @@ import '../../../../core/utils/format.dart';
 import '../../../../core/widgets/form_kit.dart';
 import '../../../auth/state/session_state.dart';
 
-/// New technical task (POST /technical-tasks) with the web's fields: company (pick from Companies or type),
-/// city, task / call type (option masters), priority A/B, machine + serial-number lookup (fills machine,
-/// company, city and contact from warranty / past tasks and shows the service history), contact,
-/// service type & charge, third-party details for third-party visits, remarks.
+/// New or edit technical task (`POST /technical-tasks` / `PATCH /technical-tasks/{id}`).
 class TechnicalTaskFormScreen extends StatefulWidget {
-  const TechnicalTaskFormScreen({super.key, required this.ctx});
+  const TechnicalTaskFormScreen({super.key, required this.ctx, this.existing});
   final ErpContext ctx;
+  final Map<String, dynamic>? existing;
   @override
   State<TechnicalTaskFormScreen> createState() => _TechnicalTaskFormScreenState();
 }
 
 class _TechnicalTaskFormScreenState extends State<TechnicalTaskFormScreen> {
-  final company = TextEditingController();
-  final city = TextEditingController();
-  final model = TextEditingController();
-  final serial = TextEditingController();
-  final description = TextEditingController();
-  final contactName = TextEditingController();
-  final contactDesignation = TextEditingController();
-  final contactPhone = TextEditingController();
-  final charge = TextEditingController();
-  final paymentTerms = TextEditingController();
-  final remarks = TextEditingController();
-  final tpName = TextEditingController();
-  final tpPhone = TextEditingController();
-  final tpCity = TextEditingController();
-  String? companyId;
-  String taskType = 'In-House';
-  String callType = 'Demo';
-  String priority = 'A';
-  String serviceType = 'Free';
+  Map<String, dynamic> get e => widget.existing ?? const {};
+  bool get _isEdit => widget.existing != null;
+
+  late final company = TextEditingController(text: e['company_name']?.toString());
+  late final city = TextEditingController(text: e['city']?.toString());
+  late final model = TextEditingController(text: e['machine_model']?.toString());
+  late final serial = TextEditingController(text: e['serial_number']?.toString());
+  late final description = TextEditingController(text: e['task_description']?.toString());
+  late final contactName = TextEditingController(text: e['contact_person_name']?.toString());
+  late final contactDesignation = TextEditingController(text: e['contact_designation']?.toString());
+  late final contactPhone = TextEditingController(text: e['contact_phone']?.toString());
+  late final charge = TextEditingController(text: e['service_charge']?.toString());
+  late final paymentTerms = TextEditingController(text: e['payment_terms']?.toString());
+  late final remarks = TextEditingController(text: e['creator_remarks']?.toString());
+  late final tpName = TextEditingController(text: e['third_party_contact_name']?.toString());
+  late final tpPhone = TextEditingController(text: e['third_party_contact_phone']?.toString());
+  late final tpCity = TextEditingController(text: e['third_party_city']?.toString());
+  late String? companyId = e['company_id']?.toString();
+  late String taskType = '${e['task_type'] ?? 'In-House'}';
+  late String callType = '${e['call_type'] ?? 'Demo'}';
+  late String priority = '${e['priority'] ?? 'A'}';
+  late String serviceType = '${e['service_type'] ?? 'Free'}';
   List<String> taskTypes = const ['Telecall', 'Onsite Visit - Client Location', 'Onsite Visit - Third-Party Location', 'In-House'];
   List<String> callTypes = const ['Demo'];
   List<String> serviceTypes = const ['Free', 'Chargeable'];
@@ -114,7 +115,7 @@ class _TechnicalTaskFormScreenState extends State<TechnicalTaskFormScreen> {
 
   Future<void> _save() async {
     final today = Fmt.apiDate(DateTime.now());
-    await widget.ctx.api.post('/technical-tasks', body: {
+    final body = <String, dynamic>{
       'company_name': company.text.trim(),
       if (companyId != null) 'company_id': companyId,
       'city': city.text.trim(),
@@ -122,25 +123,32 @@ class _TechnicalTaskFormScreenState extends State<TechnicalTaskFormScreen> {
       'call_type': callType,
       'priority': priority,
       'machine_model': model.text.trim(),
-      if (FormKit.v(serial) != null) 'serial_number': FormKit.v(serial),
+      'serial_number': FormKit.v(serial),
       'task_description': description.text.trim(),
-      if (FormKit.v(contactName) != null) 'contact_person_name': FormKit.v(contactName),
-      if (FormKit.v(contactDesignation) != null) 'contact_designation': FormKit.v(contactDesignation),
-      if (FormKit.v(contactPhone) != null) 'contact_phone': FormKit.v(contactPhone),
+      'contact_person_name': FormKit.v(contactName),
+      'contact_designation': FormKit.v(contactDesignation),
+      'contact_phone': FormKit.v(contactPhone),
       'service_type': serviceType,
-      if (serviceType == 'Chargeable' && FormKit.v(charge) != null) 'service_charge': double.tryParse(charge.text.trim()),
-      if (FormKit.v(paymentTerms) != null) 'payment_terms': FormKit.v(paymentTerms),
-      if (FormKit.v(remarks) != null) 'creator_remarks': FormKit.v(remarks),
+      'service_charge': serviceType == 'Chargeable' ? double.tryParse(charge.text.trim()) : null,
+      'payment_terms': serviceType == 'Chargeable' ? FormKit.v(paymentTerms) : null,
+      'creator_remarks': FormKit.v(remarks),
+      'third_party': thirdParty ? 'Yes' : 'No',
       if (thirdParty) ...{
-        'third_party': 'Yes',
-        if (FormKit.v(tpName) != null) 'third_party_contact_name': FormKit.v(tpName),
-        if (FormKit.v(tpPhone) != null) 'third_party_contact_phone': FormKit.v(tpPhone),
-        if (FormKit.v(tpCity) != null) 'third_party_city': FormKit.v(tpCity),
+        'third_party_contact_name': FormKit.v(tpName),
+        'third_party_contact_phone': FormKit.v(tpPhone),
+        'third_party_city': FormKit.v(tpCity),
       },
-      'status': 'Pending',
-      'created_by_name': widget.ctx.profile?.bestName,
-      'task_created_date': today,
-    });
+    };
+    if (_isEdit) {
+      if (e['version'] != null) body['version'] = e['version'];
+      await widget.ctx.api.patch('/technical-tasks/${e['id']}', body: body);
+    } else {
+      body.removeWhere((_, v) => v == null);
+      body['status'] = 'Pending';
+      body['created_by_name'] = widget.ctx.profile?.bestName;
+      body['task_created_date'] = today;
+      await widget.ctx.api.post('/technical-tasks', body: body);
+    }
   }
 
   @override
@@ -148,8 +156,8 @@ class _TechnicalTaskFormScreenState extends State<TechnicalTaskFormScreen> {
     final info = lookup?['_info'] is Map ? lookup!['_info'] as Map : const {};
     final past = lookup?['past_tasks'];
     return FormPage(
-      title: 'New technical task',
-      saveLabel: 'Create task',
+      title: _isEdit ? 'Edit technical task' : 'New technical task',
+      saveLabel: _isEdit ? 'Save changes' : 'Create task',
       onSave: _save,
       children: [
         FormKit.section('Machine'),

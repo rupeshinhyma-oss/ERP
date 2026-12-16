@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_exception.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
+import '../../../core/widgets/date_range_filter.dart';
+import '../../../core/widgets/file_upload.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
 import '../../../core/widgets/pdf_download.dart';
 import '../../../core/widgets/workflow.dart';
 import '../../auth/state/session_state.dart';
+import 'forms/purchase_forms.dart';
 import 'workflow_actions.dart';
 
 enum PurchaseKind { local, importOrder }
@@ -30,9 +35,23 @@ class PurchasesScreen extends StatefulWidget {
 
 class _PurchasesScreenState extends State<PurchasesScreen> {
   String _tab = 'all';
+  Map<String, String> _filters = {};
+  DateFilter _dates = DateFilter.empty;
   WorkflowRules? _rules;
   Map<String, dynamic> _counts = const {};
   int _tick = 0;
+
+  String get _permPrefix => widget.kind == PurchaseKind.local ? 'localpurchase' : 'importpurchase';
+  bool get _canCreate => widget.ctx.isSuperAdmin || widget.ctx.canAny(['$_permPrefix.create', '$_permPrefix.manage']);
+
+  Map<String, dynamic> get _dateQuery {
+    final r = _dates.resolve(DateTime.now());
+    if (r == null) return const {};
+    String dmy(DateTime d) => '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
+    return widget.kind == PurchaseKind.local
+        ? {'date_from': dmy(r.start), 'date_to': dmy(r.end)}
+        : {'arrival_from': dmy(r.start), 'arrival_to': dmy(r.end)};
+  }
 
   /// Import Purchase has per-stage tab permissions (web ImportPurchasePage.isStageTabPermitted):
   /// "All" needs importpurchase.view; each stage tab needs `importpurchase.<stage>.view`; manage sees all.
@@ -60,15 +79,69 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       });
     }
     return Scaffold(
-      appBar: AppBar(title: Text(k.title)),
+      appBar: AppBar(
+        title: Text(k.title),
+        actions: [
+          FilterButton(
+            count: _filters.length,
+            onPressed: () async {
+              final next = await showFilterSheet(context, current: _filters, fields: [
+                FilterField(
+                  key: 'warehouse',
+                  label: 'Warehouse',
+                  options: k == PurchaseKind.local
+                      ? const {'Mumbai': 'Mumbai', 'Ahmedabad': 'Ahmedabad', 'Indore': 'Indore'}
+                      : const {
+                          'Mumbai Ordered': 'Mumbai Ordered',
+                          'Ahmedabad Ordered': 'Ahmedabad Ordered',
+                          'Indore Ordered': 'Indore Ordered',
+                          'Mumbai Transit': 'Mumbai Transit',
+                          'Ahmedabad Transit': 'Ahmedabad Transit',
+                          'Indore Transit': 'Indore Transit',
+                          'Mumbai': 'Mumbai',
+                          'Ahmedabad': 'Ahmedabad',
+                          'Indore': 'Indore',
+                        },
+                ),
+              ]);
+              if (next != null) setState(() => _filters = next);
+            },
+          ),
+        ],
+      ),
+      floatingActionButton: _canCreate
+          ? FloatingActionButton.extended(
+              icon: const Icon(Icons.add),
+              label: Text(k == PurchaseKind.local ? 'New local' : 'New import'),
+              onPressed: () async {
+                final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+                  builder: (_) => k == PurchaseKind.local ? LocalPurchaseFormScreen(ctx: widget.ctx) : ImportPurchaseFormScreen(ctx: widget.ctx),
+                ));
+                if (ok == true && mounted) setState(() => _tick++);
+              },
+            )
+          : null,
       body: PagedList<Map<String, dynamic>>(
-        filterKey: '$_tab|$_tick',
+        filterKey: '$_tab|$_filters|${_dates.toQuery()}|$_tick',
         searchHint: 'Search supplier, invoice, consignment…',
         emptyTitle: 'No purchases here',
-        header: StageTabs(tabs: tabs, selected: _tab, onSelect: (t) => setState(() => _tab = t)),
+        header: Column(children: [
+          StageTabs(tabs: tabs, selected: _tab, onSelect: (t) => setState(() => _tab = t)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Align(alignment: Alignment.centerLeft, child: DateRangeFilterChip(value: _dates, onChanged: (d) => setState(() => _dates = d))),
+          ),
+        ]),
         loader: (page, search, cancel) async {
           const size = 30;
-          final body = await widget.ctx.api.getEnvelope(k.path, query: {'status': _tab == 'all' ? null : _tab, 'search': search, 'skip': (page - 1) * size, 'limit': size}, cancel: cancel);
+          final body = await widget.ctx.api.getEnvelope(k.path, query: {
+            'status': _tab == 'all' ? null : _tab,
+            'search': search,
+            ..._filters,
+            ..._dateQuery,
+            'skip': (page - 1) * size,
+            'limit': size,
+          }, cancel: cancel);
           final data = Map<String, dynamic>.from((body['data'] ?? const {}) as Map);
           final meta = Map<String, dynamic>.from((body['meta'] ?? const {}) as Map);
           if (mounted) {
@@ -158,6 +231,65 @@ class _PurchaseDetailState extends State<_PurchaseDetail> {
                     icon: const Icon(Icons.receipt_long_outlined),
                     label: Text(k == PurchaseKind.local ? 'Supplier bill' : 'Invoice'),
                     onPressed: () => openServerFile(context, widget.ctx.api, '$base/bill-file', 'bill_${widget.id}'),
+                  ),
+                if (widget.ctx.isSuperAdmin || widget.ctx.canAny(['${k == PurchaseKind.local ? 'localpurchase' : 'importpurchase'}.update', k.manage]))
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.upload_file),
+                    label: Text(p['bill_file_url'] != null ? 'Replace bill' : 'Upload bill'),
+                    onPressed: () async {
+                      final f = await pickFile(context);
+                      if (f == null) return;
+                      try {
+                        await uploadFile(widget.ctx.api, '$base/bill', f);
+                        _changed = true;
+                        await reload();
+                      } on ApiException catch (e) {
+                        if (context.mounted) showSnack(context, e.message, error: true);
+                      }
+                    },
+                  ),
+                if ((p['bill_file_url'] != null || p['bill_file_name'] != null) &&
+                    (widget.ctx.isSuperAdmin || widget.ctx.canAny(['${k == PurchaseKind.local ? 'localpurchase' : 'importpurchase'}.update', k.manage])))
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.link_off),
+                    label: const Text('Remove bill'),
+                    onPressed: () async {
+                      try {
+                        await widget.ctx.api.delete('$base/bill');
+                        _changed = true;
+                        await reload();
+                      } on ApiException catch (e) {
+                        if (context.mounted) showSnack(context, e.message, error: true);
+                      }
+                    },
+                  ),
+                if ((widget.ctx.isSuperAdmin || widget.ctx.canAny(['${k == PurchaseKind.local ? 'localpurchase' : 'importpurchase'}.update', k.manage])) &&
+                    ('${p['status']}'.toLowerCase() == 'pending' || (k == PurchaseKind.importOrder && '${p['status']}'.toLowerCase() == 'received')))
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('Edit'),
+                    onPressed: () async {
+                      final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+                        builder: (_) => k == PurchaseKind.local ? LocalPurchaseFormScreen(ctx: widget.ctx, existing: p) : ImportPurchaseFormScreen(ctx: widget.ctx, existing: p),
+                      ));
+                      if (ok == true) {
+                        _changed = true;
+                        await reload();
+                      }
+                    },
+                  ),
+                if (widget.ctx.isSuperAdmin || widget.ctx.canAny(['${k == PurchaseKind.local ? 'localpurchase' : 'importpurchase'}.delete', k.manage]))
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                    label: const Text('Delete', style: TextStyle(color: AppColors.danger)),
+                    onPressed: () async {
+                      try {
+                        await widget.ctx.api.delete(base);
+                        if (context.mounted) Navigator.of(context).pop(true);
+                      } on ApiException catch (e) {
+                        if (context.mounted) showSnack(context, e.message, error: true);
+                      }
+                    },
                   ),
               ]),
               const SizedBox(height: 8),

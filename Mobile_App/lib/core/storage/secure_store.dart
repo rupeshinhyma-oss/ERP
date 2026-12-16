@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Secrets (tokens, saved password) live in the OS keystore / keychain via
 /// flutter_secure_storage.  Non-secret preferences live in SharedPreferences.
 class SecureStore {
-  SecureStore({FlutterSecureStorage? secure}) : _secure = secure ?? const FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+  SecureStore({FlutterSecureStorage? secure}) : _secure = secure ?? const FlutterSecureStorage(aOptions: AndroidOptions());
 
   final FlutterSecureStorage _secure;
   SharedPreferences? _prefs;

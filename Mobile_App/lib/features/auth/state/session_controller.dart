@@ -56,6 +56,7 @@ class SessionController extends Notifier<SessionState> {
 
   // =================================================================== start-up
   Future<void> start() async {
+    await AppConfig.loadBundledEnv();
     if (!AppConfig.hasBuildTimeConfig) {
       final savedUrl = await _store.getPref(StoreKeys.erpMainApiOverride);
       AppConfig.setRuntimeErpMainApiUrl(savedUrl);

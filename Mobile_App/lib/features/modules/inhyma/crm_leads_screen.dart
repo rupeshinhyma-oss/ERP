@@ -7,6 +7,7 @@ import '../../../core/widgets/common.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
 import '../../auth/state/session_state.dart';
+import 'follow_ups_screen.dart';
 import 'forms/crm_forms.dart';
 
 /// Inhyma › CRM › Lead Database — leads the user may see (server ownership rules), search & status filter;
@@ -30,6 +31,7 @@ class _CrmLeadsScreenState extends State<CrmLeadsScreen> {
       appBar: AppBar(
         title: const Text('Leads'),
         actions: [
+          IconButton(tooltip: 'Call log & follow-ups report', icon: const Icon(Icons.history), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => StandaloneFollowUpsScreen(ctx: widget.ctx)))),
           IconButton(tooltip: 'My follow-ups', icon: const Icon(Icons.alarm), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => FollowUpsScreen(ctx: widget.ctx)))),
           FilterButton(
             count: _filters.length,
