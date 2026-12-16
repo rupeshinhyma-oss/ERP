@@ -267,12 +267,18 @@ async def test_import_local_and_sales_acc_confirmed_stage_wiring(fp_env):
     assert so_cli["source_stage"] == "Acc. Confirmed"
     assert so_cli["invoice_attachment_url"] == "/uploads/private/sales_tally_bills/tally_108.pdf"
 
-    # Verify KPI totals: INR = 110000 + 59000 + 236000 = 405000 (3 rows); USD = 14148 (1 row)
+    # Verify KPI totals: native buckets + FX-converted combined totals across all rows
     kpis = r1["kpis"]
+    rate = r1["usd_to_inr_rate"]
+    assert rate > 50.0
+    assert kpis["usd_to_inr_rate"] == rate
     assert kpis["inr_all"] == 405000.0
     assert kpis["inr_count"] == 3
     assert kpis["usd_all"] == 14148.0
     assert kpis["usd_count"] == 1
+    assert kpis["total_count"] == 4
+    assert kpis["combined_inr_all"] == round(405000.0 + (14148.0 * rate), 2)
+    assert kpis["combined_usd_all"] == round(14148.0 + (405000.0 / rate), 2)
     assert kpis["pending_count"] == 4
     assert kpis["cleared_count"] == 0
 

@@ -190,3 +190,11 @@ To avoid spurious "false logout" loops during inter-ERP switching or control-pla
 | `POST` | `/api/v1/internal/users/password` | Ingest password changed on a spoke ERP, update central credentials, and fan out to active spoke memberships | Internal Service Bearer + `X-ERP-Key` |
 | `GET` | `/api/v1/internal/memberships/by-local-user/{local_user_id}` | Query central membership metadata linked to a local spoke user record | Internal Service Bearer + `X-ERP-Key` |
 
+## Mobile App (Flutter) — `app/mobile`
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/mobile/config` | Public | Start-up configuration for the Flutter app: `erps[] {key, name, api_url}` for every ACTIVE ERP in the registry (defaults to inhyma / yinglima if the registry is unavailable), `control_plane`, `app_version {min_supported, latest}` |
+
+Address per ERP key, first non-empty wins: `MOBILE_<KEY>_API_URL` (public address for phones, set it when `<KEY>_API_URL` is a private/internal address) then `<KEY>_API_URL`. ERPs without an address are omitted; nothing secret is returned.
+Env: `MOBILE_MIN_APP_VERSION`, `MOBILE_LATEST_APP_VERSION`, `MOBILE_INHYMA_API_URL`, `MOBILE_YINGLIMA_API_URL`. Tests: `tests/test_mobile_config.py`.

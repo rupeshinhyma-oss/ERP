@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.currency import get_usd_to_inr_rate
 from app.core.constants import RecordStatus
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.financial_planning.models import FinancialPlanningEntry
@@ -210,6 +211,54 @@ def _merge_with_overlay(
     )
 
 
+def compute_financial_planning_kpis(
+    items: list[FinancialPlanningRecordOut | dict[str, Any]],
+    usd_to_inr_rate: float,
+) -> FinancialPlanningKpis:
+    """Aggregate native INR/USD buckets plus FX-converted combined totals across all rows."""
+    safe_rate = round(float(usd_to_inr_rate), 4) if usd_to_inr_rate and usd_to_inr_rate > 0 else 85.0
+    kpis = FinancialPlanningKpis(usd_to_inr_rate=safe_rate)
+
+    for item in items:
+        if isinstance(item, dict):
+            currency = str(item.get("currency") or "INR").upper()
+            total = float(item.get("total_amount") or 0.0)
+            paid = float(item.get("paid_amount") or 0.0)
+            balance = float(item.get("balance_amount") or 0.0)
+            status = item.get("status")
+        else:
+            currency = item.currency
+            total = float(item.total_amount)
+            paid = float(item.paid_amount)
+            balance = float(item.balance_amount)
+            status = item.status
+
+        if currency == "USD":
+            kpis.usd_all = round(kpis.usd_all + total, 2)
+            kpis.usd_paid = round(kpis.usd_paid + paid, 2)
+            kpis.usd_balance = round(kpis.usd_balance + balance, 2)
+            kpis.usd_count += 1
+        else:
+            kpis.inr_all = round(kpis.inr_all + total, 2)
+            kpis.inr_paid = round(kpis.inr_paid + paid, 2)
+            kpis.inr_balance = round(kpis.inr_balance + balance, 2)
+            kpis.inr_count += 1
+
+        if status == "Cleared":
+            kpis.cleared_count += 1
+        else:
+            kpis.pending_count += 1
+
+    kpis.total_count = kpis.inr_count + kpis.usd_count
+    kpis.combined_inr_all = round(kpis.inr_all + (kpis.usd_all * safe_rate), 2)
+    kpis.combined_inr_paid = round(kpis.inr_paid + (kpis.usd_paid * safe_rate), 2)
+    kpis.combined_inr_balance = round(kpis.inr_balance + (kpis.usd_balance * safe_rate), 2)
+    kpis.combined_usd_all = round(kpis.usd_all + (kpis.inr_all / safe_rate), 2)
+    kpis.combined_usd_paid = round(kpis.usd_paid + (kpis.inr_paid / safe_rate), 2)
+    kpis.combined_usd_balance = round(kpis.usd_balance + (kpis.inr_balance / safe_rate), 2)
+    return kpis
+
+
 class FinancialPlanningService:
     """Aggregates confirmed Import Purchase, Local Purchase, and Acc. Confirmed Sales Process entries."""
 
@@ -384,27 +433,13 @@ class FinancialPlanningService:
         sortable_items.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
         items = [pair[2] for pair in sortable_items]
 
-        kpis = FinancialPlanningKpis()
-        for item in items:
-            if item.currency == "USD":
-                kpis.usd_all = round(kpis.usd_all + item.total_amount, 2)
-                kpis.usd_paid = round(kpis.usd_paid + item.paid_amount, 2)
-                kpis.usd_balance = round(kpis.usd_balance + item.balance_amount, 2)
-                kpis.usd_count += 1
-            else:
-                kpis.inr_all = round(kpis.inr_all + item.total_amount, 2)
-                kpis.inr_paid = round(kpis.inr_paid + item.paid_amount, 2)
-                kpis.inr_balance = round(kpis.inr_balance + item.balance_amount, 2)
-                kpis.inr_count += 1
-
-            if item.status == "Cleared":
-                kpis.cleared_count += 1
-            else:
-                kpis.pending_count += 1
+        usd_to_inr_rate = await get_usd_to_inr_rate()
+        kpis = compute_financial_planning_kpis(items, usd_to_inr_rate)
 
         return {
             "items": [i.model_dump(mode="json") for i in items],
             "kpis": kpis.model_dump(mode="json"),
+            "usd_to_inr_rate": kpis.usd_to_inr_rate,
             "payment_terms_options": terms_options,
         }
 

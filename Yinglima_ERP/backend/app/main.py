@@ -44,6 +44,9 @@ from app.middleware.logging_middleware import AccessLogMiddleware
 from app.middleware.request_id import RequestIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.queue.worker import get_worker
+from app.mobile.push import register_push_hooks
+
+register_push_hooks()  # mobile push after notification commits; inert unless MOBILE_PUSH_ENABLED
 from app.trash.purge_worker import TrashPurgeWorker
 
 logger = get_logger(__name__)

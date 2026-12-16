@@ -3,7 +3,7 @@
 **Service Base URL:** `http://localhost:8002/api/v1`  
 **Authentication Scheme:** Bearer JWT (HS256) & WebSocket Query Tokens  
 **Standard Response Envelope:** `{ "success": true, "data": ..., "meta": ..., "error": null }`  
-**Last Updated:** December 4, 2026
+**Last Updated:** December 16, 2026
 
 > **Universal Cross-Module Active-Only Extraction & Filtering Convention:**
 > - **Management Lists vs Cross-Module Lookups:** Unfiltered management endpoints (`GET /api/v1/masters/*`, `/companies`, `/suppliers`, `/buyers`, `/users`, `/positions`, and `/hrms/setup/*` with default `active_only=false`) return **both** `Active` and `Inactive` rows so each module's own `Active` / `Inactive` tabs and status toggles remain functional. Conversely, every cross-module picker/lookup endpoint (`/api/v1/masters/*/lookup`, `/api/v1/masters/*/dropdown`, `/companies/lookup`, `/companies/sales-persons`, `/users/all?active_only=true`, `/positions/all?active_only=true`, `/inquiries/consignment-codes`, `/inquiries/companies`, `/hrms/setup/*?active_only=true`, `/products/machine-spares/universal-view`, and `/search`) returns **`Active` records only**.
@@ -216,7 +216,7 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 | Method | Endpoint URI | Description | Auth Required |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/auth/login` | Local credential authentication (email / phone with digit-normalization / internal username) returning `TokenResponse` (token pair, `session_id`, `session_mode`, optional single-use `central_exchange_code` & `central_email` when `session_mode == "central"`, and `ProfileResponse` with `display_name` & `full_name` primary) | Public |
-| `GET` | `/api/v1/auth/profile` | Retrieve current authenticated user's `ProfileResponse` (`display_name`, `full_name`, `roles`, `permissions`, `hrms_effective_modules`, `hrms_assigned_location_ids`) | Authenticated |
+| `GET` | `/api/v1/auth/profile` | Retrieve current authenticated user's `ProfileResponse` (`display_name`, `full_name`, `roles`, `permissions`, `hrms_effective_modules`, `hrms_assigned_location_ids`, `hrms_is_manager`, `hrms_has_assigned_site_visits`, `crm_is_active_salesperson`) | Authenticated |
 | `POST` | `/api/v1/auth/sso-handover` | Authenticate incoming SSO handover token with mandatory live central session verification against ERP_Main and `display_name`-enriched `ProfileResponse` | Public / Handover Token |
 | `POST` | `/api/v1/auth/ecosystem-exchange-code` | Mint a single-use ERP_Main `exchange_code` server-to-server for the authenticated user's own central `session_id` during cross-ERP switching (`request_exchange_code_from_erp_main`) | Authenticated |
 | `POST` | `/api/v1/auth/change-password` | Update current user's password and asynchronously push to ERP_Main | Authenticated |
@@ -251,28 +251,30 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/crm/leads` | List CRM leads with search, source, stage, priority, and date range filters | `crm.view` |
-| `POST` | `/api/v1/crm/leads` | Create new CRM lead with contact, company, priority, and stage | `crm.create` |
-| `GET` | `/api/v1/crm/leads/{id}` | Inspect detailed lead profile, requirement notes, and linked entities | `crm.view` |
-| `PATCH` | `/api/v1/crm/leads/{id}` | Update lead fields, assignment, closing date, and expected revenue | `crm.update` |
-| `PATCH` | `/api/v1/crm/leads/{id}/stage` | Advance or update pipeline stage (Kanban drag-and-drop integration) | `crm.update` |
-| `GET` | `/api/v1/crm/leads/{id}/timeline` | Retrieve 360° chronological activity timeline (calls, notes, quotes, tasks) | `crm.view` |
+| `GET` | `/api/v1/crm/leads` | List CRM leads with search, source, stage, priority, and date range filters (active configured salespersons also retain scoped access via `is_active_configured_salesperson`) | `crm.leads.{view,create,update,manage}` \| Active Salesperson |
+| `POST` | `/api/v1/crm/leads` | Create new CRM lead with contact, company, priority, and stage | `crm.leads.{create,manage}` |
+| `GET` | `/api/v1/crm/leads/{id}` | Inspect detailed lead profile, requirement notes, and linked entities | `crm.leads.{view,create,update,manage}` \| Active Salesperson |
+| `PATCH` | `/api/v1/crm/leads/{id}` | Update lead fields, assignment, closing date, and expected revenue | `crm.leads.{update,manage}` |
+| `PATCH` | `/api/v1/crm/leads/{id}/stage` | Advance or update pipeline stage (Kanban drag-and-drop integration) | `crm.leads.{update,manage}` |
+| `GET` | `/api/v1/crm/leads/{id}/timeline` | Retrieve 360° chronological activity timeline (calls, notes, quotes, tasks) | `crm.leads.{view,manage}` \| Active Salesperson |
 | `POST` | `/api/v1/crm/leads/{id}/convert-company` | Convert qualified lead into official B2B Company master record | `company.create` |
-| `DELETE`| `/api/v1/crm/leads/{id}` | Soft-delete CRM lead | `crm.delete` |
-| `POST` | `/api/v1/crm/import` | Bulk import leads from CSV/Excel with column mapping & deduplication | `crm.import` |
-| `GET` | `/api/v1/crm/pipeline` | List configured pipeline stages in sequential order | `crm.view` |
-| `POST` | `/api/v1/crm/pipeline` | Create, reorder, or update pipeline lifecycle stages and SLA hours | `crm.pipeline.manage` |
-| `GET` | `/api/v1/crm/distribution` | List round-robin sales distribution rules | `crm.distribution.manage` |
+| `DELETE`| `/api/v1/crm/leads/{id}` | Soft-delete CRM lead | `crm.leads.manage` |
+| `POST` | `/api/v1/crm/import` | Bulk import leads from CSV/Excel with column mapping & deduplication | `crm.leads.import` \| `crm.leads.manage` |
+| `GET` | `/api/v1/crm/pipeline` | List configured pipeline stages in sequential order | `crm.pipelines.{view,manage}` \| `crm.leads.{view,manage}` \| Active Salesperson |
+| `POST` | `/api/v1/crm/pipeline` | Create, reorder, or update pipeline lifecycle stages and SLA hours | `crm.pipelines.manage` |
+| `GET` | `/api/v1/crm/distribution` | List round-robin sales distribution rules | `crm.distribution.{view,manage}` |
 | `POST` | `/api/v1/crm/distribution` | Update lead assignment routing rules and salesperson roster | `crm.distribution.manage` |
 | `POST` | `/api/v1/crm/distribution/assign-next` | Evaluates rules and auto-assigns next sales rep via round-robin | Authenticated |
-| `GET` | `/api/v1/crm/quotations` | List CRM quotations with status, lead, and client filters | `crm.quotation.view` |
-| `POST` | `/api/v1/crm/quotations` | Generate formal sales quotation with tax calculations & commercial terms | `crm.quotation.create` |
-| `GET` | `/api/v1/crm/quotations/{id}` | Retrieve quotation details and line items | `crm.quotation.view` |
-| `GET` | `/api/v1/crm/quotations/{id}/pdf` | Stream official branded ReportLab Quotation A4 PDF document | `crm.quotation.view` |
+| `GET` | `/api/v1/crm/quotations` | List CRM quotations with status, lead, and client filters | `crm.leads.{view,manage}` |
+| `POST` | `/api/v1/crm/quotations` | Generate formal sales quotation with tax calculations & commercial terms | `crm.leads.{create,update,manage}` |
+| `GET` | `/api/v1/crm/quotations/{id}` | Retrieve quotation details and line items | `crm.leads.{view,manage}` |
+| `GET` | `/api/v1/crm/quotations/{id}/pdf` | Stream official branded ReportLab Quotation A4 PDF document | `crm.leads.{view,manage}` |
 
 ---
 
 ## 13. Workforce — Recurring Tasks Scheduling Engine (`/tasks/recurring-schedules`)
+
+> **Task RBAC Note (`548d603`):** Task actions (and recurring task operations gated through `require_task_action(...)`) are accessible to authenticated users by default unless explicitly blocked via `deny:task.*` / `block:task.*` overrides; `task.department_view` and `task.all_view` remain explicit read-only / scope gates.
 
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
@@ -390,6 +392,8 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 ## 19. Communication — Internal Feed, Announcements, Private Media/Voice Notes & 1:1 Direct Messages (`/feed`)
 
+> **Feed RBAC Note (`2781b41` & `548d603`):** `feed.view` and `feed.interact` (including viewing posts, comments, reactions, and 1:1 DMs) are granted by default to active authenticated users unless explicitly denied via `deny:feed.*` / `block:feed.*` overrides, while `feed.create` and `feed.manage` remain explicit permission gates.
+
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/feed/media/upload` | Upload private attachment (`<= 15 MB`) or voice note (`<= 10 MB`, `duration_seconds <= 3600`, max `10` items per post/DM) with strict extension/MIME/magic-byte & XSS/executable rejection (`feed_media`, Migration `z9z5e6f7a8b9`) | `feed.interact \| feed.create \| feed.manage` |
@@ -447,7 +451,7 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 > **HRMS Setup Active-Only Extraction, Seed Idempotency & RBAC Bootstrap Notes:**
 > - **Cross-Module `?active_only=true` vs Setup Management (`active_only=false`):** HRMS Setup endpoints (`/api/v1/hrms/setup/{locations,leave-types,expense-categories,holidays,leave-plans}`) return both active and inactive rows by default (`active_only=false`) for `/hrms/setup`, and accept `?active_only=true` when consumed by Leave (`/hrms/leave`), Asset Management (`/hrms/assets`), and Expense Management (`/hrms/expenses`), backed by server-side active-status validation on mutations.
 > - **Soft-Delete Non-Recreation (`ensure_seeds()`):** HRMS setup endpoints inspect total row counts including soft-deleted rows (`deleted_at IS NOT NULL`) so user-deleted defaults never re-create on subsequent calls.
-> - **Canonical RBAC System Roles (`/api/v1/rbac/roles`):** Bootstrap seeding (`scripts/seed.py`) provisions strictly three `is_system=True` roles—`super_admin` (`Admin`, holding all `461/461` unique active permissions across `461` entries, including `crm.leads.{create,update}` and `hrms.assets.own_view`), `user` (`User`), and `technician` (`Technician`, fixed field-service department to which admins assign `User` accounts)—with zero hardcoded business departments. All permission grant/revoke/bulk mutations (`POST`/`DELETE /rbac/roles/{id}/permissions`, `PUT /rbac/roles/{id}/permissions/bulk`, `PUT /rbac/users/{id}/permissions/bulk`, `/rbac/clone`, and `POST`/`DELETE /users/{id}/roles`) commit and publish `PERMISSIONS_UPDATED` over WebSocket (`user:{id}`) so connected clients sync `/auth/profile` immediately, while `AuthService.verify_access_token` prevents zero-permission DB users from inheriting stale JWT claims and `hrms_locations.allowed_hrms_modules` (`z9z6f7a8b9c0`) constrains location-assigned employee HRMS module visibility via `resolve_hrms_visibility_for_profile()`. On `/rbac` and `/users`, permission matrices group modules to match left-sidebar `nav.ts` sections (`NAV_PERMISSION_SECTIONS`) with real-time search filtering (`filterNavPermissionSections`).
+> - **Canonical RBAC System Roles (`/api/v1/rbac/roles`):** Bootstrap seeding (`scripts/seed.py`) provisions strictly three `is_system=True` roles—`super_admin` (`Admin`, holding all `503/503` unique active permissions across `503` entries, including structured HRMS Self-Service `*.own_view` vs Approvals/Config/Setup permissions and CRM `crm.leads.*` / `crm.pipelines.*` / `crm.distribution.*`), `user` (`User`, granted clean employee self-service baseline with `EXCESSIVE_DEFAULT_USER_HRMS_CODES` defensively stripped), and `technician` (`Technician`, fixed field-service department to which admins assign `User` accounts)—with zero hardcoded business departments. All permission grant/revoke/bulk mutations (`POST`/`DELETE /rbac/roles/{id}/permissions`, `PUT /rbac/roles/{id}/permissions/bulk`, `PUT /rbac/users/{id}/permissions/bulk`, `/rbac/clone`, and `POST`/`DELETE /users/{id}/roles`) commit and publish `PERMISSIONS_UPDATED` over WebSocket (`user:{id}`) so connected clients sync `/auth/profile` (`hrms_is_manager`, `hrms_has_assigned_site_visits`, `crm_is_active_salesperson`) immediately, while `AuthService.verify_access_token` prevents zero-permission DB users from inheriting stale JWT claims and `hrms_locations.allowed_hrms_modules` (`z9z6f7a8b9c0`) constrains location-assigned employee HRMS module visibility via `resolve_hrms_visibility_for_profile()`. On `/rbac` and `/users`, permission matrices group modules to match left-sidebar `nav.ts` sections (`NAV_PERMISSION_SECTIONS`) with real-time search filtering (`filterNavPermissionSections`) and universal-access guidance banners on `Feed` and `Enterprise Tasks` (`require_task_action` respecting `deny:`/`block:` overrides).
 
 ---
 
@@ -476,7 +480,7 @@ Machine-to-machine internal service endpoints invoked by `ERP_Main` over authent
 
 | Method | Endpoint URI | Description | Permission Gate |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/financial-planning` | Aggregates live entries, dual-currency KPIs (`INR` `₹` default + `USD` `$`), and active `payment_terms_options` across confirmed `ImportPurchase` (`confirmed`, `received`, `closed` -> Supplier + `Total Taxes (INR)` rows), confirmed `LocalPurchase` (`confirmed` -> Supplier row), and `Acc. Confirmed` `SaleOrder` (`acc_confirmed` and downstream active stages -> Customer row), merged with `financial_planning_entries` overlays; strictly shows `Pending` rows for `financial_planning.view` and `Cleared` rows for `financial_planning.cleared.view` unless `.manage` or legacy read applies | `financial_planning.{view,cleared.view,manage} \| report.view \| purchase.view \| importpurchase.{view,manage} \| saleorder.{view,accounts,approve}` |
+| `GET` | `/api/v1/financial-planning` | Aggregates live entries, live `usd_to_inr_rate` (`get_usd_to_inr_rate()`), native `INR`/`USD` buckets, combined FX-converted KPIs (`combined_inr_*`, `combined_usd_*`, `total_count`), and active `payment_terms_options` across confirmed `ImportPurchase` (`confirmed`, `received`, `closed` -> Supplier + `Total Taxes (INR)` rows), confirmed `LocalPurchase` (`confirmed` -> Supplier row), and `Acc. Confirmed` `SaleOrder` (`acc_confirmed` and downstream active stages -> Customer row), merged with `financial_planning_entries` overlays; strictly shows `Pending` rows for `financial_planning.view` and `Cleared` rows for `financial_planning.cleared.view` unless `.manage` or legacy read applies | `financial_planning.{view,cleared.view,manage} \| purchase.view \| importpurchase.{view,manage} \| localpurchase.{view,manage} \| saleorder.{view,accounts,approve,manage}` |
 | `POST` | `/api/v1/financial-planning/upload` | Multipart upload for invoice, customs/BOE challan, or payment receipt (`financial-planning` bucket / `uploads/private/financial_planning`) | `financial_planning.{update_terms,record_payment,attach_invoice,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
 | `PATCH` | `/api/v1/financial-planning/entries/{entry_key}/terms` | Upsert `payment_terms`, `due_date`, `remarks`, and optional `payment_attachment_url` on `financial_planning_entries` (`entry_key = {source_module}:{uuid}:{role}`) | `financial_planning.{update_terms,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |
 | `POST` | `/api/v1/financial-planning/entries/{entry_key}/record-payment` | Record partial or full settlement (`amount > 0` and `<= balance_amount`), append immutable entry to `payments_history`, and transition `Pending` -> `Cleared` when balance reaches `0` | `financial_planning.{record_payment,manage} \| purchase.{create,update} \| localpurchase.{update,manage} \| importpurchase.{update,manage} \| saleorder.{accounts,update,approve}` |

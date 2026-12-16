@@ -3,6 +3,38 @@
 **System:** Inhyma_ERP (India Distribution)  
 **Scope:** Functional updates, schema migrations, UI hardening, and bug fixes.
 
+## [Release 2026-12-14] — Financial Planning Combined INR/USD FX KPI Conversion & Single-Plus `ADD NEW` UI Fix
+
+- **Financial Planning Report Combined INR/USD FX KPI Conversion (`app/financial_planning/{schemas,service,routes}.py`, `app/common/currency.py`, `frontend/src/pages/FinancialPlanningReportPage.tsx`, `test_financial_planning.py`, `NewReportModules.test.tsx`):**
+  - Wired `get_usd_to_inr_rate()` (`app/common/currency.py`) into `FinancialPlanningService.list_report()` and extracted shared `compute_financial_planning_kpis(items, usd_to_inr_rate)` reused by both `list_report()` and the RBAC-filtered view in `list_financial_planning_report()`.
+  - Extended `FinancialPlanningKpis` (`schemas.py`) and `GET /api/v1/financial-planning` with `usd_to_inr_rate`, `total_count`, `combined_inr_{all,paid,balance}`, and `combined_usd_{all,paid,balance}` while preserving native `inr_*` / `usd_*` buckets.
+  - Updated `FinancialPlanningReportPage.tsx` to display a live `1 USD = ₹ <rate>` badge (`data-testid="fp-fx-rate-badge"`) and aggregate all filtered INR + USD records in both the **Rupees (`₹`)** KPI cards (`INR + USD * rate`) and **USD (`$`)** KPI cards (`USD + INR / rate`) with unified `(totalCount)` counts across `ALL`, `PAID`, and `BALANCE`.
+- **Agents & Industrial Zones Single-Plus `+ ADD NEW` Fix (`e8b95c3`, `frontend/src/pages/AgentsPage.tsx`, `frontend/src/pages/IndustrialZonesPage.tsx`):**
+  - Removed the duplicate literal `+` alongside `<IconPlus />` on the `ADD NEW` header button in both modules.
+
+## [Release 2026-12-09] — HRMS & CRM Permission Redesign & Simplified Feed/Enterprise Tasks Access (`548d603`)
+
+- **Structured HRMS Permission Catalog & Authoritative Manager Flags (`scripts/seed.py`, `scripts/seed_hrms_permissions.py`, `scripts/cleanup_hrms_excessive_grants.py`, `app/hrms/{rbac,routes,attendance_routes,leave_routes,expense_routes,site_visit_routes,payroll_routes,schemas}.py`, `app/auth/{routes,schemas}.py`, `frontend/src/lib/{auth,nav,permissionLabels}.ts`, `frontend/src/pages/hrms/*.tsx`, `test_hrms_permission_redesign_pg18.py`, `HrmsPermissionRedesign.test.tsx`):**
+  - Expanded HRMS permissions cleanly across Employee Self-Service (`hrms.{attendance,leave,expenses,payroll,site_visits,assets}.own_view`), Module Access & Domain Configurations (`hrms.{attendance,leave,expenses,payroll,site_visits}`, `.configure`, `.manage`, `hrms.payroll.review`, `hrms.payroll.approve`), Independent Approvals (`hrms.{attendance,leave,expenses}.approve`), HRMS Setup (`hrms.setup.view`, `hrms.setup.manage`, `hrms.location_assignments.manage`), and Administration (`hrms.employees.manage`, `hrms.assets`), bringing `BOOTSTRAP_PERMISSIONS` to `503` unique active codes (`503` entries) and stripping `EXCESSIVE_DEFAULT_USER_HRMS_CODES` from the default `user` role.
+  - Added `resolve_hrms_profile_flags()` and exposed `hrms_is_manager`, `hrms_has_assigned_site_visits`, and `crm_is_active_salesperson` on `ProfileResponse` (`/auth/login`, `/auth/profile`, `/auth/sso-handover`) using direct reports, active `DepartmentLeadershipAssignment`, or explicit `department_manager` role checks.
+- **CRM Active Salesperson Fallback & Granular Permissions (`app/crm/{dependencies,lead_routes,quotation_routes,routes,service}.py`, `frontend/src/lib/{auth,nav}.ts`, `frontend/src/pages/crm/{CrmLeadsPage,PipelineSetupPage}.tsx`, `test_crm_permission_redesign_pg18.py`, `CrmPermissionRedesign.test.tsx`):**
+  - Added `is_active_configured_salesperson()` and `allowActiveSalesperson` (`"leads"` / `"pipelines"`) so active configured salespersons in `crm_salesperson_configs` keep CRM Lead & Pipeline access cleanly alongside `crm.leads.*`, `crm.pipelines.*`, and `crm.distribution.*` permissions.
+- **Simplified Universal Feed & Enterprise Tasks Access (`app/tasks/{repository,routes,service}.py`, `frontend/src/lib/{nav,auth}.ts`, `frontend/src/App.tsx`, `frontend/src/pages/Rbac.tsx`, `frontend/src/pages/tasks/{TasksPage,TaskDrawer}.tsx`, `test_feed_and_tasks_access_simplification_pg18.py`, `FeedAndTasksAccessSimplification.test.tsx`):**
+  - Removed mandatory sidebar `feed.view` and `task.view` gates in `nav.ts` & `App.tsx`; introduced `require_task_action()` (`tasks/routes.py`) allowing authenticated employees & active Department Managers to view/create/assign/escalate their own or department tasks while honoring explicit `deny:`/`block:` overrides and read-only `task.department_view` / `task.all_view` isolation.
+  - Added `feed-permission-guidance-banner` and `task-permission-guidance-banner` inside `Rbac.tsx` explaining default universal employee access vs elevated administrative permissions.
+
+## [Release 2026-12-05 – 2026-12-07] — Streamlined User/Position/Departments RBAC, Reporting Retirement, Uniform 8-Perm Settings Masters & UI Fixes (`5a5ce30`, `96b93b7`, `589771c`, `681dbeb`)
+
+- **User, Position & Departments Permission Streamlining & Reporting Retirement (`5a5ce30`, `96b93b7`, Migrations `d3d4e5f6a7b8`, `e4e5f6a7b8c9`, `f5f6a7b8c9d0`, `aa11bb22cc33`, `bb22cc33dd44`):**
+  - Removed unused `user.create` (`d3d4e5f6a7b8`) and added `user.manage` (`bb22cc33dd44`), standardizing **Users & Accounts** on 3 permissions (`user.view`, `user.action`, `user.manage`).
+  - Refactored **Positions** (`e4e5f6a7b8c9` + `position.manage`) to 7 permissions (`position.{view,create,import,export,bulk_action,action,manage}`, retiring `position.{update,delete}`).
+  - Refactored **Departments & Permissions** (`f5f6a7b8c9d0`) to 6 permissions (`roles_permissions.{view,create,delete,clone,action,manage}`, retiring `roles_permissions.bulk_action`).
+  - Retired `Reporting & Org Chart` (`reporting.view`, `reporting.manage`, Migration `aa11bb22cc33`, redirecting `/org-chart` -> `/users`) and fixed `/rbac` user lookup behavior.
+- **Uniform 8-Permission `SETTINGS — MASTERS` Parity & Permission-Free Lookups (`96b93b7`, Migration `cc33dd44ee55`):**
+  - Added `<module>.manage` (`Manage All`) across all 23 `SETTINGS — MASTERS` modules (`Cities`, `Districts`, `States & Provinces`, `Countries`, `Currencies`, `Taxes & HSN`, `Additional Charges`, `Social Media`, `Agent Types`, `Company Categories`, `Company Sectors`, `Supplier Types`, `Buyer Types`, `Warehouses`, `Units of Measurement`, `Billing Companies`, `Organization List`, `Banks`, `Transport`, `Payment Terms`, `Lead Sources`, `Adjustment Purposes`, `Call Types`), made master `/lookup` endpoints authenticated without view-perm blocks, accepted `.bulk_action` on `activate`/`deactivate`, and restricted `/bulk` & `/bulk-delete` to `.delete | .manage`.
+- **Companies Quick Add GST Cap & Product Gallery Tab Cleanup (`589771c`, `681dbeb`):**
+  - Enforced 15-character uppercase `maxLength={15}` on the Quick Add GSTIN input (`Companies.tsx`) and removed the unused `Supplier Visit Photos` and `Quotation Sheets` tab buttons (`ProductGallery.tsx`).
+
 ## [Release 2026-12-04] — Normalized Phone + Password Login, Central Phone Fallback, Provisioning Phone Sync, RBAC Remediation (`z9z6f7a8b9c0`) & Performance/Mobile Overflow Optimizations (`70ec670`)
 
 - **Normalized Phone + Password Authentication & Central Phone Provisioning Sync (`app/users/{phone,repository,service}.py`, `app/api/v1/internal_users.py`, `frontend/src/pages/Login.tsx`, `test_phone_login_and_provision.py`):**

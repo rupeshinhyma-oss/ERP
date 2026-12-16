@@ -4960,3 +4960,23 @@ A standardized suite of 8 production-grade Excel (`.xlsx`) files is maintained d
    - Run `pytest tests/test_wave5_contracts.py tests/test_wave4_perf_and_logging.py` -> verify `GET /api/v1/inquiries/sample-template` returns `200 text/csv`, `/api/v1/organizations/public` is registered once, and handled 4xx rollbacks emit zero `logger.exception` tracebacks.
    - Run `npx vitest run src/tests/Wave5And6UiRemediation.test.tsx` -> verify unauthenticated `/inquiries` redirects to `/login`, unauthorized `/planning` blocks mount, and `ylm-sess-*` local sessions skip central verify with terminal 401 halting repeat retries.
    - Verify `/inquiries` KPI counters (`Pending` + `Ongoing` + `Completed`) sum cleanly to `Total Order`, `/planning` Stuffing Date pills stay single-line (`nowrap`), and `/trash` scrolls horizontally without clipping Actions.
+
+## 44. MOBILE APP SUPPORT (`app/mobile`) — Bootstrap, Devices & Push
+
+**Scope:** server side of the Flutter app (`../Mobile_App`). No web UI changes.
+
+| # | Test | Expected |
+| --- | --- | --- |
+| 1 | `GET /api/v1/mobile/bootstrap` with a valid token | 200; `profile` equals `/auth/profile` data; `permissions` sorted; `branding.company_name`; `erp.key` = this ERP; `app_version.min_supported/latest` from env |
+| 2 | Same without token | 401 |
+| 3 | `POST /api/v1/mobile/devices` twice with the same `device_id` | Same `id` both times; second call updates `app_version`; one row only |
+| 4 | `GET /api/v1/mobile/devices` | Own rows only; current phone `is_current=true`; no `push_token` field in the response |
+| 5 | User B registers the same `device_id` / `push_token` after user A | User A's row loses its push token; user B's row has it |
+| 6 | `DELETE /api/v1/mobile/devices/{id}` on another user's device | 404 |
+| 7 | `DELETE` on own device | 200; `revoked_at` set; that phone's API calls now return 401 (session revoked); other logins of the user keep working |
+| 8 | Push disabled (default) | No calls to Firebase; `push_enabled=false` in bootstrap |
+| 9 | Push enabled + valid service account, create a notification (e.g. assign a task) | Phone receives it after the business transaction commits; nothing is sent if the transaction rolls back |
+| 10 | Firebase answers 404 / UNREGISTERED for a token | That device's `push_token` becomes NULL |
+| 11 | Migration `m0b1l2e3d4v5` upgrade twice, downgrade, upgrade | Idempotent; table dropped / re-created cleanly |
+
+Automated: `pytest tests/test_mobile_app.py` (8 tests).

@@ -165,19 +165,20 @@ describe("Financial Planning Report & Cargo Overview Modules", () => {
 
     render(
       <MemoryRouter initialEntries={["/reports/financial-planning"]}>
-        <FinancialPlanningReportPage initialRecords={sampleRows} />
+        <FinancialPlanningReportPage initialRecords={sampleRows} usdToInrRate={85} />
       </MemoryRouter>,
     );
 
-    // INR KPIs aggregate row-1 (1,10,000 / 60,000 / 50,000) + row-3 (50,000 / 50,000 / 0) = 1,60,000 (2) / 1,10,000 / 50,000
-    expect(screen.getByTestId("fp-kpi-inr-all").textContent).toContain("₹ 1,60,000.00 (2)");
-    expect(screen.getByTestId("fp-kpi-inr-paid").textContent).toContain("₹ 1,10,000.00");
+    // Combined KPIs at 1 USD = ₹ 85.00 across all 3 rows (INR 1,60,000 + USD 14,148)
+    expect(screen.getByTestId("fp-fx-rate-badge").textContent).toContain("1 USD = ₹ 85.00");
+    expect(screen.getByTestId("fp-kpi-inr-all").textContent).toContain("₹ 13,62,580.00 (3)");
+    expect(screen.getByTestId("fp-kpi-inr-paid").textContent).toContain("₹ 13,12,580.00");
     expect(screen.getByTestId("fp-kpi-inr-balance").textContent).toContain("₹ 50,000.00");
 
-    // USD KPIs aggregate row-2 (14,148 / 14,148 / 0)
-    expect(screen.getByTestId("fp-kpi-usd-all").textContent).toContain("$ 14,148.00 (1)");
-    expect(screen.getByTestId("fp-kpi-usd-paid").textContent).toContain("$ 14,148.00");
-    expect(screen.getByTestId("fp-kpi-usd-balance").textContent).toContain("$ 0.00");
+    // Combined USD equivalent across all 3 rows
+    expect(screen.getByTestId("fp-kpi-usd-all").textContent).toContain("$ 16,030.35 (3)");
+    expect(screen.getByTestId("fp-kpi-usd-paid").textContent).toContain("$ 15,442.12");
+    expect(screen.getByTestId("fp-kpi-usd-balance").textContent).toContain("$ 588.24");
 
     // Tab counts: Pending (1), Cleared (2)
     expect(screen.getByTestId("fp-tab-pending").textContent).toBe("Pending (1)");
@@ -260,6 +261,7 @@ describe("Financial Planning Report & Cargo Overview Modules", () => {
     mockApiGet.mockResolvedValueOnce({
       data: {
         items: liveItems,
+        usd_to_inr_rate: 80,
         payment_terms_options: ["30 Days Credit", "100% Advance"],
       },
     });
@@ -283,9 +285,10 @@ describe("Financial Planning Report & Cargo Overview Modules", () => {
       expect(screen.getByTestId(`fp-row-${salesKey}`)).toBeTruthy();
     });
 
-    // Verify all 3 wired source modules render with accurate INR (₹) & USD ($) KPIs
-    expect(screen.getByTestId("fp-kpi-inr-all").textContent).toContain("₹ 2,95,000.00 (2)");
-    expect(screen.getByTestId("fp-kpi-usd-all").textContent).toContain("$ 12,000.00 (1)");
+    // Verify all 3 wired source modules render with combined FX-converted INR (₹) & USD ($) KPIs at 1 USD = ₹ 80.00
+    expect(screen.getByTestId("fp-fx-rate-badge").textContent).toContain("1 USD = ₹ 80.00");
+    expect(screen.getByTestId("fp-kpi-inr-all").textContent).toContain("₹ 12,55,000.00 (3)");
+    expect(screen.getByTestId("fp-kpi-usd-all").textContent).toContain("$ 15,687.50 (3)");
     expect(screen.getByTestId(`fp-row-${salesKey}`).textContent).toContain("Sales Process • Acc. Confirmed");
     expect(screen.getByTestId(`fp-row-${salesKey}`).textContent).toContain("Customer");
 

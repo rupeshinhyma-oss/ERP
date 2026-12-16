@@ -1253,7 +1253,7 @@ export interface AppShellProps {
 }
 
 export function AppShell({ activeKey, children, pageClassName }: AppShellProps) {
-  const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const { isSuperAdmin, hasPermission } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [brandName, setBrandName] = useState(() => getCachedBrandName());
@@ -1484,7 +1484,9 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
     }
   }
 
-  const mustChangePassword = Boolean(profile?.must_change_password) && !passwordModalDismissed;
+  // Forced password change was removed: users change their password from Profile whenever they want.
+  const mustChangePassword = false as boolean;
+  void passwordModalDismissed;
 
   return (
     <div

@@ -29,6 +29,7 @@ from app.global_users.password_sync import router as password_sync_router
 from app.global_users.session_internal import router as session_internal_router
 from app.global_users.routes import router as global_users_router
 from app.health.routes import router as health_router
+from app.mobile.routes import router as mobile_router
 from app.identity_linking.routes import identity_router, user_provision_router
 from app.integration.routes import admin_router as integration_admin_router
 from app.integration.routes import internal_router as integration_internal_router
@@ -42,6 +43,7 @@ from app.sync_policy.routes import router as sync_policy_router
 api_router = APIRouter()
 
 api_router.include_router(health_router)
+api_router.include_router(mobile_router)  # Flutter mobile app start-up config (public)
 api_router.include_router(platform_auth_router)
 api_router.include_router(token_refresh_router)
 api_router.include_router(global_auth_router)

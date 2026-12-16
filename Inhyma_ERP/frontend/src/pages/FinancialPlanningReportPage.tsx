@@ -80,11 +80,13 @@ export interface FinancialPlanningRecord {
 
 interface FinancialPlanningListResponse {
   items: FinancialPlanningRecord[];
+  usd_to_inr_rate?: number;
   payment_terms_options?: string[];
 }
 
 export interface FinancialPlanningReportPageProps {
   initialRecords?: FinancialPlanningRecord[];
+  usdToInrRate?: number;
 }
 
 const PAYMENT_MODES = [
@@ -242,6 +244,7 @@ type SortKey =
 
 export function FinancialPlanningReportPage({
   initialRecords,
+  usdToInrRate: initialUsdToInrRate,
 }: FinancialPlanningReportPageProps = {}) {
   const showToast = useToast();
   const showToastRef = useRef(showToast);
@@ -303,6 +306,9 @@ export function FinancialPlanningReportPage({
   }, [profile, isSuperAdmin]);
 
   const [records, setRecords] = useState<FinancialPlanningRecord[]>(() => initialRecords ?? []);
+  const [usdToInrRate, setUsdToInrRate] = useState<number>(() =>
+    initialUsdToInrRate && initialUsdToInrRate > 0 ? initialUsdToInrRate : 85,
+  );
   const [serverPaymentTerms, setServerPaymentTerms] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -313,6 +319,12 @@ export function FinancialPlanningReportPage({
     }
   }, [initialRecords]);
 
+  useEffect(() => {
+    if (initialUsdToInrRate && initialUsdToInrRate > 0) {
+      setUsdToInrRate(initialUsdToInrRate);
+    }
+  }, [initialUsdToInrRate]);
+
   const fetchReport = useCallback(
     async (signal?: AbortSignal) => {
       if (isPropControlled) return;
@@ -322,6 +334,10 @@ export function FinancialPlanningReportPage({
         if (signal?.aborted) return;
         if (res?.data) {
           setRecords(Array.isArray(res.data.items) ? res.data.items : []);
+          const rate = Number(res.data.usd_to_inr_rate);
+          if (Number.isFinite(rate) && rate > 0) {
+            setUsdToInrRate(rate);
+          }
           if (Array.isArray(res.data.payment_terms_options)) {
             setServerPaymentTerms(res.data.payment_terms_options);
           }
@@ -598,16 +614,17 @@ export function FinancialPlanningReportPage({
     });
   }, [records, appliedFilters, searchQuery, fpAccess.canViewPending, fpAccess.canViewCleared]);
 
-  // Dual-Currency KPI Aggregations: Rupees (INR default) + USD ($)
+  // Dual-Currency KPI Aggregations: combined across ALL rows converted using live USD -> INR rate
+  const effectiveRate = usdToInrRate > 0 ? usdToInrRate : 85;
   const kpis = useMemo(() => {
-    let inrAll = 0;
-    let inrPaid = 0;
-    let inrBalance = 0;
+    let inrNativeAll = 0;
+    let inrNativePaid = 0;
+    let inrNativeBalance = 0;
     let inrCount = 0;
 
-    let usdAll = 0;
-    let usdPaid = 0;
-    let usdBalance = 0;
+    let usdNativeAll = 0;
+    let usdNativePaid = 0;
+    let usdNativeBalance = 0;
     let usdCount = 0;
 
     for (const rec of baseFilteredRecords) {
@@ -617,17 +634,25 @@ export function FinancialPlanningReportPage({
       const balance = computeBalance(rec);
 
       if (curr === "USD") {
-        usdAll += total;
-        usdPaid += paid;
-        usdBalance += balance;
+        usdNativeAll += total;
+        usdNativePaid += paid;
+        usdNativeBalance += balance;
         usdCount += 1;
       } else {
-        inrAll += total;
-        inrPaid += paid;
-        inrBalance += balance;
+        inrNativeAll += total;
+        inrNativePaid += paid;
+        inrNativeBalance += balance;
         inrCount += 1;
       }
     }
+
+    const totalCount = inrCount + usdCount;
+    const inrAll = Number((inrNativeAll + usdNativeAll * effectiveRate).toFixed(2));
+    const inrPaid = Number((inrNativePaid + usdNativePaid * effectiveRate).toFixed(2));
+    const inrBalance = Number((inrNativeBalance + usdNativeBalance * effectiveRate).toFixed(2));
+    const usdAll = Number((usdNativeAll + inrNativeAll / effectiveRate).toFixed(2));
+    const usdPaid = Number((usdNativePaid + inrNativePaid / effectiveRate).toFixed(2));
+    const usdBalance = Number((usdNativeBalance + inrNativeBalance / effectiveRate).toFixed(2));
 
     return {
       inrAll,
@@ -638,8 +663,9 @@ export function FinancialPlanningReportPage({
       usdPaid,
       usdBalance,
       usdCount,
+      totalCount,
     };
-  }, [baseFilteredRecords]);
+  }, [baseFilteredRecords, effectiveRate]);
 
   // Tab Counts
   const { pendingCount, clearedCount } = useMemo(() => {
@@ -1044,6 +1070,20 @@ export function FinancialPlanningReportPage({
             <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#0f172a" }}>
               Financial Planning Report
             </h1>
+            <span
+              data-testid="fp-fx-rate-badge"
+              style={{
+                fontSize: "11.5px",
+                fontWeight: 600,
+                color: "#475569",
+                background: "#f1f5f9",
+                border: "1px solid #e2e8f0",
+                padding: "2px 8px",
+                borderRadius: "999px",
+              }}
+            >
+              1 USD = ₹ {effectiveRate.toFixed(2)}
+            </span>
             {loading && (
               <span
                 data-testid="fp-sync-indicator"
@@ -1366,7 +1406,7 @@ export function FinancialPlanningReportPage({
               ALL
             </div>
             <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-              {formatPlanningAmount(kpis.inrAll, "INR")} ({kpis.inrCount})
+              {formatPlanningAmount(kpis.inrAll, "INR")} ({kpis.totalCount})
             </div>
           </div>
 
@@ -1450,7 +1490,7 @@ export function FinancialPlanningReportPage({
               ALL
             </div>
             <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-              {formatPlanningAmount(kpis.usdAll, "USD")} ({kpis.usdCount})
+              {formatPlanningAmount(kpis.usdAll, "USD")} ({kpis.totalCount})
             </div>
           </div>
 

@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     YINGLIMA_API_URL: str = ""
     INHYMA_API_URL: str = ""
 
+    # Mobile App (Flutter): versions served by GET /mobile/config (below MIN -> forced update).
+    # Optional public API addresses for phones: MOBILE_INHYMA_API_URL / MOBILE_YINGLIMA_API_URL
+    # (only needed when INHYMA_API_URL / YINGLIMA_API_URL point at a private/internal address).
+    MOBILE_MIN_APP_VERSION: str = "1.0.0"
+    MOBILE_LATEST_APP_VERSION: str = "1.0.0"
+    MOBILE_INHYMA_API_URL: str = ""
+    MOBILE_YINGLIMA_API_URL: str = ""
+
     def get_erp_frontend_url(self, erp_key: str) -> str:
         """
         Return the configured frontend dashboard URL for `erp_key` from `.env` / OS environment
