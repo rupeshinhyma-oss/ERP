@@ -2402,6 +2402,12 @@ Manage complete vendor team directory:
 
 ### Test Cases for Inquiries Module
 
+- [ ] Dispatch an **"All Suppliers"** RFQ, open the generated `/quote/{token}` link, and verify it loads without `403 Forbidden`, uses `item.uom_id`, hides internal `procurement_remarks`, and submits cleanly.
+
+- [ ] Transition an approved quotation to `po_created` (or delete a separate `PENDING` quotation) and verify the Inquiry Item remains `APPROVED` instead of reverting to `PROPOSED`.
+
+- [ ] Open the RFQ Draft & Preview drawer, type custom subject/body text, wait >15 seconds, and verify your edits are NOT wiped by background polling.
+
 - [ ] In Layer 1, click `+ Quick Add Inquiry`, select Buyer, enter Consignment `FB1`, pick Product, enter Quantity `100`, save. Verify item is created.
 
 - [ ] Drill down to Layer 2 and Layer 3, click `Dispatch Bulk RFQs`, select 2 suppliers, dispatch. Verify RFQ records are generated with public tokens, verify each supplier receives an isolated 1-on-1 email without competitor emails in `To:`, and verify distinct `InquiryMessage` entries are created per supplier.
@@ -2954,6 +2960,8 @@ Manage complete vendor team directory:
 
 - [ ] Open `/planning`, switch between branch sheet tabs, verify active sheet grid renders with default Inhyma organization.
 
+- [ ] While viewing a branch sheet (e.g. `Inhyma Ahmedabad` under `Inhyma`), switch the Entity dropdown to `All Entities (Organizations & Buyers)` and back to `Inhyma` — verify the active grid rows, `+ Next GJ` button, and `Configuration` button stay loaded and never wipe to blank; also verify clicking a search match belonging to the currently active sheet keeps the grid visible.
+
 - [ ] Type an item query (e.g. `FR900` or `DKX4540`) into the top **Organization-Wide Search Bar**. Verify it live-filters the active branch sheet (`Inhyma Mumbai`) and opens the cross-branch results dropdown.
 
 - [ ] In the search dropdown, verify it displays match counts across all branches of the active organization (e.g. `Inhyma Mumbai`, `Inhyma Ahmedabad`, `Inhyma Indore`).
@@ -2972,7 +2980,13 @@ Manage complete vendor team directory:
 
 - [ ] Click `+ Add Column`, create column `Test Number` with type `NUMBER` and source `MANUAL`. Verify column appears in grid.
 
-- [ ] Edit a cell in the grid (e.g. a `MUM 48` quantity cell), change value, click off — verify `PUT .../value` completes quickly without N+1 lag, status turns Blue (`Ordered`), `Approval Date` and derived formula totals (`NO. OF PKG`, `TOTAL WEIGHT`, `TOTAL CBM`) update accurately, and value persists on reload.
+- [ ] Hide `Mum 1` on a row that has active values in both `Mum 1` and `Mum 2`, reload the page, and verify `APPROVAL DATE` displays `Mum 2`'s date (hidden-column override works on initial load).
+
+- [ ] Duplicate a sheet (both an Organization sheet and a Buyer sheet) and verify it has exactly 1 copy of each base column (no duplicated base columns) and preserves the Buyer link.
+
+- [ ] Edit a cell in the grid (e.g. a `MUM 48` quantity cell), change value, click off — verify `PUT .../value` completes quickly without N+1 lag, WebSocket does NOT reconnect on every edit, status turns Blue (`Ordered`), `Approval Date` and derived formula totals (`NO. OF PKG`, `TOTAL WEIGHT`, `TOTAL CBM`) update accurately, and value persists on reload.
+
+- [ ] On any sheet (`Inhyma Mumbai`, `Inhyma Ahmedabad`, Buyer sheets), attempt to type/paste alphabets or symbols (e.g. `abc`, `-5`, `12a`) into a quantity column (`MUM 48`, `GJ 14`, `Mum 1`): verify letters/symbols are blocked in the UI (and rejected with `400` by the backend API), positive integers/decimals (`78`, `2.5`) save cleanly, blank/`0` still clears the cell, and `MUM 48 REMARKS` still accepts normal text.
 
 - [ ] Hover over a cell, click the status swatch, select Green (`Purchased`). Verify cell displays green status tag.
 
@@ -4643,6 +4657,12 @@ A standardized suite of 8 production-grade Excel (`.xlsx`) files is maintained d
 | **TC-RBAC1-05** | Stock Clerk Movement Isolation | Assign `stock_movement.view` and `stock_movement.create` to a user. | User can view movements and click `+ New Inward Entry` / `+ New Outward Entry`. High-risk `Cancel` and `Delete` action buttons are completely hidden. Backend rejects cancel/delete requests with 403. |
 
 | **TC-RBAC1-06** | Notification Rules Manager Gating | Assign only `notification_settings.view` to User A and `notification_settings.manage` to User B. | User A sees rule list with `🔒 Read Only` badge and disabled toggles. User B has toggle switches active and can edit rule conditions and templates. |
+
+| **TC-NOTIF-01** | Bell Footer Link Permission Gating & Live WS Badge | Log in as a user without `notification_settings.view` (e.g. `User D`), open the topbar Notification Bell, and have Admin trigger a requirement quantity in a Mum column. | Bell badge updates live over WebSocket without waiting 30s; `⚙️ Configure Notification Rules & Alerts` link is hidden from the dropdown footer; only 1 `Requirement Added` notification arrives (no duplicate `Status Update` alert). |
+
+| **TC-NOTIF-02** | Planning Remarks & Non-Quantity Column Isolation | Enter text in `MUM 48 REMARKS` or `TALLY ENTRY POSTED (Y/N)` on a Shipment Planning sheet. | Zero bogus `Requirement Added: <text> pcs` notifications are dispatched; explicit status-dot changes (Blue/Green/Yellow) still dispatch `shipment_status_ordered` with URL-encoded links. |
+
+| **TC-NOTIF-03** | Notification Settings Username Search & Quick-Remove Safety | Log in as Admin, open `/notification-settings`, click `Edit` on a rule and search by `username`; click quick-remove `×` on two pills. | Users match by `username`, display name, full name, or email; quick-remove locks the rule row while in flight and updates cleanly without reverting earlier removals. |
 
 
 

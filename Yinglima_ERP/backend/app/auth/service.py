@@ -486,12 +486,16 @@ class AuthService:
         stmt = (
             select(UserRole.user_id)
             .join(Role, UserRole.role_id == Role.id)
+            .join(User, UserRole.user_id == User.id)
             .where(
                 Role.name.in_(["super_admin", "admin"]),
                 Role.deleted_at.is_(None),
                 UserRole.status == RoleAssignmentStatus.ACTIVE,
                 or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
                 or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                User.deleted_at.is_(None),
+                User.is_active.is_(True),
+                User.status == UserStatus.ACTIVE,
             )
             .distinct()
         )
