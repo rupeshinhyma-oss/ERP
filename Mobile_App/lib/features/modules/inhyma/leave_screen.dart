@@ -70,7 +70,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
           return ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 96), physics: const AlwaysScrollableScrollPhysics(), children: [
             const Text('Balances', style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            if (balances.isEmpty) const Text('No leave plan assigned yet.', style: TextStyle(color: AppColors.slate500)),
+            if (balances.isEmpty) const Text(noDataText, style: TextStyle(color: AppColors.slate500)),
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (final b in balances)
                 SizedBox(
@@ -91,7 +91,7 @@ class _LeaveScreenState extends State<LeaveScreen> {
             const SizedBox(height: 16),
             const Text('My requests', style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            if (requests.isEmpty) const Text('No leave requests yet.', style: TextStyle(color: AppColors.slate500)),
+            if (requests.isEmpty) const Text(noDataText, style: TextStyle(color: AppColors.slate500)),
             for (final r in requests)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),

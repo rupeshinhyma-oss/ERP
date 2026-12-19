@@ -388,7 +388,7 @@ class _TrashScreenState extends State<TrashScreen> {
             return (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
           },
           builder: (context, list, _) => ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
-            if (list.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Trash is empty'))),
+            if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: 'Trash is empty')),
             for (final t in list)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),

@@ -3,7 +3,7 @@
 > **Platform**: Flutter (`>= 3.27.0`, Dart SDK `>= 3.6.0 < 4.0.0`)  
 > **Application ID**: `com.inhymasolutions.erp_mobile`  
 > **Backends**: Direct FastAPI integration with `ERP_Main` (Control Plane), `Inhyma_ERP` (`inhyma` / `erp-01`), and `Yinglima_ERP` (`yinglima` / `erp-02`) under `/api/v1`.  
-> **Last Verified Against Codebase**: December 2026 (`Mobile_App/lib/**`, `Mobile_App/tool/gen_nav.js`, `Mobile_App/pubspec.yaml`)
+> **Last Verified Against Codebase**: December 19, 2026 (`Mobile_App/lib/**`, `Mobile_App/tool/gen_nav.js`, `Mobile_App/pubspec.yaml`)
 
 ---
 
@@ -151,7 +151,7 @@ Mobile_App/
         └── modules/
             ├── common/               # master_catalog.dart, master_kit.dart, product_master.dart, branches_editor.dart, rbac_screens.dart, reports_admin.dart, settings_screens.dart, finance_reports.dart
             ├── control_plane/        # global_users_screen.dart, audit_screen.dart
-            ├── inhyma/               # 20+ domain screens + forms/{company_form,crm_forms,hrms_forms,ops_forms,purchase_forms,sales_forms,task_form,technical_task_form}.dart
+            ├── inhyma/               # domain screens + modular helpers/tabs (companies_{helpers,detail_tabs}, crm_{leads_helpers,lead_tabs,quotations_tab,pipelines_screen}, feed_chats_tab, salesperson_config_screen, task_{detail_screen,helpers,recurring,views}, technical_tasks_helpers) + forms/{company_form,crm_forms,hrms_forms,ops_forms,purchase_forms,sales_forms,task_form,technical_task_form}.dart
             └── yinglima/             # contacts_screen.dart, consignment_overview_screen.dart, planning_screen.dart, product_prices_screen.dart, yl_sales_screen.dart, yl_order_form.dart
 ```
 
@@ -441,12 +441,21 @@ Base URL: Resolved `inhyma` (`erp-01`) API URL + `/api/v1`.
 | `POST` | `/companies` | Create company | `company_form.dart` |
 | `PATCH` | `/companies/{id}` | Update company | `company_form.dart` |
 | `DELETE` | `/companies/{id}` | Soft-delete company | `companies_screen.dart` |
-| `POST` | `/companies/{id}/activate` / `deactivate` | Toggle company active state | `companies_screen.dart` |
+| `GET` | `/companies/lookup` | Fast company search lookup | `company_form.dart` |
+| `POST` | `/companies/upload-media` | Multipart upload company media/attachments | `company_form.dart` |
+| `POST` | `/companies/{id}/activate` / `deactivate` | Toggle company active state (also used by bulk selection) | `companies_screen.dart` |
+| `PATCH` | `/companies/{id}/grade` | Inline update `company_grade` from list or detail | `companies_screen.dart` |
+| `PATCH` | `/companies/{id}/potential` | Inline update `potential` from list or detail | `companies_screen.dart` |
+| `GET` | `/companies/export` | Export companies list (`downloadFile`) | `companies_helpers.dart` |
+| `POST` | `/companies/import` | Multipart bulk import companies (`?update_existing=...`) | `companies_helpers.dart` |
 | `GET` | `/companies/check-contact-number` | Duplicate phone validation check before create/save | `company_form.dart` |
-| `GET` | `/companies/sales-persons` | Salespeople dropdown lookup | `companies_screen.dart`, `company_form.dart`, `contacts_extra_screens.dart`, `follow_ups_screen.dart`, `proforma_screen.dart` |
-| `POST` | `/companies/{id}/contacts` | Add sub-contact under a company | `companies_screen.dart` |
-| `PATCH` | `/companies/{id}/contacts/{contactId}` | Update sub-contact | `companies_screen.dart` |
+| `GET` | `/companies/sales-persons` | Salespeople dropdown lookup | `companies_screen.dart`, `company_form.dart`, `companies_helpers.dart`, `contacts_extra_screens.dart`, `follow_ups_screen.dart`, `proforma_screen.dart` |
+| `POST` | `/companies/{id}/contacts` | Add sub-contact under a company | `companies_detail_tabs.dart` |
+| `PATCH` | `/companies/{id}/contacts/{contactId}` | Update sub-contact | `companies_detail_tabs.dart` |
 | `DELETE` | `/companies/{id}/contacts/{contactId}` | Remove sub-contact | `companies_screen.dart` |
+| `GET` / `POST` | `/leads` | List & create company-linked leads inside Company Detail | `companies_detail_tabs.dart` |
+| `GET` / `POST` | `/follow-ups` | Standalone & company-linked call logs / follow-ups (list & create) | `follow_ups_screen.dart`, `companies_detail_tabs.dart` |
+| `POST` | `/masters/cities` | Inline quick-create missing city directly inside Company form | `company_form.dart` |
 | `GET` / `POST` | `/agents` | List (filtered/paged) & create commission agents | `contacts_extra_screens.dart`, `finance_reports.dart` |
 | `GET` / `PUT` / `DELETE` | `/agents/{id}` | Read, update, delete agent | `contacts_extra_screens.dart` |
 | `GET` | `/agents/check-duplicate` | Check duplicate agent phone/name | `contacts_extra_screens.dart` |
@@ -458,21 +467,48 @@ Base URL: Resolved `inhyma` (`erp-01`) API URL + `/api/v1`.
 
 | Method | Endpoint | Purpose | Caller |
 | --- | --- | --- | --- |
-| `GET` | `/crm/leads` | Paginated/filtered CRM leads list | `crm_leads_screen.dart`, `dashboard_cards.dart`, `global_search_screen.dart` |
+| `GET` | `/crm/leads` | Paginated/filtered CRM leads list (also used by Kanban view with `pipeline_id`) | `crm_leads_screen.dart`, `crm_lead_tabs.dart`, `dashboard_cards.dart`, `global_search_screen.dart` |
 | `POST` | `/crm/leads` | Create new CRM lead | `crm_forms.dart` |
 | `GET` | `/crm/leads/{id}` | Lead detail (`pipeline_name`, `stage_name`, company/source metadata) | `crm_leads_screen.dart` |
 | `PATCH` | `/crm/leads/{id}` | Edit lead details | `crm_forms.dart` |
-| `POST` | `/crm/leads/{id}/stage-transition` | Move lead across pipeline stages (supports win/loss reasons) | `crm_forms.dart` |
+| `POST` | `/crm/leads/{id}/stage` | Move lead across pipeline stages (supports win/loss reasons) | `crm_forms.dart` |
+| `POST` | `/crm/leads/{id}/reassign` | Reassign lead owner | `crm_leads_helpers.dart` |
+| `POST` | `/crm/leads/backfill-companies` | Backfill missing company links on CRM leads (`crm.leads.manage`) | `crm_leads_screen.dart` |
+| `POST` | `/crm/import/preview` | Multipart CSV lead import validation & preview | `crm_leads_helpers.dart` |
+| `POST` | `/crm/import/confirm` | Multipart confirm CSV lead import | `crm_leads_helpers.dart` |
+| `GET` | `/crm/team-oversight` | Manager/team lead counts, overdue/due follow-ups & stage distribution | `crm_lead_tabs.dart` |
+| `GET` | `/crm/daily-work/summary` | Daily CRM work summary metrics | `crm_lead_tabs.dart` |
+| `GET` | `/crm/assignment-history` | Paginated lead assignment audit history (global or filtered by `lead_id`) | `crm_lead_tabs.dart` |
 | `GET` / `POST` | `/crm/leads/{id}/activities` | View lead activity timeline & log new activity (call, meeting, note) | `crm_leads_screen.dart`, `crm_forms.dart` |
-| `GET` | `/crm/leads/{id}/follow-ups` | Follow-ups attached to a lead | `crm_leads_screen.dart` |
-| `GET` / `POST` | `/crm/follow-ups` | Global CRM follow-ups list & schedule new follow-up | `crm_forms.dart` |
+| `GET` | `/crm/leads/{id}/timeline` | Combined lead activity/event timeline | `crm_lead_tabs.dart` |
+| `GET` | `/crm/leads/{id}/stage-history` | Stage movement history for a lead | `crm_lead_tabs.dart` |
+| `GET` / `POST` / `DELETE` | `/crm/leads/{id}/products` (`/{productId}`) | List, attach & detach interested products on a lead | `crm_lead_tabs.dart` |
+| `GET` / `POST` | `/crm/leads/{id}/quotations` | List & create CRM lead quotations | `crm_quotations_tab.dart` |
+| `GET` / `PUT` | `/crm/quotations/{id}` | Fetch & update CRM quotation | `crm_quotations_tab.dart` |
+| `GET` | `/crm/quotations/{id}/versions` | Quotation revision history | `crm_quotations_tab.dart` |
+| `PATCH` | `/crm/quotations/{id}/status` | Update quotation status | `crm_quotations_tab.dart` |
+| `POST` | `/crm/quotations/{id}/share-activity` | Log quotation share (WhatsApp/email/PDF) as lead activity | `crm_quotations_tab.dart` |
+| `GET` | `/crm/quotations/{id}/pdf` | Download quotation PDF (`downloadFile`) | `crm_quotations_tab.dart` |
+| `GET` | `/crm/products/lookup` | Product search lookup for CRM quotations | `crm_quotations_tab.dart` |
+| `GET` | `/crm/leads/{id}/follow-ups` | Follow-ups attached to a lead (fallback) | `crm_leads_screen.dart` |
+| `GET` / `POST` | `/crm/follow-ups` | Global CRM follow-ups list & schedule new follow-up | `crm_leads_screen.dart`, `crm_forms.dart` |
+| `PATCH` | `/crm/follow-ups/{id}` | Edit scheduled CRM follow-up | `crm_forms.dart` |
 | `PATCH` | `/crm/follow-ups/{id}/status` | Complete or cancel follow-up (`{ status, completion_notes? }`) | `crm_leads_screen.dart`, `crm_forms.dart` |
+| `POST` | `/crm/follow-ups/{id}/sync-task` | Sync CRM follow-up into Enterprise Tasks | `crm_leads_screen.dart`, `crm_forms.dart` |
 | `GET` / `POST` | `/follow-ups` | Standalone customer follow-ups list & creation (company/salesperson/region filters) | `follow_ups_screen.dart` |
 | `DELETE` | `/follow-ups/{id}` | Delete standalone follow-up | `follow_ups_screen.dart` |
-| `GET` / `POST` / `PATCH` / `DELETE` | `/crm/pipelines` (`/{id}`) | Manage CRM pipelines and stages | `setup_screens.dart`, `crm_forms.dart` |
-| `POST` | `/crm/pipelines/{id}/set-default` | Mark a pipeline as default | `setup_screens.dart` |
-| `GET` | `/crm/distribution/salespeople` | List CRM lead-distribution salespeople configuration | `setup_screens.dart` |
-| `PUT` | `/crm/distribution/salespeople/{user_id}` | Update salesperson capacity/weight/active assignment flags | `setup_screens.dart` |
+| `GET` / `POST` | `/crm/pipelines` | List pipelines (with stage/lead counts) & create pipeline with draft stages | `crm_pipelines_screen.dart`, `crm_forms.dart` |
+| `GET` / `PUT` / `DELETE` | `/crm/pipelines/{id}` | Pipeline detail (ordered stages), update & guarded delete | `crm_pipelines_screen.dart`, `crm_lead_tabs.dart`, `crm_leads_helpers.dart`, `crm_forms.dart` |
+| `POST` | `/crm/pipelines/{id}/set-default` | Mark an active pipeline as default | `crm_pipelines_screen.dart` |
+| `POST` | `/crm/pipelines/{id}/toggle-active` | Activate or deactivate a pipeline | `crm_pipelines_screen.dart` |
+| `POST` | `/crm/pipelines/{id}/stages` | Add stage (`name`, `stage_order`, `stage_type`, `is_initial`, `is_active`) | `crm_pipelines_screen.dart` |
+| `PUT` | `/crm/pipelines/{id}/stages/reorder` | Reorder pipeline stages (`{ stages: [{ id, stage_order }] }`) | `crm_pipelines_screen.dart` |
+| `PUT` / `DELETE` | `/crm/pipelines/{id}/stages/{stageId}` | Edit stage (incl. quick `is_initial: true`) & guarded delete | `crm_pipelines_screen.dart` |
+| `POST` | `/crm/pipelines/{id}/stages/{stageId}/toggle-active` | Activate or deactivate an individual stage | `crm_pipelines_screen.dart` |
+| `GET` | `/crm/distribution/salespeople` | List salespeople with eligibility, territories, `ineligibility_reasons`, capacity & CRM workload | `salesperson_config_screen.dart` |
+| `PUT` | `/crm/distribution/salespeople/{user_id}` | Update eligibility, `is_active`, priority (`1-1000`), capacity, notes & `territory_state_ids` (`[]` = All Territories) | `salesperson_config_screen.dart` |
+| `POST` | `/crm/distribution/salespeople/bulk-eligibility` | Confirmed bulk enable/disable lead assignment (`{ user_ids, is_eligible }`) | `salesperson_config_screen.dart` |
+| `GET` | `/masters/states/lookup` | State master lookup for territory filters & configuration | `salesperson_config_screen.dart` |
 
 ### 6.3 Proforma Invoice, Sales Orders & Discount Payments
 
@@ -562,24 +598,28 @@ Base URL: Resolved `inhyma` (`erp-01`) API URL + `/api/v1`.
 | --- | --- | --- | --- |
 | `GET` / `POST` | `/technical-tasks` | List & create technical service tasks | `technical_tasks_screen.dart`, `technical_task_form.dart`, `payments_screen.dart`, `global_search_screen.dart` |
 | `GET` | `/technical-tasks/counts` | Task status badge counts | `technical_tasks_screen.dart`, `dashboard_cards.dart` |
-| `GET` / `PATCH` | `/technical-tasks/{id}` | Task detail & update | `technical_tasks_screen.dart`, `technical_task_form.dart` |
-| `PATCH` | `/technical-tasks/{id}/status` | Transition technical task stage/completion | `technical_tasks_screen.dart` |
+| `GET` / `PATCH` / `DELETE` | `/technical-tasks/{id}` | Task detail, update & delete | `technical_tasks_screen.dart`, `technical_task_form.dart` |
+| `POST` | `/technical-tasks/bulk-delete` | Bulk delete selected technical tasks (`{ task_ids }`) | `technical_tasks_screen.dart`, `payments_screen.dart` |
+| `PATCH` | `/technical-tasks/{id}/status` | Transition technical task stage/completion (also used for bulk status updates) | `technical_tasks_screen.dart` |
 | `POST` | `/technical-tasks/{id}/reopen` | Reopen closed/completed technical task | `technical_tasks_screen.dart` |
+| `POST` | `/technical-tasks/{id}/record-payment` | Record payment collection (amount, mode, receipt upload) for a chargeable task | `technical_tasks_helpers.dart`, `payments_screen.dart` |
 | `GET` / `POST` | `/technical-tasks/{id}/call-logs` | List & log technician phone calls | `technical_tasks_screen.dart` |
 | `GET` | `/technical-tasks/{id}/task-logs` | Activity & stage history log | `technical_tasks_screen.dart` |
 | `GET` | `/technical-tasks/serial-lookup/{serial}` | Lookup customer & machine info by serial number | `technical_task_form.dart` |
-| `GET` | `/technical-tasks/payment-summary` | Payment collection summary KPIs | `payments_screen.dart` |
+| `GET` | `/technical-tasks/payment-summary` | Payment collection summary KPIs (Total / Paid / Due) | `payments_screen.dart` |
 | `GET` | `/technical-tasks/monthly-summary` | Technical tasks monthly summary report | `finance_reports.dart` |
 | `GET` | `/technical-tasks/call-log-report` | Call-log analytics report | `finance_reports.dart` |
 | `GET` | `/technician-operations/metrics` | Gatepasses, reconciliations, pending SOs, total cash held, active warranties | `technician_ops_screen.dart` |
+| `GET` | `/technician-operations/lookups` | Technicians, warehouses, and spare-parts lookup data for Ops & Warranty forms | `technician_ops_screen.dart`, `ops_forms.dart` |
 | `GET` | `/technician-operations/wallet/summaries` | Technician wallet balances list | `technician_ops_screen.dart` |
-| `GET` / `POST` | `/technician-operations/wallet/transactions` | Wallet transaction ledger (`technician_name` filter) & record collection/deposit/expense | `technician_ops_screen.dart` |
-| `GET` | `/technician-operations/gatepasses` | List spare-parts gatepasses (`search`) | `technician_ops_screen.dart` |
+| `GET` / `POST` | `/technician-operations/wallet/transactions` | Wallet transaction ledger (`technician_name` filter) & record collection/deposit/expense | `technician_ops_screen.dart`, `ops_forms.dart` |
+| `GET` / `POST` | `/technician-operations/gatepasses` | List spare-parts gatepasses (`search`) & create new gatepass | `technician_ops_screen.dart`, `ops_forms.dart` |
 | `GET` | `/technician-operations/gatepasses/{id}` | Gatepass detail & issued items | `technician_ops_screen.dart` |
+| `GET` | `/technician-operations/gatepasses/{id}/draft-so` | Prefill draft Sale Order data from consumed billable gatepass parts | `ops_forms.dart` |
 | `POST` | `/technician-operations/gatepasses/{id}/return` | Reconcile returned good/defective & consumed billed/warranty parts | `ops_forms.dart` |
 | `POST` | `/technician-operations/gatepasses/{id}/link-so` | Link gatepass consumed parts to a Sale Order | `ops_forms.dart` |
-| `GET` | `/technician-operations/warranty` | List tracked machine warranties | `technician_ops_screen.dart` |
-| `GET` | `/technician-operations/warranty/validate` | Validate warranty status by serial/machine | `technician_ops_screen.dart` |
+| `GET` / `POST` | `/technician-operations/warranty` | List & register tracked machine warranties | `technician_ops_screen.dart`, `ops_forms.dart` |
+| `GET` | `/technician-operations/warranty/validate` | Validate warranty status by serial (`?serial=...`) | `technician_ops_screen.dart`, `ops_forms.dart` |
 
 ### 6.7 HRMS (Attendance, Leave, Expenses, Site Visits, Tracking, Assets, Payroll, Setup)
 
@@ -625,15 +665,38 @@ Base URL: Resolved `inhyma` (`erp-01`) API URL + `/api/v1`.
 
 | Method | Endpoint | Purpose | Caller |
 | --- | --- | --- | --- |
-| `GET` / `POST` | `/feed/posts` | Paginated announcements feed (`page`, `page_size`, `search`) & publish post (`feed.create`) | `feed_screen.dart` |
+| `GET` / `POST` | `/feed/posts` | Paginated announcements feed (`page`, `page_size`, `search`) & publish post (`feed.create`, `ALL`/`SELECTED` departments, `media_ids`) | `feed_screen.dart` |
+| `PATCH` / `DELETE` | `/feed/posts/{id}` | Edit or soft-delete announcement (`feed.create` / `feed.manage`) | `feed_screen.dart` |
 | `POST` | `/feed/posts/{id}/read` | Mark announcement read (not offline-queued) | `feed_screen.dart` |
+| `GET` | `/feed/posts/{id}/readership` | List announcement readers (`is_author` / `feed.manage`) | `feed_screen.dart` |
 | `POST` | `/feed/posts/{id}/reactions` | Toggle `LIKE`, `CELEBRATE`, or `SUPPORT` reaction | `feed_screen.dart` |
 | `GET` / `POST` | `/feed/posts/{id}/comments` | List & add announcement comments | `feed_screen.dart` |
-| `GET` / `POST` | `/tasks` | Enterprise tasks (`view`, `search`, `page_size`) & create task | `tasks_screen.dart`, `task_form.dart`, `dashboard_cards.dart`, `global_search_screen.dart` |
-| `GET` | `/tasks/assignees` | Assignable users list for task creation | `task_form.dart` |
-| `GET` / `PATCH` | `/tasks/{id}` | Task detail, subtasks & status/detail update | `tasks_screen.dart` |
-| `PATCH` | `/tasks/subtasks/{id}` | Toggle subtask completion (`{ completed }`) | `tasks_screen.dart` |
-| `POST` | `/tasks/{id}/comment` | Post task comment (`{ message }`) | `tasks_screen.dart` |
+| `PATCH` / `DELETE` | `/feed/posts/{id}/comments/{cid}` | Edit or delete comment | `feed_screen.dart` |
+| `GET` | `/feed/departments/eligible` | Eligible departments & live counts for targeted announcements | `feed_screen.dart` |
+| `GET` | `/feed/recipients/eligible` | Searchable active colleagues for starting new direct chats | `feed_chats_tab.dart` |
+| `GET` / `POST` | `/feed/conversations` | List 1:1 conversations (`page`, `page_size`) or start/open chat (`{ recipient_id }`, requires `feed.create`) | `feed_chats_tab.dart` |
+| `GET` | `/feed/conversations/unread-count` | Total unread direct message count for Chats tab badge | `feed_screen.dart`, `feed_chats_tab.dart` |
+| `GET` | `/feed/conversations/{id}` | Fetch conversation metadata (used on notification deep-links) | `feed_chats_tab.dart` |
+| `GET` / `POST` | `/feed/conversations/{id}/messages` | List messages & send direct message (`{ content, media_ids? }`) | `feed_chats_tab.dart` |
+| `POST` | `/feed/conversations/{id}/read` | Mark conversation read (not offline-queued) | `feed_chats_tab.dart` |
+| `PATCH` / `DELETE` | `/feed/messages/{id}` | Edit or delete own direct message | `feed_chats_tab.dart` |
+| `POST` / `GET` / `DELETE` | `/feed/media/upload`, `/feed/media/{id}` | Multipart attachment upload (`POST`/`DIRECT_MESSAGE` scope), download/open, or delete staged media | `feed_chats_tab.dart`, `feed_screen.dart` |
+| `GET` / `POST` | `/tasks` | List tasks (`view`: `my`/`department`/`all`/`kanban`/`calendar`, `is_backlog`, `department_id`, `status`, `priority`, `issue_type`, `assignee_id`, `label_id`, `sprint_id`, `approval_status`, `due_date_from`, `due_date_to`, `search`) & create task (templates, labels, sprint, watchers, attachments, initial escalation) | `tasks_screen.dart`, `task_form.dart`, `dashboard_cards.dart`, `global_search_screen.dart` |
+| `GET` / `PATCH` / `DELETE` | `/tasks/{id}` | Task detail, full edit (dates, hold_until, sprint, parent, completion_notes) & delete | `task_detail_screen.dart`, `task_form.dart` |
+| `POST` | `/tasks/{id}/duplicate`, `/tasks/{id}/assign` | Duplicate task (with options) & update assignees/watchers | `task_detail_screen.dart` |
+| `POST` | `/tasks/{id}/escalate`, `/tasks/escalate-options`, `/tasks/escalations/{eid}/comments` | Escalation candidates, create escalation, & discuss escalations | `task_detail_screen.dart`, `task_form.dart` |
+| `POST` | `/tasks/{id}/submit-approval`, `/tasks/{id}/action-approval` | Submit for approval & approve/reject with notes | `task_detail_screen.dart` |
+| `POST` / `DELETE` | `/tasks/{id}/dependencies`, `/tasks/dependencies/{did}` | Add/remove `BLOCKS` / `BLOCKED_BY` / `RELATES_TO` links | `task_detail_screen.dart` |
+| `GET` | `/tasks/{id}/timeline` | Task audit & event timeline | `task_detail_screen.dart` |
+| `POST` / `DELETE` | `/tasks/upload-file`, `/tasks/{id}/attachments`, `/tasks/attachments/{aid}`, `/tasks/voice-notes/{vid}` | Upload/attach/delete task files & play/delete voice notes | `tasks_helpers.dart`, `task_detail_screen.dart`, `task_form.dart` |
+| `POST` | `/tasks/{id}/reactions`, `/tasks/comments/{cid}/reactions` | Toggle emoji reactions on tasks and comments | `task_detail_screen.dart`, `tasks_helpers.dart` |
+| `POST` / `PATCH` / `DELETE` | `/tasks/{id}/subtasks`, `/tasks/subtasks/{sid}` | Add/toggle/delete subtasks | `task_detail_screen.dart` |
+| `GET` / `POST` | `/tasks/subtasks/{sid}/comments`, `/tasks/subtasks/{sid}/attachments` | Subtask-level comments & attachments | `task_detail_screen.dart` |
+| `POST` | `/tasks/{id}/comment` | Post task comment (`{ message, attachments? }`) | `task_detail_screen.dart` |
+| `GET` | `/tasks/departments`, `/tasks/assignees`, `/tasks/workload`, `/tasks/capacity` | Departments, assignable users, team workload & capacity matrix | `tasks_screen.dart`, `task_form.dart`, `tasks_views.dart` |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/tasks/labels`, `/tasks/sprints`, `/tasks/templates`, `/tasks/saved-filters` | Task labels, sprints, templates & saved filter presets | `task_form.dart`, `tasks_views.dart`, `tasks_screen.dart` |
+| `POST` | `/tasks/bulk-action`, `/tasks/check-deadlines`, `/tasks/check-holds` | Multi-select bulk actions & manual deadline/hold checks | `tasks_screen.dart` |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/tasks/recurring/schedules` (`/{id}`, `/history`, `/pause`, `/resume`, `/archive`, `/unarchive`), `/tasks/recurring/preview`, `/tasks/recurring/generate`, `/tasks/recurring/instances`, `/tasks/recurring/check-reminders` | Full recurring task schedule management, live preview & generated instances | `tasks_recurring.dart` |
 | `GET` | `/financial-planning` | Financial planning dashboard/report | `finance_reports.dart` |
 | `GET` | `/cargo-overview` | Cargo & shipment overview report | `module_registry.dart` |
 
@@ -748,10 +811,38 @@ Summary of changes applied in `Mobile_App/` beyond the initial commit:
    - Upgraded `device_info_plus` (`^13.3.0`), `package_info_plus` (`^10.2.2`), `file_picker` (`^13.6.3`), and `flutter_secure_storage` (`^11.2.0`) in `pubspec.yaml` to eliminate Flutter's Kotlin Gradle Plugin (KGP) deprecation warning and remove discontinued `flutter_secure_storage_macos` / `js` transitive packages.
    - Updated `lib/core/widgets/file_upload.dart` to use `FilePicker.pickFile(...)` (removing `FilePicker.platform` / `FilePickerResult` removed in `file_picker` 12+/13.x).
    - Updated `lib/core/storage/secure_store.dart` to use `AndroidOptions()` (RSA-OAEP + AES-GCM defaults, removing deprecated `encryptedSharedPreferences: true` dropped in `flutter_secure_storage` 11.x).
+5. **Feed Announcements & Direct Messaging (Chats) Parity (`feed_screen.dart`, `feed_chats_tab.dart`)**:
+   - Upgraded `FeedScreen` to match the web `FeedPage` dual-tab experience: **Announcements** + **Chats** (Direct Messages) with a live unread badge on the Chats tab.
+   - Added full 1:1 Direct Messaging in `feed_chats_tab.dart`: searchable conversation list, colleague picker (`GET /feed/recipients/eligible`, `POST /feed/conversations`), real-time polling + WebSocket refresh, chat thread (`ChatThreadScreen`), message copy/edit/delete, media attachments (`POST /feed/media/upload`, `GET /feed/media/{id}`), and mark-read tracking.
+   - Enhanced Announcements with department targeting (`ALL`/`SELECTED`), attachment uploads, edit/delete post & comments, and readership list viewer (`/feed/posts/{id}/readership`), plus notification query deep-linking (`link_resolver.dart`, `router.dart`, `module_screen.dart`) to `/m/feed?tab=messages&conversation_id=...`.
+6. **Enterprise Tasks Full Parity (`tasks_screen.dart`, `task_detail_screen.dart`, `tasks_views.dart`, `tasks_recurring.dart`, `tasks_helpers.dart`, `forms/task_form.dart`)**:
+   - Added complete scope & planning views: `My Tasks`, `Department` (`/tasks/departments`), `All Visible`, `Backlog`, `Kanban Board`, `Calendar` (with day due list & quick date creation), `Timeline` (progress bars), and `Recurring` schedules/instances.
+   - Added multi-facet & saved filters, quick date presets (`Overdue`, `Due today`, `Next 7 days`, `Previously mine`), multi-select bulk actions (`/tasks/bulk-action`), `Workload & Capacity` dashboard, `Sprints`, and `Task Templates` managers.
+   - Upgraded task creation/editing & detail tabs (`Details`, `Subtasks`, `Activity`, `Links`) with labels, watchers, parent/sprint links, subtask CRUD & collaboration, task/comment attachments & reactions, activity timeline, assignment history, escalations + discussion, approvals workflow, duplicate/delete, and notification deep-linking (`/m/tasks?task_id=...`).
+7. **Technical Tasks Parity & Type Fix (`technical_tasks_screen.dart`, `technical_tasks_helpers.dart`, `forms/technical_task_form.dart`)**:
+   - Extracted shared `TechTaskAccess` permission helpers into `technical_tasks_helpers.dart` (resolving the duplicate-class runtime `_TypeError`).
+   - Added multi-select bulk status update & bulk delete (`POST /technical-tasks/bulk-delete`), single-task delete (`DELETE /technical-tasks/{id}`), record payment action (`POST /technical-tasks/{id}/record-payment`), enhanced filters/sort/tabs with live counts, and full call-log/task-log detail actions.
+8. **Payments Module Parity (`payments_screen.dart`)**:
+   - Added Total / Paid / Due KPI cards (`GET /technical-tasks/payment-summary`), `All` / `Pending` / `Completed` tabs, Record Payment dialog (`POST /technical-tasks/{id}/record-payment` with receipt upload), Add New Payment flow (`POST /technical-tasks` + optional immediate upfront collection), and bulk delete (`POST /technical-tasks/bulk-delete`).
+9. **Technician Ops & Wallet Parity + Warranty Tab Fix (`technician_ops_screen.dart`, `forms/ops_forms.dart`)**:
+   - Displays **both** Technician Live Wallet Balances and the **Wallet Transaction History Ledger** inline under the Wallets tab.
+   - Added gatepass creation (`POST /technician-operations/gatepasses`), draft SO lookup (`GET .../draft-so`), warranty registration (`POST /technician-operations/warranty`), lookups (`GET /technician-operations/lookups`), and fixed warranty validation query param (`?serial=...`).
+   - Fixed the blank Warranty tab / inline button layout crash under `AppTheme.dark()` by scoping inline buttons via `inlineFilledStyle()` / `inlineOutlinedStyle()`.
+10. **Standardized Empty States & Dark-Theme Inline Button Styles (`common.dart`, `paged_list.dart`)**:
+    - Added global `noDataText = 'No Data Available'` constant in `lib/core/widgets/common.dart` and updated `PagedList` and list/tab/report screens across `Mobile_App` to render `No Data Available` consistently when datasets are empty.
+    - Added `inlineFilledStyle()` and `inlineOutlinedStyle()` helpers so `FilledButton` / `OutlinedButton` inside `Row` / `Wrap` toolbars do not inherit `Size.fromHeight(...)` (`width: double.infinity`) from `AppTheme`.
+11. **Companies Full Parity (`companies_screen.dart`, `companies_detail_tabs.dart`, `companies_helpers.dart`, `forms/company_form.dart`)**:
+    - Added Active/Inactive tabs, inline grade (`PATCH /companies/{id}/grade`) & potential (`PATCH /companies/{id}/potential`) editing, bulk selection (activate/deactivate/delete), CSV export (`/companies/export`) & import (`/companies/import?update_existing=...`).
+    - Upgraded Company Detail to 4 tabs including **Contacts** CRUD, **Leads** (`GET/POST /leads`), and **Call Logs** (`GET/POST /follow-ups`).
+    - Enhanced the 2-step Company form with local GST prefix state detection (**Fetch Data**), conditional B2C Monthly Turnover / import fields, `products_interested` string serialization, company lookup (`/companies/lookup`), media upload (`/companies/upload-media`), and inline city creation (`POST /masters/cities`).
+12. **CRM Lead Database, Pipeline Setup & Salesperson Configuration Parity**:
+    - **CRM Lead Database (`crm_leads_screen.dart`, `crm_lead_tabs.dart`, `crm_quotations_tab.dart`, `crm_leads_helpers.dart`, `forms/crm_forms.dart`)**: Added `All Leads`, `Kanban`, `Unassigned` (with reasons), `Team Oversight` (`/crm/team-oversight`, `/crm/daily-work/summary`), and `History` (`/crm/assignment-history`); 5-tab Lead Detail (`Overview`, `Activities`, `Follow-ups`, `Quotations` with versioning/status/PDF/share-activity & `/crm/products/lookup`, and `History` timeline/stage-history); interested products CRUD; CSV import preview/confirm; reassign; follow-up edit & sync-task; and backfill company links.
+    - **CRM Pipeline Setup (`crm_pipelines_screen.dart`, `module_registry.dart`, `crm_leads_screen.dart`, `setup_screens.dart`)**: Replaced generic `MasterListScreen` with dedicated `CrmPipelinesScreen`, `CrmPipelineFormScreen` (**Standard Template (5 stages)** vs **Custom Pipeline** with interactive Draft Stage Builder & validation), and `CrmPipelineStagesScreen` (stage reorder via `PUT .../stages/reorder`, quick **Set Initial**, toggle-active, modal add/edit, guarded delete), plus `CrmPipelineAccess` matching backend permissions.
+    - **Salesperson Configuration (`salesperson_config_screen.dart`, `module_registry.dart`, `crm_leads_screen.dart`, `setup_screens.dart`)**: Replaced basic form/list with `SalespersonConfigScreen` & `SalespersonConfigureScreen`: `SalespersonDistributionAccess` (`crm.distribution.view` vs `crm.distribution.manage`), KPI cards (**Eligible**, **Territories**, **Active Leads**), search + `All | Eligible | Not Eligible` tabs + Department & Territory dropdowns (wildcard-aware), bulk eligibility selection/confirmation (`POST /crm/distribution/salespeople/bulk-eligibility`), rich cards (`ineligibility_reasons`, remaining capacity, lead counts, `All Territories` badge), inactive-user lock guard, `All Territories` vs `Specific Territories` mode with searchable state list, collapsible Advanced Settings, and `PopScope` unsaved-changes guard.
 
 ---
 
 ## Verification Notes
 
-- Verified against static analysis (`flutter analyze --no-fatal-infos`: 0 issues), widget/unit tests (`flutter test`: 44 tests passing), and Android debug build (`flutter build apk --debug`: built cleanly with 0 KGP warnings) in `Mobile_App/`.
+- Verified against static analysis (`flutter analyze --no-fatal-infos --no-pub`: `ANALYZE_EXIT=0`, 0 errors/warnings; only pre-existing Flutter SDK deprecation/style infos) and widget/unit tests (`flutter test --no-pub`: `67` tests passing, `TEST_EXIT=0`) in `Mobile_App/`.
 - Whenever a web sidebar (`../<ERP>/frontend/src/lib/nav.ts`) changes, regenerate mobile menus via `node tool/gen_nav.js` and update this document if new endpoints or architectural components are added.

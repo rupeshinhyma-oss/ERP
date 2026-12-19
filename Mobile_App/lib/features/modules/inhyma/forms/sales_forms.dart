@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/network/api_exception.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/format.dart';
+import '../../../../core/widgets/common.dart';
 import '../../../../core/widgets/form_kit.dart';
 import '../../../../core/widgets/lookup_kit.dart';
 import '../../../../core/widgets/module_widgets.dart';
@@ -480,11 +481,12 @@ class _ProformaFormScreenState extends State<ProformaFormScreen> {
 
 /// Create (`POST /sales/orders`), edit (`PATCH /sales/orders/{id}`), or duplicate a sale order.
 class SaleOrderFormScreen extends StatefulWidget {
-  const SaleOrderFormScreen({super.key, required this.ctx, this.fromPi, this.existing, this.duplicateFrom});
+  const SaleOrderFormScreen({super.key, required this.ctx, this.fromPi, this.existing, this.duplicateFrom, this.gatepassId});
   final ErpContext ctx;
   final Map<String, dynamic>? fromPi;
   final Map<String, dynamic>? existing;
   final Map<String, dynamic>? duplicateFrom;
+  final String? gatepassId;
   @override
   State<SaleOrderFormScreen> createState() => _SaleOrderFormScreenState();
 }
@@ -611,7 +613,20 @@ class _SaleOrderFormScreenState extends State<SaleOrderFormScreen> {
       await widget.ctx.api.patch('/sales/orders/${widget.existing!['id']}', body: body);
     } else {
       body.removeWhere((_, v) => v == null);
-      await widget.ctx.api.post('/sales/orders', body: body);
+      final createdRaw = await widget.ctx.api.post('/sales/orders', body: body);
+      final created = createdRaw is Map ? createdRaw : const {};
+      final gpId = widget.gatepassId;
+      final soNo = '${created['order_no'] ?? ''}'.trim();
+      if (gpId != null && gpId.isNotEmpty && soNo.isNotEmpty) {
+        try {
+          await widget.ctx.api.post('/technician-operations/gatepasses/$gpId/link-so', body: {
+            if (created['id'] != null) 'sale_order_id': '${created['id']}',
+            'sales_order_number': soNo,
+          });
+        } on ApiException {
+          // Linking may be done manually if user only had SO create permission
+        }
+      }
     }
   }
 
@@ -756,7 +771,7 @@ class _DeletedOrdersScreenState extends State<DeletedOrdersScreen> {
             return (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
           },
           builder: (context, list, _) => ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
-            if (list.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No deleted orders'))),
+            if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: 'No deleted orders')),
             for (final o in list)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),

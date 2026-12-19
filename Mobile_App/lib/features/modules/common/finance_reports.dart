@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
 import '../../../core/widgets/date_range_filter.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/simple_list.dart';
 import '../../auth/state/session_state.dart';
+import '../inhyma/technical_tasks_screen.dart';
 
 List<Map<String, dynamic>> _list(dynamic v) => (v is List ? v : const []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
 
@@ -51,7 +53,7 @@ class _ReportBody extends StatelessWidget {
           final (kpis, rows) = data;
           return ListView(physics: const AlwaysScrollableScrollPhysics(), children: [
             kpiStrip(kpis, currency: kpiCurrency),
-            if (rows.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No records'))),
+            if (rows.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText)),
             for (final r in rows) Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 8), child: row(context, r)),
           ]);
         },
@@ -189,25 +191,73 @@ class _CallLogReport extends StatefulWidget {
 }
 
 class _CallLogReportState extends State<_CallLogReport> {
+  static const _callTypes = [
+    '',
+    'Telecall',
+    'Physical Visit',
+    'Completion',
+    'Cancellation',
+    'Reopen / Reassign',
+    'Approver Override',
+    'Payment Collected',
+  ];
+
   DateFilter _dates = const DateFilter(preset: RangePreset.thisMonth);
   String _q = '';
+  String _callType = '';
+  String _createdBy = '';
 
   @override
   Widget build(BuildContext context) => Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
           child: Row(children: [
-            Expanded(child: TextField(decoration: const InputDecoration(hintText: 'Search company, remarks…', prefixIcon: Icon(Icons.search), isDense: true), onSubmitted: (v) => setState(() => _q = v))),
+            Expanded(
+              child: TextField(
+                decoration: const InputDecoration(hintText: 'Search company, remarks…', prefixIcon: Icon(Icons.search), isDense: true),
+                onSubmitted: (v) => setState(() => _q = v),
+              ),
+            ),
             const SizedBox(width: 8),
             DateRangeFilterChip(value: _dates, onChanged: (d) => setState(() => _dates = d)),
           ]),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Row(children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: _callType,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Call type', isDense: true),
+                items: [
+                  for (final ct in _callTypes)
+                    DropdownMenuItem(value: ct, child: Text(ct.isEmpty ? 'All types' : ct, overflow: TextOverflow.ellipsis)),
+                ],
+                onChanged: (v) => setState(() => _callType = v ?? ''),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                decoration: const InputDecoration(labelText: 'Logged by', hintText: 'Name…', isDense: true),
+                onSubmitted: (v) => setState(() => _createdBy = v.trim()),
+              ),
+            ),
+          ]),
+        ),
         Expanded(
           child: _ReportBody(
-            key: ValueKey('$_q|${_dates.toQuery()}'),
+            key: ValueKey('$_q|$_callType|$_createdBy|${_dates.toQuery()}'),
             ctx: widget.ctx,
             load: () async {
-              final d = await widget.ctx.api.get('/technical-tasks/call-log-report', query: {'search': _q, ..._dates.toQuery(), 'page_size': 500});
+              final d = await widget.ctx.api.get('/technical-tasks/call-log-report', query: {
+                if (_q.isNotEmpty) 'search': _q,
+                if (_callType.isNotEmpty) 'call_type': _callType,
+                if (_createdBy.isNotEmpty) 'created_by': _createdBy,
+                ..._dates.toQuery(),
+                'page_size': 500,
+              });
               return (null, _list(d is Map ? (d['items'] ?? d['data']) : d));
             },
             row: (context, r) => RecordCard(
@@ -217,19 +267,40 @@ class _CallLogReportState extends State<_CallLogReport> {
                 MetaLine(Icons.call_outlined, '${pick(r, ['call_type'], '')} · ${pick(r, ['created_by', 'created_by_name'], '')}'),
                 MetaLine(Icons.notes, pick(r, ['remarks'], '')),
               ],
+              onTap: r['task_id'] == null && r['task_number'] == null
+                  ? null
+                  : () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => TechnicalTaskDetailScreen(
+                            ctx: widget.ctx,
+                            id: '${r['task_id'] ?? r['task_number']}',
+                            title: '${r['task_number'] ?? r['task_id']}',
+                          ),
+                        ),
+                      ),
             ),
           ),
         ),
       ]);
 }
 
-class _MonthlySummary extends StatelessWidget {
+class _MonthlySummary extends StatefulWidget {
   const _MonthlySummary({required this.ctx});
   final ErpContext ctx;
 
   @override
+  State<_MonthlySummary> createState() => _MonthlySummaryState();
+}
+
+class _MonthlySummaryState extends State<_MonthlySummary> {
+  int _months = 12;
+
+  @override
   Widget build(BuildContext context) => DetailLoader<Map<String, dynamic>>(
-        load: () async => Map<String, dynamic>.from(await ctx.api.get('/technical-tasks/monthly-summary', query: {'months': 12}) as Map),
+        key: ValueKey('monthly_$_months'),
+        load: () async => Map<String, dynamic>.from(
+          await widget.ctx.api.get('/technical-tasks/monthly-summary', query: {'months': _months}) as Map,
+        ),
         builder: (context, d, _) {
           final months = _list(d['months']);
           final max = months.fold<double>(1, (m, r) => [m, Fmt.num_(r['created']) ?? 0, Fmt.num_(r['completed']) ?? 0].reduce((a, b) => a > b ? a : b));
@@ -239,8 +310,24 @@ class _MonthlySummary extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(child: _tile('Closed', Fmt.qty(d['closed_now']), AppColors.success)),
             ]),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 6, label: Text('6M')),
+                  ButtonSegment(value: 12, label: Text('12M')),
+                  ButtonSegment(value: 24, label: Text('24M')),
+                ],
+                selected: {_months},
+                onSelectionChanged: (s) => setState(() => _months = s.first),
+              ),
+            ),
             const SizedBox(height: 12),
-            for (final m in months)
+            if (months.isEmpty)
+              const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText))
+            else
+              for (final m in months)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

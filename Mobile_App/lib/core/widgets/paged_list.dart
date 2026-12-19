@@ -21,7 +21,7 @@ class PagedList<T> extends StatefulWidget {
     this.filterKey,
     this.searchHint = 'Search',
     this.header,
-    this.emptyTitle = 'Nothing here yet',
+    this.emptyTitle = noDataText,
     this.onSummary,
     this.liveEntities = const {},
   });
@@ -174,7 +174,11 @@ class _PagedListState<T> extends State<PagedList<T>> {
       ]);
     }
     if (_items.isEmpty) {
-      return ListView(children: [const SizedBox(height: 80), EmptyState(icon: Icons.inbox_outlined, title: widget.emptyTitle)]);
+      final detail = (widget.emptyTitle.isEmpty || widget.emptyTitle == noDataText) ? null : widget.emptyTitle;
+      return ListView(children: [
+        const SizedBox(height: 80),
+        EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: detail),
+      ]);
     }
     return ListView.separated(
       controller: _scroll,

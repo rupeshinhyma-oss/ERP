@@ -67,7 +67,7 @@ class _BuyerConsignments extends StatelessWidget {
         body: DetailLoader<List<Map<String, dynamic>>>(
           load: () async => _rows(await ctx.api.get('/inquiries/companies/$buyerId')),
           builder: (context, list, _) => ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
-            if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('No consignments'))),
+            if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: 'No consignments')),
             for (final i in list)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -397,7 +397,7 @@ class _QuotationsState extends State<_Quotations> {
         key: _key,
         load: () async => _rows(await ctx.api.get('/inquiries/items/${widget.item['id']}/quotations')),
         builder: (context, list, _) => ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 96), physics: const AlwaysScrollableScrollPhysics(), children: [
-          if (list.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No quotations yet'))),
+          if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: 'No quotations yet')),
           for (final q in list)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -413,7 +413,7 @@ class _QuotationsState extends State<_Quotations> {
                 footer: canDecide && '${q['status']}' == 'pending'
                     ? Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                         TextButton(onPressed: () => _status(q, 'rejected'), child: const Text('Reject')),
-                        FilledButton.tonal(onPressed: () => _status(q, 'approved'), child: const Text('Approve')),
+                        FilledButton.tonal(style: inlineFilledStyle(), onPressed: () => _status(q, 'approved'), child: const Text('Approve')),
                       ])
                     : null,
               ),

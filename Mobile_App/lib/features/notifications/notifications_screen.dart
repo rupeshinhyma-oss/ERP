@@ -155,7 +155,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
             : items == null
                 ? const Center(child: CircularProgressIndicator())
                 : items.isEmpty
-                    ? ListView(children: const [SizedBox(height: 120), EmptyState(icon: Icons.notifications_none, title: 'No notifications')])
+                    ? ListView(children: const [SizedBox(height: 120), EmptyState(icon: Icons.notifications_none, title: noDataText, message: 'No notifications')])
                     : ListView.separated(
                         itemCount: items.length,
                         separatorBuilder: (_, __) => const Divider(height: 1),

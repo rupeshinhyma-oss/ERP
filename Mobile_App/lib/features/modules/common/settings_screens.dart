@@ -261,7 +261,7 @@ class _NotificationRulesScreenState extends State<NotificationRulesScreen> {
               byModule.putIfAbsent('${r['module'] ?? 'General'}', () => []).add(r);
             }
             return ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
-              if (d.$1.isEmpty) const EmptyState(icon: Icons.notifications_none, title: 'No notification rules'),
+              if (d.$1.isEmpty) const EmptyState(icon: Icons.notifications_none, title: noDataText, message: 'No notification rules'),
               for (final g in byModule.entries) ...[
                 Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 6), child: Text(Fmt.label(g.key), style: const TextStyle(fontWeight: FontWeight.w700))),
                 for (final r in g.value)

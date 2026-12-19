@@ -140,7 +140,7 @@ class _PlanningScreenState extends State<PlanningScreen> {
           key: _key,
           load: () async => rowsOf(await widget.ctx.api.get('/planning/sheets'))..sort((a, b) => ((a['position'] ?? 0) as num).compareTo((b['position'] ?? 0) as num)),
           builder: (context, sheets, _) => sheets.isEmpty
-              ? ListView(children: const [EmptyState(icon: Icons.table_chart_outlined, title: 'No planning sheets yet')])
+              ? ListView(children: const [EmptyState(icon: Icons.table_chart_outlined, title: noDataText, message: 'No planning sheets yet')])
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
                   itemCount: sheets.length,
@@ -378,7 +378,7 @@ class _SheetScreenState extends State<_SheetScreen> {
                             itemBuilder: (context, i) {
                               if (i >= _rows.length) {
                                 return _rows.isEmpty
-                                    ? EmptyState(icon: Icons.inventory_2_outlined, title: 'No items in this sheet', message: _p.columns ? 'Use "Add rows from item source" in the menu.' : null)
+                                    ? EmptyState(icon: Icons.inventory_2_outlined, title: noDataText, message: _p.columns ? 'Use "Add rows from item source" in the menu.' : 'No items in this sheet')
                                     : const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()));
                               }
                               final row = _rows[i];
@@ -794,7 +794,7 @@ class _History extends StatelessWidget {
         body: DetailLoader<List<Map<String, dynamic>>>(
           load: () async => rowsOf(await ctx.api.get(path, query: {'limit': 200})),
           builder: (context, list, _) => list.isEmpty
-              ? ListView(children: const [EmptyState(icon: Icons.history, title: 'No changes yet')])
+              ? ListView(children: const [EmptyState(icon: Icons.history, title: noDataText, message: 'No changes yet')])
               : ListView.separated(
                   padding: const EdgeInsets.all(12),
                   itemCount: list.length,

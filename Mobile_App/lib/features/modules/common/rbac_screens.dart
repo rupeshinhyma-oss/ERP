@@ -278,7 +278,7 @@ class _PlatformRolePermissionsState extends State<_PlatformRolePermissions> {
                   onChanged: !_canEdit || _busy.contains('${p['permission_key']}') ? null : (v) => _set('${p['permission_key']}', v),
                 ),
               ),
-            if (d.$1.isEmpty) const EmptyState(icon: Icons.verified_user_outlined, title: 'No platform permissions defined'),
+            if (d.$1.isEmpty) const EmptyState(icon: Icons.verified_user_outlined, title: noDataText, message: 'No platform permissions defined'),
           ]),
         ),
       );

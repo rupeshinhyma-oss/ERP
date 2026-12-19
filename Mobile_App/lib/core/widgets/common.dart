@@ -46,6 +46,17 @@ class InfoBanner extends StatelessWidget {
       );
 }
 
+/// Standard empty-data text shown across all lists, tables, and reports in the app.
+const noDataText = 'No Data Available';
+
+/// Compact button styles for `Row` / `Wrap` toolbars so they do not inherit
+/// `Size.fromHeight(...)` (`width: double.infinity`) from [AppTheme].
+ButtonStyle inlineFilledStyle({Color? backgroundColor, Color? foregroundColor, Size minimumSize = const Size(0, 40)}) =>
+    FilledButton.styleFrom(backgroundColor: backgroundColor, foregroundColor: foregroundColor, minimumSize: minimumSize);
+
+ButtonStyle inlineOutlinedStyle({Color? foregroundColor, Size minimumSize = const Size(0, 40)}) =>
+    OutlinedButton.styleFrom(foregroundColor: foregroundColor, minimumSize: minimumSize);
+
 class EmptyState extends StatelessWidget {
   const EmptyState({super.key, required this.icon, required this.title, this.message, this.action});
   final IconData icon;

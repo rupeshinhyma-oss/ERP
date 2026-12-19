@@ -19,12 +19,14 @@ import '../modules/inhyma/attendance_screen.dart';
 import '../modules/inhyma/companies_screen.dart';
 import '../modules/inhyma/contacts_extra_screens.dart';
 import '../modules/inhyma/crm_leads_screen.dart';
+import '../modules/inhyma/crm_pipelines_screen.dart';
 import '../modules/inhyma/expenses_screen.dart';
 import '../modules/inhyma/feed_screen.dart';
 import '../modules/inhyma/inquiries_screen.dart';
 import '../modules/inhyma/leave_screen.dart';
 import '../modules/inhyma/payments_screen.dart';
 import '../modules/inhyma/purchases_screen.dart';
+import '../modules/inhyma/salesperson_config_screen.dart';
 import '../modules/inhyma/product_stock_screen.dart';
 import '../modules/inhyma/proforma_screen.dart';
 import '../modules/inhyma/sales_process_screen.dart';
@@ -118,7 +120,7 @@ final Map<String, ModuleBuilder> nativeModules = {
   'yinglima/rbac': (_, ctx, __) => MasterListScreen(ctx: ctx, config: departmentsConfig(ctx)),
   'inhyma/organization': (_, ctx, __) => OrganizationSettingsScreen(ctx: ctx),
   'yinglima/organization': (_, ctx, __) => OrganizationSettingsScreen(ctx: ctx),
-  'inhyma/crm-pipelines': (_, ctx, __) => MasterListScreen(ctx: ctx, config: pipelinesConfig()),
+  'inhyma/crm-pipelines': (_, ctx, __) => CrmPipelinesScreen(ctx: ctx),
   'inhyma/crm-distribution': (_, ctx, __) => SalespersonConfigScreen(ctx: ctx),
   'inhyma/hrms-setup': (_, ctx, __) => HrmsSetupScreen(ctx: ctx),
   'yinglima/planning': (_, ctx, __) => PlanningScreen(ctx: ctx),

@@ -250,7 +250,7 @@ class _PriceDetailState extends State<_PriceDetail> {
             key: _suppliersKey,
             load: () async => rowsOf(await widget.ctx.api.get('/masters/price-list/$_id/suppliers')),
             builder: (context, list, _) => Column(children: [
-              if (list.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('No supplier quotes yet')),
+              if (list.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text(noDataText, style: TextStyle(color: AppColors.slate500))),
               for (final s in list)
                 Card(
                   margin: const EdgeInsets.only(bottom: 8),

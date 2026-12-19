@@ -57,7 +57,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/notifications', builder: (_, __) => const NotificationsScreen()),
       GoRoute(path: '/search', builder: (_, __) => const GlobalSearchScreen()),
       GoRoute(path: '/offline', builder: (_, __) => const OfflineQueueScreen()),
-      GoRoute(path: '/m/:key', builder: (_, st) => ModuleScreen(navKey: st.pathParameters['key'] ?? '')),
+      GoRoute(path: '/m/:key', builder: (_, st) => ModuleScreen(navKey: st.pathParameters['key'] ?? '', query: st.uri.queryParameters)),
     ],
   );
 });

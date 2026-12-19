@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/format.dart';
+import '../../../core/widgets/common.dart';
 import '../../../core/widgets/module_widgets.dart';
 import '../../../core/widgets/paged_list.dart';
 import '../../auth/state/session_state.dart';
@@ -85,7 +86,7 @@ class _Quotes extends StatelessWidget {
             ]),
             Text('Supplier quotes (${quotes.length})', style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            if (quotes.isEmpty) const Text('No supplier quotes yet.', style: TextStyle(color: AppColors.slate500)),
+            if (quotes.isEmpty) const Text(noDataText, style: TextStyle(color: AppColors.slate500)),
             for (final q in quotes)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),

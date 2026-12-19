@@ -131,16 +131,16 @@ tool/gen_nav.js   regenerates the menus from the web sidebars
 
 | Phase | ERP | Module | What works in the app |
 | --- | --- | --- | --- |
-| 1 | Inhyma | Companies | List, search, grade / status / potential filters, full detail, one-tap call & WhatsApp for every contact |
+| 1 | Inhyma | Companies | Active/Inactive tabs, search, full demographic/business/date filters, inline grade & potential edit, bulk activate/deactivate/delete, CSV export & import; 4-tab detail (Overview, Contacts CRUD with call/WhatsApp, Leads, Call Logs); 2-step create/edit with GST prefix state detection, conditional B2C/import fields, media upload & inline city add |
 | 1 | Inhyma | Sales Process | Stage tabs with live counts (same stage permissions as the web, incl. legacy approve/accounts/warehouse queues), search, order-date presets, full order detail: items, charges, billing & dispatch, documents (PO, Tally bill, E-way bill, LR), timeline |
 | 1 | Inhyma | Proforma Invoice | Stage tabs from the configured workflow with counts, search, warehouse filter, full PI detail with items & approvals |
 | 1 | Inhyma | Product Stock | Search, category / sub-category / brand / negative-stock filters, per-warehouse stock incl. transit & ordered, packaging, open orders |
-| 1 | Inhyma | Technical Tasks | Tabs with counts, search, date presets, priority / service / payment filters; detail with call logs & task log; **add call log**; **status updates**: approve & allot technician + visit date, mark completed (with payment collected, amount, Company Acc / Self collect), cancel (remarks mandatory), reopen cancelled tasks |
+| 1 | Inhyma | Technical Tasks | Tabs with live counts, search, sort, date presets, priority / service / payment filters, bulk status update & bulk delete; detail with call logs, task log, record payment, delete; **add call log**; **status updates**: approve & allot technician + visit date, mark completed (with payment collected, amount, Company Acc / Self collect), cancel (remarks mandatory), reopen cancelled tasks |
 
 | 2 | Inhyma | Sales Process — stage changes | Next steps, labels, permissions and "reason required" come from the configured workflow; Sales Confirmed with optional PO photo/PDF, Acc. Confirmed with invoice no/date, Tally bill and E-way bill, Gatepass Created with gatepass no (auto-numbered)/date/handled by, LR with LR no/date/file, cancellations with reason |
 | 2 | Inhyma | Proforma Invoice — stage changes | Same workflow-driven buttons; reason prompt where required |
-| 2 | Inhyma | Tasks | My / all visible tasks, status tabs, priority filter, overdue highlight, detail with assignees, tick subtasks, comments, status change (hold reason / completion notes) |
-| 2 | Inhyma | Lead Database (CRM) | Visible leads with search & status filter, one-tap call/WhatsApp, activities (log call/meeting/WhatsApp/email/note), follow-ups (schedule with date & time, complete, cancel) |
+| 2 | Inhyma | Tasks | Full web parity: My / Department / All / Backlog / Kanban Board / Calendar / Timeline / Recurring Schedules (create, preview, pause, resume, archive, generate, reminders), Quick & Saved filters, Bulk actions, Team Workload & Capacity, Sprints & Templates; Create/Edit with templates, watchers, labels, attachments & initial escalation; Detail tabs with subtasks CRUD + comments/attachments, reactions, comments, activity timeline, dependencies, escalations & approvals, plus deep-links |
+| 2 | Inhyma | Lead Database (CRM) | `All Leads`, `Kanban`, `Unassigned` (with reasons), `Team Oversight`, and `History` tabs; CSV import preview/confirm, reassign, backfill company links; 5-tab Lead Detail (`Overview`, `Activities`, `Follow-ups` with edit & sync-task, `Quotations` with versioning/status/PDF/share-activity, and `History` timeline/stage-history) + interested products CRUD & one-tap call/WhatsApp |
 | 2 | Inhyma | HRMS Attendance | Today card, **GPS punch in / out** (best-of-3 fixes, ≤100 m accuracy as the server requires; geofence & shift policy checked by the server), month calendar with late / irregular marks |
 | 2 | Inhyma | HRMS Leave | Balances, own requests (cancel while pending), apply with server-calculated day count |
 
@@ -148,7 +148,7 @@ tool/gen_nav.js   regenerates the menus from the web sidebars
 | 3 | Inhyma | HRMS Expenses | My claims & approvals queue, status tabs, new claim with bill photo (draft or submit), submit / delete drafts, approve / reject (reason) / reimburse |
 | 3 | Inhyma | HRMS Site Visit | Plan visits, GPS check-in / check-out, optional live tracking (30-second uploads, offline-safe buffer, Android foreground notification) |
 | 3 | Inhyma | Inquiries | Companies → consignments → items, read-only, with CBM / weight / amount totals |
-| 3 | Inhyma | Feed | Announcements with unread dot, reactions, comments, mark-as-read; post when allowed (`feed.create`) |
+| 3 | Inhyma | Feed & Chats | Two tabs: **Announcements** (unread dot, reactions, comments add/edit/delete, department targeting, attachments, readership, post create/edit/delete when `feed.create`) and **Chats** (1:1 Direct Messages with live unread badge, conversation search, start new chat, send/edit/delete messages, attachments, and notification deep-links) |
 
 | 4 | Yinglima | Buyers / Suppliers | Search; grade, status, potential and active filters; country names; full detail with every contact (call, WhatsApp, WeChat id) |
 | 4 | Yinglima | Sale Process | Stage tabs with counts, search, date presets, order detail (items, consignment, container/BL, ports, ETD/ETA, freight, profit %); with `sale_process.approve`: confirm, back to pending, cancel (reason), dispatch (outward stock movement), mark LR |
@@ -164,8 +164,8 @@ tool/gen_nav.js   regenerates the menus from the web sidebars
 | 6 | Inhyma | Stock Adjustment | Stock IN / OUT, purpose and warehouse filters, detail with items (read-only) |
 | 6 | Inhyma | Discount Payments | Pending / completed with counts, search, record a settlement amount |
 
-| 7 | Inhyma | Technician Ops & Wallet | KPIs; technician wallets (cash in hand) with transactions and record collection / deposit / expense; spare-parts gatepasses with parts issued / consumed / returned; warranty list and serial-number check |
-| 7 | Inhyma | Payments | Service-charge KPIs; chargeable tasks with payment pending / collected; opens the task to record the payment |
+| 7 | Inhyma | Technician Ops & Wallet | KPIs; Wallets tab showing **both** live technician wallet balances (cash in hand) and the inline **Wallet Transaction History Ledger** (record collection / deposit / expense); spare-parts gatepasses (create, returns, link SO / draft SO lookup); warranty registry (add, list, validate by serial) |
+| 7 | Inhyma | Payments | Total / Paid / Due KPIs, `All` / `Pending` / `Completed` tabs, Record Payment with receipt upload, Add New Payment (creates chargeable task + optional upfront collection), and bulk delete |
 | 7 | Inhyma | Purchase › Suppliers | Same supplier list / detail as Yinglima (shared /suppliers API) |
 | 7 | Inhyma | Cargo Overview | Pending / cleared / all with counts, shipment dates, forwarder, clearing agent, checklist |
 
@@ -195,12 +195,13 @@ tool/gen_nav.js   regenerates the menus from the web sidebars
 | Setup | Inhyma | Price List | Priced / not-priced filter, prices ex / inc GST with margin, edit standard / minimum price and cost (ex or inc GST), supplier quotes (add, remove) |
 | Setup | Inhyma, Yinglima | Positions; Departments & Permissions | Positions with holders; departments (create, edit, parent, delete except built-in) and the permission switches per department, grouped by module, with "grant all / clear all" |
 | Setup | Inhyma, Yinglima | ERP Settings | Company profile (name, legal name, tax numbers, contact, address, time zone, currency, hours) and logo upload / remove |
-| Setup | Inhyma | CRM setup | Pipeline Setup (pipelines, default pipeline, stages with order / type / first stage, activate) and Salesperson Configuration (receives leads, priority, capacity, territories) |
+| Setup | Inhyma | CRM setup | Dedicated **Pipeline Setup** (`crm_pipelines_screen.dart`: search, `All/Active/Inactive` tabs, stage/lead counts, Standard 5-stage Template vs Custom Draft Stage Builder, set default, toggle active, guarded delete, stage reorder/set-initial/toggle-active/add/edit/delete) and **Salesperson Configuration** (`salesperson_config_screen.dart`: view vs manage RBAC, KPI cards, search + Eligibility/Department/Territory filters, wildcard-aware `All Territories` vs `Specific Territories` editor, `ineligibility_reasons`, remaining capacity, bulk enable/disable with confirmation, inactive-user guard, Advanced Settings & unsaved-changes confirmation) |
 | Setup | Inhyma | HRMS Setup | Leave types (all accrual / carry-forward / rule fields), expense categories and settings, office locations with "use my current location", employee office assignments, tracking defaults, per-employee detailed tracking and return timer — same tab permissions as the web |
 | Setup | Yinglima | Shipment Planning | Sheets (create, rename, group label, duplicate, delete, history); items as a searchable list with organization filter; an item opens as a card of all its columns: edit manual values (text / number / date / Y-N), status colours (red / blue / green / custom tags), notes, item rename / delete / history; add rows from the item source; columns (add, rename, move, status colours, description, delete). Formulas, linked sources and column locks are configured on the web and shown here as they are |
 | Setup | Yinglima | Notification Rules | Turn each event on / off and choose the departments and users who receive it |
 | Setup | ERP_Main | Roles; System Settings | Platform roles (create, edit, activate, delete) with permission switches; the server's running settings (read only, as on the web) |
 | Parity | Inhyma | Extended workflows & reports | Two-step company form + sub-contacts CRUD + duplicate phone check; Agents & Industrial Zones full forms + duplicate checks; standalone Call Log & Follow-Ups report (`/follow-ups`); Local & Import Purchase create/edit + bill upload; Proforma & Sale Order lead-source/salesperson filters + date range; Product Master category/sub-category/brand filters, package dimensions report, universal machine spares view & spec doc/image upload; General Reports Sales Summary tab |
+| Parity | All | Empty states & dark-theme buttons | Standardized `No Data Available` (`noDataText`) empty states across all lists, tabs, tables, and reports, plus `inlineFilledStyle()` / `inlineOutlinedStyle()` helpers preventing full-width button overflows in `Row` / `Wrap` toolbars |
 
 Every menu entry of all three ERPs now has a native screen. A menu entry added to the web later opens the web page, signed in automatically, until it is added here.
 
@@ -220,4 +221,4 @@ opens the web page signed in automatically.
 flutter analyze --no-fatal-infos
 flutter test
 ```
-44 tests covering startup URL validation/env fallback (`startup_config_test.dart`), Inhyma parity widgets & forms (`inhyma_parity_test.dart`), RBAC permission policies, workflows, offline queueing, masters, and utilities.
+67 tests covering startup URL validation/env fallback (`startup_config_test.dart`), Inhyma parity widgets, dark-theme rendering & forms (`inhyma_parity_test.dart` — incl. Feed & Chats, Tasks, Technical Tasks, Payments, Technician Ops & Warranty, Companies, CRM Leads/Quotations, Pipeline Setup, Salesperson Configuration), RBAC permission policies, workflows, offline queueing, masters, and utilities.

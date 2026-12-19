@@ -142,7 +142,7 @@ class _LeaveApprovalsState extends State<_LeaveApprovals> {
           return (d is List ? d : const []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
         },
         builder: (context, list, _) => ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
-          if (list.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No leave requests waiting for you'))),
+          if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: 'No leave requests waiting for you')),
           for (final r in list)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -156,7 +156,7 @@ class _LeaveApprovalsState extends State<_LeaveApprovals> {
                 ],
                 footer: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                   TextButton(style: TextButton.styleFrom(foregroundColor: AppColors.danger), onPressed: () => _act(r, false), child: const Text('Reject')),
-                  FilledButton.tonal(onPressed: () => _act(r, true), child: const Text('Approve')),
+                  FilledButton.tonal(style: inlineFilledStyle(), onPressed: () => _act(r, true), child: const Text('Approve')),
                 ]),
               ),
             ),
@@ -196,7 +196,7 @@ class _RegularizationApprovalsState extends State<_RegularizationApprovals> {
           return (d is List ? d : const []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
         },
         builder: (context, list, _) => ListView(padding: const EdgeInsets.all(12), physics: const AlwaysScrollableScrollPhysics(), children: [
-          if (list.isEmpty) const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No regularization requests waiting for you'))),
+          if (list.isEmpty) const Padding(padding: EdgeInsets.all(24), child: EmptyState(icon: Icons.inbox_outlined, title: noDataText, message: 'No regularization requests waiting for you')),
           for (final r in list)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -209,7 +209,7 @@ class _RegularizationApprovalsState extends State<_RegularizationApprovals> {
                 ],
                 footer: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                   TextButton(style: TextButton.styleFrom(foregroundColor: AppColors.danger), onPressed: () => _act(r, false), child: const Text('Reject')),
-                  FilledButton.tonal(onPressed: () => _act(r, true), child: const Text('Approve')),
+                  FilledButton.tonal(style: inlineFilledStyle(), onPressed: () => _act(r, true), child: const Text('Approve')),
                 ]),
               ),
             ),
