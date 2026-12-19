@@ -584,7 +584,15 @@ Manage complete vendor team directory:
 
 - [ ] Test Strict Duplicate Company Name Blocker: Enter an existing supplier name (e.g. "Test 55"). Verify live red alert banner (⛔) appears beneath field. Click Save and verify submission is strictly blocked, focusing the input field. Verify backend rejects duplicate creates/renames with HTTP 409 Conflict.
 
-- [ ] Test 1-Way Status Lock: Change status to `Existing`, save, edit again and verify `New` cannot be chosen.
+- [ ] Test 1-Way Status Lock: Change status to `Existing`, save, edit again (and check inline table dropdown) and verify neither `New` nor `Select` (`null`) can be chosen to bypass the lock or delete protection.
+
+- [ ] Test N+1 Storm Elimination & Load Speed: Open `/suppliers` with DevTools Network tab open — verify zero individual `GET /masters/.../{id}` storms and zero eager 500-row `/suppliers` or `/masters/products` mount fetches; verify all category/sub-category/product/city names resolve cleanly via shared batch lookups.
+
+- [ ] Test No-Space `+Code` Phone, Alphanumeric WeChat & Visited Toggle: Save a supplier with Calling Number `+8613800138000`, WeChat ID `zhangwei_sales`, and `Visited Factory/Office = Yes` + `Visit Remarks`. Re-open in Edit mode: verify both phone and WeChat are preserved (not wiped), then toggle `Visited Factory/Office` to `No` and save — verify `200 OK` (no `400` error).
+
+- [ ] Test Contact Field Clearing & Salutation Dropdown: Edit an existing supplier contact and clear optional fields (`designation`, `wechat_number`, `email`) — verify `PATCH` clears them cleanly, and verify salutation dropdown displays `—` (empty) and includes `Dr.`.
+
+- [ ] Test Server-Side Sorting & Bulk Actions: Click `COMPANY NAME` header asc/desc and verify `GET /suppliers?sort_by=company_name&sort_order=...` fires; select rows on Page 1 and navigate to Page 2 to confirm `selectedIds` resets cleanly.
 
 - [ ] Verify Active vs. Inactive Tabs & Filter Parity: Confirm default `/suppliers` view displays only active suppliers (44). Confirm clicking the "Inactive Suppliers" tab displays inactive vendors (e.g. `LT1`). Verify `GET /api/v1/suppliers?status=active` returns only active vendors.
 
@@ -726,7 +734,7 @@ Manage complete vendor team directory:
 
 - **Import View:** Dedicated full-page import workflow modeled on Supplier Import via `Imp / Exp ⌵` -> `Import`.
 
-- **Upload Support:** Drag-and-drop or file selector for `.xlsx`, `.xls`, and `.csv` files (up to 5,000 rows, 8 MB).
+- **Upload Support:** Drag-and-drop or file selector for `.xlsx` and `.csv` files (up to 10,000 rows, 20 MB), with per-row PostgreSQL `SAVEPOINT` isolation and client-side pre-chunking in-file company deduplication.
 
 - **Template Download:** Instant `📥 Download Sample CSV Template` button generating sample with all 23 business fields matching `doc/buyerclient.txt`.
 
@@ -767,6 +775,16 @@ Manage complete vendor team directory:
 - [ ] Upload sample file and verify 3-way duplicate check prevents duplicate company names or phone numbers.
 
 - [ ] Master Data Imports: Download sample CSV from each master module (Brands, Categories, Sub-Categories, Buyer Types, Supplier Types, UOM, HSN, Countries, States, Cities, Currencies, Company List), upload directly, and verify all rows import with 100% success and no header/code mismatches.
+
+- [ ] **Buyer Type Filter (No 422):** Open Filter Options, select a Buyer Type (e.g., `Manufacturer`), verify HTTP 200, clean selected label display, accurate filtering, and Reset Filters restoration.
+
+- [ ] **Server-Side Sorting & Lazy Lookups:** Verify initial `/buyers` mount does not fetch `/buyers?page_size=1000`, `/masters/states`, or `/masters/buyer-types`; click `NAME OF COMPANY` header and verify `GET /buyers?...sort_by=company_name&sort_order=asc/desc` executes server-side.
+
+- [ ] **Inline Potential `No -> Yes` Auto-Clear:** Create or edit a buyer with `Potential = No` and a `Potential Reason`, then switch the inline table Potential dropdown to `YES` and verify HTTP 200 (auto-clears `potential_reason` with no 400 error).
+
+- [ ] **Multi-Email Contact & OCC Version Sync:** In Edit Buyer -> Contacts tab, save a contact with multiple comma-separated emails (`a@example.com`, `b@example.com`) and verify HTTP 201; immediately switch back to Profile tab and save a Profile edit without reopening to verify HTTP 200 (zero 409 OCC version conflict).
+
+- [ ] **Existing Status 1-Way Lock & Form Hygiene:** Verify an `Existing` buyer's status dropdown cannot be reverted to `New` or `SELECT` (both inline and in Edit modal), verify `Dr.` is selectable in Title dropdowns, and verify zero React nested `<label>` console warnings when opening Add/Edit Buyer.
 
 
 
