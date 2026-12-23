@@ -40,7 +40,7 @@ import {
   downloadExport,
   toQueryString,
 } from "@/lib/api";
-import { createNameResolver } from "@/lib/nameResolver";
+import { createMasterBatchFetcher, createNameResolver } from "@/lib/nameResolver";
 import { useAuth, useSrNoJump, usePendingGuard, useModalHistorySync } from "@/lib/hooks";
 import { useLiveConnectionStatus } from "@/lib/live/useLive";
 import { useLiveList } from "@/lib/live/useLiveList";
@@ -336,14 +336,15 @@ function SupplierSkeletonRows({
 export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } = {}) {
   const location = useLocation();
   const { hasPermission } = useAuth();
-  const canCreate = hasPermission("supplier.create");
-  const canUpdate = hasPermission("supplier.update");
-  const canDelete = hasPermission("supplier.delete");
-  const canExport = hasPermission("supplier.export");
-  const canImport = hasPermission("supplier.import");
-  const canBulkAction = hasPermission("supplier.bulk_action");
-  const canEditGrade = hasPermission("supplier.grade_edit");
-  const canEditPotential = hasPermission("supplier.potential_edit");
+  const canManageAll = hasPermission("supplier.manage");
+  const canCreate = canManageAll || hasPermission("supplier.create");
+  const canUpdate = canManageAll || hasPermission("supplier.update");
+  const canDelete = canManageAll || hasPermission("supplier.delete");
+  const canExport = canManageAll || hasPermission("supplier.export");
+  const canImport = canManageAll || hasPermission("supplier.import");
+  const canBulkAction = canManageAll || hasPermission("supplier.bulk_action");
+  const canEditGrade = canManageAll || hasPermission("supplier.grade_edit");
+  const canEditPotential = canManageAll || hasPermission("supplier.potential_edit");
 
   const [rows, setRows] = useState<Supplier[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | undefined>();
@@ -443,8 +444,13 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   const { isPending: isRowActionPending, guard: guardRowAction } = usePendingGuard<string>();
   const [alertPopup, setAlertPopup] = useState<{ title: string; message: string } | null>(null);
   const [drawerSupplier, setDrawerSupplier] = useState<Supplier | null>(null);
-  // Column freezing removed per user request
-  const displayOrder = useMemo(() => Array.from({ length: 10 }, (_, i) => i), []);
+  const displayOrder = useMemo(() => {
+    return Array.from({ length: 10 }, (_, i) => i).filter((idx) => {
+      if (idx === 0 && !canBulkAction) return false;
+      if (idx === 9 && !canUpdate) return false;
+      return true;
+    });
+  }, [canBulkAction, canUpdate]);
 
   useEffect(() => {
     try {
@@ -546,9 +552,10 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   async function resolveCountryPhoneCode(countryId: string | null): Promise<string> {
     if (!countryId) return "+86";
     try {
-      const { data } = await apiGet<{ phone_code?: string }>(`/masters/countries/${countryId}`);
-      if (data?.phone_code) {
-        const rawCode = data.phone_code.trim().replace(/^\+/, "");
+      const { data } = await apiGet<Array<{ id: string; name: string; phone_code?: string | null }>>("/masters/countries/lookup");
+      const matched = (data || []).find((c) => c.id === countryId);
+      if (matched?.phone_code) {
+        const rawCode = matched.phone_code.trim().replace(/^\+/, "");
         return `+${rawCode}`;
       }
     } catch {
@@ -595,25 +602,9 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
 
   const fetchChinaId = useCallback(async (): Promise<string | null> => {
     try {
-      const { data } = await apiGet<{ id: string; name: string }[]>(
-        "/masters/countries" +
-        toQueryString({
-          search: "China",
-          page: 1,
-          page_size: 20,
-          sort_order: "asc",
-          status: "active",
-        })
-      );
-      const china = (data || []).find((c) => c.name.toLowerCase().includes("china"));
+      const { data: lookupData } = await apiGet<{ id: string; name: string }[]>("/masters/countries/lookup");
+      const china = (lookupData || []).find((c) => c.name.toLowerCase().includes("china"));
       if (china) return china.id;
-
-      // Fallback: list all countries
-      const { data: allData } = await apiGet<{ id: string; name: string }[]>(
-        "/masters/countries" + toQueryString({ page: 1, page_size: 250, sort_order: "asc", status: "active" })
-      );
-      const foundInAll = (allData || []).find((c) => c.name.toLowerCase().includes("china"));
-      if (foundInAll) return foundInAll.id;
     } catch (err) {
       console.error("Failed to fetch China ID:", err);
     }
@@ -648,10 +639,13 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
       return;
     }
     let cancelled = false;
-    apiGet<{ phone_code?: string | null }>(`/masters/countries/${contactCountryId}`)
+    apiGet<Array<{ id: string; name: string; phone_code?: string | null }>>("/masters/countries/lookup")
       .then(({ data }) => {
         if (!cancelled) {
-          const code = data.phone_code ? (data.phone_code.startsWith("+") ? data.phone_code : `+${data.phone_code}`) : "";
+          const matched = (data || []).find((c) => c.id === contactCountryId);
+          const code = matched?.phone_code
+            ? (matched.phone_code.startsWith("+") ? matched.phone_code : `+${matched.phone_code}`)
+            : "";
           setContactPhoneCode(code);
         }
       })
@@ -682,85 +676,15 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
     }
   };
 
-  /* --- Bounded name resolver with fast batch lookup and global memory cache --- */
+  /* --- Bounded name resolver with persistent batch lookup and global memory cache --- */
   const resolver = useMemo(() => {
-    const loadedBatchEndpoints = new Set<string>();
-
-    const fetchNamesBatch = async (
-      apiBase: string,
-      ids: string[],
-      labelFn?: (d: Record<string, unknown>) => string
-    ): Promise<[string, string][]> => {
-      const results: [string, string][] = [];
-
-      // 1. Bulk-load the master endpoint on first encounter (1 single request for up to 250 records)
-      if (!loadedBatchEndpoints.has(apiBase)) {
-        loadedBatchEndpoints.add(apiBase);
-        try {
-          let data: Record<string, unknown>[] | undefined;
-          try {
-            const lookupRes = await apiGet<Record<string, unknown>[]>(`${apiBase}/lookup`);
-            if (Array.isArray(lookupRes?.data)) {
-              data = lookupRes.data;
-            }
-          } catch {
-            /* fall back to standard list endpoint */
-          }
-
-          if (!data) {
-            const listRes = await apiGet<Record<string, unknown>[]>(
-              `${apiBase}${toQueryString({ page: 1, page_size: 250, sort_order: "asc" })}`
-            );
-            if (Array.isArray(listRes?.data)) {
-              data = listRes.data;
-            }
-          }
-
-          if (Array.isArray(data)) {
-            for (const item of data) {
-              const itemId = String(item.id || "");
-              const itemLabel = labelFn ? labelFn(item) : String(item.name || item.code || "");
-              if (itemId && itemLabel) {
-                results.push([itemId, itemLabel]);
-              }
-            }
-          }
-        } catch {
-          // If bulk load fails, fallback to individual resolution
-        }
-      }
-
-      // 2. Resolve any specific requested ID not present in the batch load
-      const foundMap = new Map(results);
-      const missingIds = ids.filter((id) => !foundMap.has(id));
-
-      if (missingIds.length > 0) {
-        const individual = await Promise.all(
-          missingIds.map(async (id): Promise<[string, string | null]> => {
-            try {
-              const { data } = await apiGet<Record<string, unknown>>(`${apiBase}/${id}`);
-              return [id, labelFn ? labelFn(data) : (data.name as string)];
-            } catch {
-              return [id, null];
-            }
-          })
-        );
-        for (const [id, label] of individual) {
-          if (label) results.push([id, label]);
-        }
-      }
-
-      return results;
-    };
-
     return createNameResolver({
-      countries: (ids) => fetchNamesBatch("/masters/countries", ids),
-      states: (ids) => fetchNamesBatch("/masters/states", ids),
-      cities: (ids) => fetchNamesBatch("/masters/cities", ids),
-      categories: (ids) => fetchNamesBatch("/masters/product-categories", ids),
-      subCategories: (ids) => fetchNamesBatch("/masters/product-sub-categories", ids),
-      products: (ids) =>
-        fetchNamesBatch("/masters/products", ids, (d) => d.product_name as string),
+      countries: createMasterBatchFetcher("/masters/countries"),
+      states: createMasterBatchFetcher("/masters/states"),
+      cities: createMasterBatchFetcher("/masters/cities"),
+      categories: createMasterBatchFetcher("/masters/product-categories"),
+      subCategories: createMasterBatchFetcher("/masters/product-sub-categories"),
+      products: createMasterBatchFetcher("/masters/products", (d) => (d.product_name ?? d.name ?? "") as string),
     });
   }, []);
 
@@ -1288,10 +1212,10 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   }
 
   useEffect(() => {
-    if (defaultAdd || location.pathname.includes("/suppliers/add")) {
+    if ((defaultAdd || location.pathname.includes("/suppliers/add")) && canCreate) {
       openModal(null, "full");
     }
-  }, [defaultAdd, location.pathname]);
+  }, [defaultAdd, location.pathname, canCreate]);
 
   function buildPayload() {
     const emails = form.emails || [];
@@ -1762,7 +1686,7 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
   /* ------------------------------------------------------------------------- */
   /* RENDER: DEDICATED FULL-PAGE IMPORT SUPPLIERS VIEW                         */
   /* ------------------------------------------------------------------------- */
-  if (isImportPageOpen) {
+  if (isImportPageOpen && canImport) {
     return (
       <AppShell activeKey="purchase-suppliers" pageClassName="page-suppliers">
         <main className="page">
@@ -3404,8 +3328,8 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
               {canBulkAction && (
                 <BulkActionsDropdown
                   selectedCount={selectedIds.length}
-                  onBulkActivate={canUpdate && statusTab === "inactive" ? handleBulkActivate : undefined}
-                  onBulkDeactivate={canUpdate && statusTab === "active" ? handleBulkDeactivate : undefined}
+                  onBulkActivate={statusTab === "inactive" ? handleBulkActivate : undefined}
+                  onBulkDeactivate={statusTab === "active" ? handleBulkDeactivate : undefined}
                   onBulkDelete={canDelete ? handleBulkDelete : undefined}
                 />
               )}
@@ -3812,7 +3736,7 @@ export function SuppliersPage({ defaultAdd = false }: { defaultAdd?: boolean } =
                   {loading ? (
                     <SupplierSkeletonRows count={8} displayOrder={displayOrder} getFreezeStyle={getFreezeStyle} />
                   ) : sortedRows.length === 0 ? (
-                    <TableMessageRow colSpan={10}>No Data</TableMessageRow>
+                    <TableMessageRow colSpan={displayOrder.length}>No Data</TableMessageRow>
                   ) : (
                     sortedRows.map((s) => (
                       <tr key={s.id}>

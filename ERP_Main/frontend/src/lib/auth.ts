@@ -65,8 +65,9 @@ export const Auth = {
   },
 
   isExpired(): boolean {
-    // Sessions never expire automatically - they only end when user explicitly logs out.
-    return false;
+    const expiresAt = this.getExpiresAt();
+    if (!expiresAt) return false;
+    return expiresAt.getTime() <= Date.now();
   },
 
   getProfile(): CurrentUser | null {
@@ -152,6 +153,12 @@ export const Auth = {
     notifyExpiry();
   },
 
+  /** Swap in a renewed access token (same login, same session id) without touching the profile. */
+  replaceAccessToken(token: string, expiresAt?: string | null): void {
+    localStorage.setItem(ACCESS_TOKEN_KEY, token);
+    if (expiresAt) localStorage.setItem(EXPIRES_AT_KEY, expiresAt);
+  },
+
   clear(): void {
     localStorage.removeItem(ACCESS_TOKEN_KEY);
     localStorage.removeItem(PROFILE_KEY);
@@ -202,7 +209,11 @@ export const Auth = {
     if (admin && admin.is_active) {
       if (admin.role === "SUPER_ADMIN") return true;
       if (admin.role === "PLATFORM_ADMIN") {
-        return permissionKey.startsWith("platform.user.") || permissionKey === "platform.audit.view";
+        return (
+          permissionKey.startsWith("platform.user.") ||
+          permissionKey === "platform.audit.view" ||
+          permissionKey === "platform.settings.view"
+        );
       }
       if (admin.role === "OPERATOR") {
         return (permissionKey.startsWith("platform.user.") && permissionKey !== "platform.user.disable") || permissionKey === "platform.audit.view";
@@ -222,7 +233,11 @@ export const Auth = {
       }
       if (role === "PLATFORM_SUPER_ADMIN" || role === "SUPER_ADMIN") return true;
       if (role === "PLATFORM_ADMIN") {
-        return permissionKey.startsWith("platform.user.") || permissionKey === "platform.audit.view";
+        return (
+          permissionKey.startsWith("platform.user.") ||
+          permissionKey === "platform.audit.view" ||
+          permissionKey === "platform.settings.view"
+        );
       }
       if (role === "PLATFORM_OPERATOR") {
         return (permissionKey.startsWith("platform.user.") && permissionKey !== "platform.user.disable") || permissionKey === "platform.audit.view";

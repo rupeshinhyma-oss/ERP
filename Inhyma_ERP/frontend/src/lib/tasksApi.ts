@@ -12,6 +12,7 @@ import type {
   MiniSubtaskInput,
   SprintStatus,
   TaskAttachment,
+  TaskAssignmentHistory,
   TaskBulkActionRequest,
   TaskComment,
   TaskDependency,
@@ -43,7 +44,7 @@ import type {
 } from "@/types/tasks";
 
 export interface TaskQueryParams {
-  view?: "all" | "my" | "kanban" | "calendar" | "department" | "organization";
+  view?: "all" | "my" | "history" | "my_history" | "kanban" | "calendar" | "department";
   status?: TaskStatus;
   priority?: TaskPriority;
   issue_type?: IssueType | string;
@@ -140,6 +141,7 @@ export async function updateTask(
     hold_until?: string | null;
     start_date?: string | null;
     due_date?: string | null;
+    version?: number;
   }
 ): Promise<TaskDetail> {
   const res = await apiPatch<TaskDetail>(`/tasks/${id}`, payload);
@@ -560,7 +562,7 @@ export async function toggleCommentReaction(
 
 export async function submitTaskForApproval(
   taskId: string,
-  payload: { approver_id?: string; notes?: string } = {}
+  payload: { approver_id: string; notes?: string }
 ): Promise<TaskDetail> {
   const res = await apiPost<TaskDetail>(`/tasks/${taskId}/submit-approval`, payload);
   return res.data!;
@@ -568,9 +570,13 @@ export async function submitTaskForApproval(
 
 export async function actionTaskApproval(
   taskId: string,
-  payload: { action: "APPROVE" | "REJECT"; notes?: string }
+  payload: { approved: boolean; notes?: string } | { action: "APPROVE" | "REJECT"; notes?: string }
 ): Promise<TaskDetail> {
-  const res = await apiPost<TaskDetail>(`/tasks/${taskId}/action-approval`, payload);
+  const body =
+    "approved" in payload
+      ? { approved: payload.approved, notes: payload.notes }
+      : { approved: payload.action === "APPROVE", notes: payload.notes };
+  const res = await apiPost<TaskDetail>(`/tasks/${taskId}/action-approval`, body);
   return res.data!;
 }
 
@@ -608,6 +614,11 @@ export async function fetchRecurringSchedules(params?: {
 export async function getRecurringSchedule(scheduleId: string): Promise<TaskRecurringSchedule> {
   const res = await apiGet<TaskRecurringSchedule>(`/tasks/recurring/schedules/${scheduleId}`);
   return res.data!;
+}
+
+export async function fetchRecurringScheduleHistory(scheduleId: string): Promise<TaskAssignmentHistory[]> {
+  const res = await apiGet<TaskAssignmentHistory[]>(`/tasks/recurring/schedules/${scheduleId}/history`);
+  return res.data || [];
 }
 
 export async function createRecurringSchedule(
@@ -751,6 +762,7 @@ export const tasksApi = {
   fetchCapacityView,
   fetchRecurringSchedules,
   getRecurringSchedule,
+  fetchRecurringScheduleHistory,
   createRecurringSchedule,
   updateRecurringSchedule,
   deleteRecurringSchedule,

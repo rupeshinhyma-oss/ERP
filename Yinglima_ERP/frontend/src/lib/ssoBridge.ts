@@ -8,7 +8,7 @@
 
 import { Auth } from "./auth";
 import { apiPost } from "./api";
-import { clearEcosystemCookie, getEcosystemCookie, isExplicitlyLoggedOut, setEcosystemCookie, type EcosystemSessionData, verifyCentralEcosystemSession } from "./ecosystemSession";
+import { clearEcosystemCookie, getEcosystemCookie, isExplicitlyLoggedOut, requestEcosystemExchangeCode, setEcosystemCookie, type EcosystemSessionData, verifyCentralEcosystemSession } from "./ecosystemSession";
 
 import type { TokenPair } from "@/types";
 
@@ -17,6 +17,7 @@ export interface SsoHandoverPayload {
   user: string;
   email: string;
   session_id?: string;
+  exchange_code?: string;
   allowed_erps?: string[];
   ts: number;
   sig: string;
@@ -166,7 +167,7 @@ export const ECOSYSTEM_ERPS = getEcosystemErps();
  * Creates an SSO handover URL for switching to another ERP or Global Control Panel.
  * Carries the unified session_id across origins.
  */
-export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string): string {
+export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string, exchangeCode?: string | null): string {
   const safeBaseUrl = sanitizeEnvMatchedUrl(targetBaseUrl);
   if (!safeBaseUrl) return "#";
 
@@ -186,16 +187,21 @@ export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string)
     ts: Date.now(),
     sig: SSO_SIGNATURE,
   };
+  if (exchangeCode) {
+    payload.exchange_code = exchangeCode;
+  }
 
   try {
     const url = new URL(safeBaseUrl, window.location.origin);
     if (targetPath) {
       url.pathname = targetPath;
     }
-    url.searchParams.set("sso_handover", btoa(JSON.stringify(payload)));
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
+    hashParams.set("sso_handover", btoa(JSON.stringify(payload)));
+    url.hash = hashParams.toString();
     return url.toString();
   } catch {
-    const separator = safeBaseUrl.includes("?") ? "&" : "?";
+    const separator = safeBaseUrl.includes("#") ? "&" : "#";
     return `${safeBaseUrl}${separator}sso_handover=${encodeURIComponent(btoa(JSON.stringify(payload)))}`;
   }
 }
@@ -203,6 +209,7 @@ export function createSsoHandoverUrl(targetBaseUrl: string, targetPath?: string)
 /** The parts of a central (ERP_Main) session that routing needs. */
 export interface CentralSessionLike {
   session_id?: string;
+  exchange_code?: string;
   email?: string;
   display_name?: string;
   role?: string;
@@ -233,7 +240,7 @@ export function erpUrlFor(key: string, s?: CentralSessionLike | null): string {
 export function createSsoHandoverUrlFromSession(targetBaseUrl: string, s: CentralSessionLike): string {
   const safeBaseUrl = sanitizeEnvMatchedUrl(targetBaseUrl);
   if (!safeBaseUrl || !s.session_id) return "#";
-  const payload = {
+  const payload: Record<string, unknown> = {
     role: s.role || "global_user",
     user: s.display_name || s.email || "",
     email: s.email || "",
@@ -242,8 +249,13 @@ export function createSsoHandoverUrlFromSession(targetBaseUrl: string, s: Centra
     ts: Date.now(),
     sig: SSO_SIGNATURE,
   };
+  if (s.exchange_code) {
+    payload.exchange_code = s.exchange_code;
+  }
   const url = new URL(safeBaseUrl, window.location.origin);
-  url.searchParams.set("sso_handover", btoa(JSON.stringify(payload)));
+  const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
+  hashParams.set("sso_handover", btoa(JSON.stringify(payload)));
+  url.hash = hashParams.toString();
   return url.toString();
 }
 
@@ -343,10 +355,21 @@ export async function enforceCentralLanding(thisErpKey: string): Promise<"ok" | 
 type HandoverResult = "logged-in" | "already-logged-in" | "not-logged-in";
 let handoverInFlight: Promise<HandoverResult> | null = null;
 
+export function hasSsoHandoverInLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    if (hashParams.has("sso_handover")) return true;
+    return new URLSearchParams(window.location.search).has("sso_handover");
+  } catch {
+    return false;
+  }
+}
+
 export function processIncomingSsoHandover(): Promise<HandoverResult> {
   if (!handoverInFlight) {
     try {
-      if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover")) {
+      if (hasSsoHandoverInLocation()) {
         sessionStorage.setItem("ihm_handover_pending", "1");
       }
     } catch {
@@ -373,8 +396,9 @@ export function resetIncomingSsoHandoverForTests(): void {
 
 async function runIncomingSsoHandover(): Promise<HandoverResult> {
   if (typeof window === "undefined") return "not-logged-in";
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const urlParams = new URLSearchParams(window.location.search);
-  const token = urlParams.get("sso_handover");
+  const token = hashParams.get("sso_handover") || urlParams.get("sso_handover");
 
   let hasValidToken = false;
   let targetSessionId: string | undefined;
@@ -382,12 +406,14 @@ async function runIncomingSsoHandover(): Promise<HandoverResult> {
   let targetEmail = "admin@example.com";
   let allowedErps = ["*"];
 
-  // 1. Process URL Token if present
+  // 1. Process URL Token if present (prefer hash fragment; fallback to legacy query param)
   if (token) {
     if (typeof window !== "undefined") {
+      hashParams.delete("sso_handover");
       urlParams.delete("sso_handover");
       const newQuery = urlParams.toString() ? `?${urlParams.toString()}` : "";
-      window.history.replaceState(null, "", `${window.location.pathname}${newQuery}${window.location.hash}`);
+      const newHash = hashParams.toString() ? `#${hashParams.toString()}` : "";
+      window.history.replaceState(null, "", `${window.location.pathname}${newQuery}${newHash}`);
     }
     try {
       const json = atob(token);
@@ -566,7 +592,9 @@ async function runIncomingSsoHandover(): Promise<HandoverResult> {
     const transient = status === undefined || status >= 500;
     if (!transient) Auth.clear();
     const failureReason = String((err as { message?: string })?.message || "").trim();
-    const accountProblem = /no account exists|deleted or disabled in this erp|account is not active|must explicitly grant access/i.test(failureReason);
+    // A refused sign-in check is a configuration problem, not an ended session: show the reason, keep the session.
+
+    const accountProblem = /no account exists|deleted or disabled in this erp|account is not active|must explicitly grant access|refused this ERP's sign-in check/i.test(failureReason);
     const centralSessionEnded = status === 401 && !accountProblem;
 
     let notice: string;
@@ -620,6 +648,19 @@ export type SwitchPlan = { ok: true; url: string } | { ok: false; message: strin
  * Check BEFORE leaving the page that a switch can work: the address must be configured for this environment,
  * the sign-in must be a central session, and that session must not have ended.
  */
+async function obtainSwitchExchangeCode(sid: string): Promise<string | null> {
+  const directCode = await requestEcosystemExchangeCode(sid);
+  if (directCode) return directCode;
+  if (!Auth.isLoggedIn()) return null;
+  try {
+    const res = await apiPost<{ exchange_code?: string | null }>("/auth/ecosystem-exchange-code", { session_id: sid });
+    const code = res?.data?.exchange_code;
+    return typeof code === "string" && code ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function planSwitch(targetBaseUrl: string, targetPath?: string): Promise<SwitchPlan> {
   const safeBaseUrl = sanitizeEnvMatchedUrl(targetBaseUrl);
   if (!safeBaseUrl) {
@@ -636,9 +677,10 @@ export async function planSwitch(targetBaseUrl: string, targetPath?: string): Pr
   if (state.revoked === true) {
     return { ok: false, sessionEnded: true, message: "Your session has ended. Please sign in again." };
   }
+  const exchangeCode = await obtainSwitchExchangeCode(sid);
   let url = "";
   try {
-    url = createSsoHandoverUrl(safeBaseUrl, targetPath);
+    url = createSsoHandoverUrl(safeBaseUrl, targetPath, exchangeCode);
   } catch {
     url = "";
   }

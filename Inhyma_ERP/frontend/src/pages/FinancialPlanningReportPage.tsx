@@ -2,7 +2,7 @@
  * Financial Planning Report Page.
  *
  * Route: /reports/financial-planning (aliases: /financial-planning-report, /financial-planning-report/list, /finance-planning-report/list)
- * Sidebar Section: REPORTS (permission: report.view)
+ * Sidebar Section: REPORTS (permission: financial_planning.view)
  *
  * Live 3-Module Stage Wiring (GET /api/v1/financial-planning):
  * 1. Import Purchase (`import_purchases`):
@@ -26,9 +26,11 @@ import { DatePicker } from "@/components/DatePicker";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { Pagination } from "@/components/Pagination";
 import { SortHeader } from "@/components/SortHeader";
+import { TableSkeletonRows } from "@/components/Skeleton";
 import { Modal } from "@/components/ui";
 import { apiGet, apiPatch, apiPost, apiPostMultipart, errorMessage, isAbortError } from "@/lib/api";
 import { Auth } from "@/lib/auth";
+import { useAuth } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
 import type { PaginationMeta } from "@/types";
 
@@ -78,22 +80,14 @@ export interface FinancialPlanningRecord {
 
 interface FinancialPlanningListResponse {
   items: FinancialPlanningRecord[];
+  usd_to_inr_rate?: number;
   payment_terms_options?: string[];
 }
 
 export interface FinancialPlanningReportPageProps {
   initialRecords?: FinancialPlanningRecord[];
+  usdToInrRate?: number;
 }
-
-const DEFAULT_PAYMENT_TERMS_OPTIONS = [
-  "100% Advance",
-  "CAD",
-  "30 Days Credit",
-  "45 Days Credit",
-  "60 Days Credit",
-  "90 Days Credit",
-  "LC",
-];
 
 const PAYMENT_MODES = [
   "Bank Transfer / NEFT / RTGS",
@@ -250,13 +244,71 @@ type SortKey =
 
 export function FinancialPlanningReportPage({
   initialRecords,
+  usdToInrRate: initialUsdToInrRate,
 }: FinancialPlanningReportPageProps = {}) {
   const showToast = useToast();
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const isPropControlled = initialRecords !== undefined;
+  const { profile, isSuperAdmin } = useAuth();
+
+  const fpAccess = useMemo(() => {
+    if (!profile || isSuperAdmin) {
+      return {
+        canViewPending: true,
+        canViewCleared: true,
+        canExport: true,
+        canUpdateTerms: true,
+        canRecordPayment: true,
+        canAttachInvoice: true,
+      };
+    }
+    const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
+    const has = (code: string) => perms.includes(code);
+    const hasAnyGranularFp =
+      has("financial_planning.view") ||
+      has("financial_planning.cleared.view") ||
+      has("financial_planning.export") ||
+      has("financial_planning.update_terms") ||
+      has("financial_planning.record_payment") ||
+      has("financial_planning.attach_invoice") ||
+      has("financial_planning.manage");
+    const legacyRead =
+      !hasAnyGranularFp &&
+      (has("purchase.view") ||
+        has("importpurchase.view") ||
+        has("importpurchase.manage") ||
+        has("localpurchase.view") ||
+        has("localpurchase.manage") ||
+        has("saleorder.view") ||
+        has("saleorder.accounts") ||
+        has("saleorder.approve") ||
+        has("saleorder.manage"));
+    const legacyWrite =
+      !hasAnyGranularFp &&
+      (has("importpurchase.update") ||
+        has("importpurchase.manage") ||
+        has("localpurchase.update") ||
+        has("localpurchase.manage") ||
+        has("purchase.update") ||
+        has("saleorder.accounts") ||
+        has("saleorder.update") ||
+        has("saleorder.approve"));
+    const canManage = has("financial_planning.manage");
+    return {
+      canViewPending: canManage || has("financial_planning.view") || legacyRead,
+      canViewCleared: canManage || has("financial_planning.cleared.view") || legacyRead,
+      canExport: canManage || has("financial_planning.export") || legacyWrite,
+      canUpdateTerms: canManage || has("financial_planning.update_terms") || legacyWrite,
+      canRecordPayment: canManage || has("financial_planning.record_payment") || legacyWrite,
+      canAttachInvoice: canManage || has("financial_planning.attach_invoice") || legacyWrite,
+    };
+  }, [profile, isSuperAdmin]);
 
   const [records, setRecords] = useState<FinancialPlanningRecord[]>(() => initialRecords ?? []);
+  const [usdToInrRate, setUsdToInrRate] = useState<number>(() =>
+    initialUsdToInrRate && initialUsdToInrRate > 0 ? initialUsdToInrRate : 85,
+  );
   const [serverPaymentTerms, setServerPaymentTerms] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -267,6 +319,12 @@ export function FinancialPlanningReportPage({
     }
   }, [initialRecords]);
 
+  useEffect(() => {
+    if (initialUsdToInrRate && initialUsdToInrRate > 0) {
+      setUsdToInrRate(initialUsdToInrRate);
+    }
+  }, [initialUsdToInrRate]);
+
   const fetchReport = useCallback(
     async (signal?: AbortSignal) => {
       if (isPropControlled) return;
@@ -276,6 +334,10 @@ export function FinancialPlanningReportPage({
         if (signal?.aborted) return;
         if (res?.data) {
           setRecords(Array.isArray(res.data.items) ? res.data.items : []);
+          const rate = Number(res.data.usd_to_inr_rate);
+          if (Number.isFinite(rate) && rate > 0) {
+            setUsdToInrRate(rate);
+          }
           if (Array.isArray(res.data.payment_terms_options)) {
             setServerPaymentTerms(res.data.payment_terms_options);
           }
@@ -445,7 +507,7 @@ export function FinancialPlanningReportPage({
   }, [openActionRowId, closeActionMenu]);
 
   const paymentTermsOptions = useMemo(() => {
-    const set = new Set<string>(DEFAULT_PAYMENT_TERMS_OPTIONS);
+    const set = new Set<string>();
     for (const term of serverPaymentTerms) {
       const clean = (term || "").trim();
       if (clean) set.add(clean);
@@ -500,6 +562,10 @@ export function FinancialPlanningReportPage({
     const q = searchQuery.trim().toLowerCase();
 
     return records.filter((rec) => {
+      const isCleared = rec.status === "Cleared";
+      if (isCleared && !fpAccess.canViewCleared) return false;
+      if (!isCleared && !fpAccess.canViewPending) return false;
+
       const rowCurrency = normalizeCurrency(rec.currency);
       const displayParty = normalizePartyDisplayName(rec);
       const sourceText = resolveSourceDisplay(rec) || "";
@@ -546,18 +612,19 @@ export function FinancialPlanningReportPage({
 
       return true;
     });
-  }, [records, appliedFilters, searchQuery]);
+  }, [records, appliedFilters, searchQuery, fpAccess.canViewPending, fpAccess.canViewCleared]);
 
-  // Dual-Currency KPI Aggregations: Rupees (INR default) + USD ($)
+  // Dual-Currency KPI Aggregations: combined across ALL rows converted using live USD -> INR rate
+  const effectiveRate = usdToInrRate > 0 ? usdToInrRate : 85;
   const kpis = useMemo(() => {
-    let inrAll = 0;
-    let inrPaid = 0;
-    let inrBalance = 0;
+    let inrNativeAll = 0;
+    let inrNativePaid = 0;
+    let inrNativeBalance = 0;
     let inrCount = 0;
 
-    let usdAll = 0;
-    let usdPaid = 0;
-    let usdBalance = 0;
+    let usdNativeAll = 0;
+    let usdNativePaid = 0;
+    let usdNativeBalance = 0;
     let usdCount = 0;
 
     for (const rec of baseFilteredRecords) {
@@ -567,17 +634,25 @@ export function FinancialPlanningReportPage({
       const balance = computeBalance(rec);
 
       if (curr === "USD") {
-        usdAll += total;
-        usdPaid += paid;
-        usdBalance += balance;
+        usdNativeAll += total;
+        usdNativePaid += paid;
+        usdNativeBalance += balance;
         usdCount += 1;
       } else {
-        inrAll += total;
-        inrPaid += paid;
-        inrBalance += balance;
+        inrNativeAll += total;
+        inrNativePaid += paid;
+        inrNativeBalance += balance;
         inrCount += 1;
       }
     }
+
+    const totalCount = inrCount + usdCount;
+    const inrAll = Number((inrNativeAll + usdNativeAll * effectiveRate).toFixed(2));
+    const inrPaid = Number((inrNativePaid + usdNativePaid * effectiveRate).toFixed(2));
+    const inrBalance = Number((inrNativeBalance + usdNativeBalance * effectiveRate).toFixed(2));
+    const usdAll = Number((usdNativeAll + inrNativeAll / effectiveRate).toFixed(2));
+    const usdPaid = Number((usdNativePaid + inrNativePaid / effectiveRate).toFixed(2));
+    const usdBalance = Number((usdNativeBalance + inrNativeBalance / effectiveRate).toFixed(2));
 
     return {
       inrAll,
@@ -588,8 +663,9 @@ export function FinancialPlanningReportPage({
       usdPaid,
       usdBalance,
       usdCount,
+      totalCount,
     };
-  }, [baseFilteredRecords]);
+  }, [baseFilteredRecords, effectiveRate]);
 
   // Tab Counts
   const { pendingCount, clearedCount } = useMemo(() => {
@@ -602,12 +678,24 @@ export function FinancialPlanningReportPage({
     return { pendingCount: pending, clearedCount: cleared };
   }, [baseFilteredRecords]);
 
+  const effectiveTab: "pending" | "cleared" | "none" =
+    activeTab === "pending" && fpAccess.canViewPending
+      ? "pending"
+      : activeTab === "cleared" && fpAccess.canViewCleared
+        ? "cleared"
+        : fpAccess.canViewPending
+          ? "pending"
+          : fpAccess.canViewCleared
+            ? "cleared"
+            : "none";
+
   // Active Tab Slicing
   const tabRecords = useMemo(() => {
+    if (effectiveTab === "none") return [];
     return baseFilteredRecords.filter((rec) =>
-      activeTab === "cleared" ? rec.status === "Cleared" : rec.status !== "Cleared",
+      effectiveTab === "cleared" ? rec.status === "Cleared" : rec.status !== "Cleared",
     );
-  }, [baseFilteredRecords, activeTab]);
+  }, [baseFilteredRecords, effectiveTab]);
 
   // Sorting
   const handleSort = (key: SortKey) => {
@@ -982,6 +1070,20 @@ export function FinancialPlanningReportPage({
             <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#0f172a" }}>
               Financial Planning Report
             </h1>
+            <span
+              data-testid="fp-fx-rate-badge"
+              style={{
+                fontSize: "11.5px",
+                fontWeight: 600,
+                color: "#475569",
+                background: "#f1f5f9",
+                border: "1px solid #e2e8f0",
+                padding: "2px 8px",
+                borderRadius: "999px",
+              }}
+            >
+              1 USD = ₹ {effectiveRate.toFixed(2)}
+            </span>
             {loading && (
               <span
                 data-testid="fp-sync-indicator"
@@ -1036,36 +1138,38 @@ export function FinancialPlanningReportPage({
               </svg>
             </button>
 
-            <button
-              type="button"
-              className="btn btn-imp-exp"
-              data-testid="fp-btn-export"
-              onClick={handleExportCsv}
-              title="Export Financial Planning Report to CSV"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                height: "35px",
-              }}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {fpAccess.canExport && (
+              <button
+                type="button"
+                className="btn btn-imp-exp"
+                data-testid="fp-btn-export"
+                onClick={handleExportCsv}
+                title="Export Financial Planning Report to CSV"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  height: "35px",
+                }}
               >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span>Export</span>
-            </button>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Export</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1302,7 +1406,7 @@ export function FinancialPlanningReportPage({
               ALL
             </div>
             <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-              {formatPlanningAmount(kpis.inrAll, "INR")} ({kpis.inrCount})
+              {formatPlanningAmount(kpis.inrAll, "INR")} ({kpis.totalCount})
             </div>
           </div>
 
@@ -1386,7 +1490,7 @@ export function FinancialPlanningReportPage({
               ALL
             </div>
             <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
-              {formatPlanningAmount(kpis.usdAll, "USD")} ({kpis.usdCount})
+              {formatPlanningAmount(kpis.usdAll, "USD")} ({kpis.totalCount})
             </div>
           </div>
 
@@ -1460,64 +1564,70 @@ export function FinancialPlanningReportPage({
           }}
         >
           {/* Stage Tabs: Pending | Cleared */}
-          <div
-            role="tablist"
-            aria-label="Financial Planning Status Tabs"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              borderBottom: "1px solid #e2e8f0",
-              marginBottom: "14px",
-              paddingTop: "6px",
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "pending"}
-              data-testid="fp-tab-pending"
-              onClick={() => {
-                setActiveTab("pending");
-                setCurrentPage(1);
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                borderBottom: activeTab === "pending" ? "2px solid #0061f2" : "2px solid transparent",
-                color: activeTab === "pending" ? "#0061f2" : "#64748b",
-                fontWeight: activeTab === "pending" ? 700 : 500,
-                fontSize: "13px",
-                padding: "10px 14px",
-                cursor: "pointer",
-              }}
-            >
-              Pending ({pendingCount})
-            </button>
+          {effectiveTab !== "none" ? (
+            <>
+              <div
+                role="tablist"
+                aria-label="Financial Planning Status Tabs"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  borderBottom: "1px solid #e2e8f0",
+                  marginBottom: "14px",
+                  paddingTop: "6px",
+                }}
+              >
+                {fpAccess.canViewPending && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === "pending"}
+                    data-testid="fp-tab-pending"
+                    onClick={() => {
+                      setActiveTab("pending");
+                      setCurrentPage(1);
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      borderBottom: effectiveTab === "pending" ? "2px solid #0061f2" : "2px solid transparent",
+                      color: effectiveTab === "pending" ? "#0061f2" : "#64748b",
+                      fontWeight: effectiveTab === "pending" ? 700 : 500,
+                      fontSize: "13px",
+                      padding: "10px 14px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Pending ({pendingCount})
+                  </button>
+                )}
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "cleared"}
-              data-testid="fp-tab-cleared"
-              onClick={() => {
-                setActiveTab("cleared");
-                setCurrentPage(1);
-              }}
-              style={{
-                background: "none",
-                border: "none",
-                borderBottom: activeTab === "cleared" ? "2px solid #0061f2" : "2px solid transparent",
-                color: activeTab === "cleared" ? "#0061f2" : "#64748b",
-                fontWeight: activeTab === "cleared" ? 700 : 500,
-                fontSize: "13px",
-                padding: "10px 14px",
-                cursor: "pointer",
-              }}
-            >
-              Cleared ({clearedCount})
-            </button>
-          </div>
+                {fpAccess.canViewCleared && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveTab === "cleared"}
+                    data-testid="fp-tab-cleared"
+                    onClick={() => {
+                      setActiveTab("cleared");
+                      setCurrentPage(1);
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      borderBottom: effectiveTab === "cleared" ? "2px solid #0061f2" : "2px solid transparent",
+                      color: effectiveTab === "cleared" ? "#0061f2" : "#64748b",
+                      fontWeight: effectiveTab === "cleared" ? 700 : 500,
+                      fontSize: "13px",
+                      padding: "10px 14px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cleared ({clearedCount})
+                  </button>
+                )}
+              </div>
 
           {/* Sub-Toolbar: 50 items/page + Search... */}
           <div
@@ -1680,7 +1790,9 @@ export function FinancialPlanningReportPage({
               </thead>
 
               <tbody>
-                {paginatedRecords.length === 0 ? (
+                {loading && paginatedRecords.length === 0 ? (
+                  <TableSkeletonRows colCount={10} rowCount={8} cellPadding="12px 14px" />
+                ) : paginatedRecords.length === 0 ? (
                   <tr>
                     <td
                       colSpan={10}
@@ -1794,7 +1906,7 @@ export function FinancialPlanningReportPage({
                                 <line x1="12" y1="15" x2="12" y2="3" />
                               </svg>
                             </a>
-                          ) : rec.allow_invoice_upload !== false ? (
+                          ) : rec.allow_invoice_upload !== false && fpAccess.canAttachInvoice ? (
                             <button
                               type="button"
                               onClick={() => openUploadInvoiceModal(rec)}
@@ -1860,41 +1972,43 @@ export function FinancialPlanningReportPage({
                               </a>
                             )}
 
-                            <button
-                              type="button"
-                              title="Edit Payment Terms"
-                              aria-label="Edit Payment Terms"
-                              data-testid={`fp-edit-terms-${rec.id}`}
-                              onClick={() => openEditTermsModal(rec)}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: "22px",
-                                height: "22px",
-                                borderRadius: "4px",
-                                border: "1px solid #16a34a",
-                                background: "#ffffff",
-                                color: "#16a34a",
-                                cursor: "pointer",
-                                padding: 0,
-                              }}
-                            >
-                              <svg
-                                width="12"
-                                height="12"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2.2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                aria-hidden="true"
+                            {fpAccess.canUpdateTerms && (
+                              <button
+                                type="button"
+                                title="Edit Payment Terms"
+                                aria-label="Edit Payment Terms"
+                                data-testid={`fp-edit-terms-${rec.id}`}
+                                onClick={() => openEditTermsModal(rec)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  width: "22px",
+                                  height: "22px",
+                                  borderRadius: "4px",
+                                  border: "1px solid #16a34a",
+                                  background: "#ffffff",
+                                  color: "#16a34a",
+                                  cursor: "pointer",
+                                  padding: 0,
+                                }}
                               >
-                                <path d="M12 20h9" />
-                                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                              </svg>
-                            </button>
+                                <svg
+                                  width="12"
+                                  height="12"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M12 20h9" />
+                                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                                </svg>
+                              </button>
+                            )}
                           </div>
                         </td>
 
@@ -2019,6 +2133,20 @@ export function FinancialPlanningReportPage({
             pageSize={perPage}
             onPageChange={(nextPage) => setCurrentPage(nextPage)}
           />
+            </>
+          ) : (
+            <div
+              data-testid="fp-no-tab-access"
+              style={{
+                padding: "32px 16px",
+                textAlign: "center",
+                color: "#64748b",
+                fontSize: "13.5px",
+              }}
+            >
+              No Financial Planning stage tabs are enabled for your role. Ask an administrator to grant Pending or Cleared tab access.
+            </div>
+          )}
         </div>
 
         {/* Row Action Menu Portal (escapes table overflowX: auto clipping & td white-space: nowrap) */}
@@ -2094,48 +2222,50 @@ export function FinancialPlanningReportPage({
                 <span>View Details</span>
               </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                className="action-dropdown-item"
-                onClick={() => openEditTermsModal(activeActionRecord)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "9px",
-                  width: "100%",
-                  boxSizing: "border-box",
-                  background: "none",
-                  border: "none",
-                  padding: "8px 10px",
-                  borderRadius: "6px",
-                  fontSize: "12.5px",
-                  fontWeight: 500,
-                  color: "#1e293b",
-                  textAlign: "left",
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#475569"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  style={{ flexShrink: 0 }}
+              {fpAccess.canUpdateTerms && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="action-dropdown-item"
+                  onClick={() => openEditTermsModal(activeActionRecord)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "9px",
+                    width: "100%",
+                    boxSizing: "border-box",
+                    background: "none",
+                    border: "none",
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    fontSize: "12.5px",
+                    fontWeight: 500,
+                    color: "#1e293b",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
                 >
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                </svg>
-                <span>Update Payment Terms</span>
-              </button>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="#475569"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    style={{ flexShrink: 0 }}
+                  >
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                  </svg>
+                  <span>Update Payment Terms</span>
+                </button>
+              )}
 
-              {activeActionRecord.status !== "Cleared" && (
+              {fpAccess.canRecordPayment && activeActionRecord.status !== "Cleared" && (
                 <button
                   type="button"
                   role="menuitem"
@@ -2178,54 +2308,58 @@ export function FinancialPlanningReportPage({
                 </button>
               )}
 
-              <div
-                aria-hidden="true"
-                style={{
-                  height: "1px",
-                  background: "#e2e8f0",
-                  margin: "2px 4px",
-                }}
-              />
+              {fpAccess.canAttachInvoice && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      height: "1px",
+                      background: "#e2e8f0",
+                      margin: "2px 4px",
+                    }}
+                  />
 
-              <button
-                type="button"
-                role="menuitem"
-                className="action-dropdown-item"
-                onClick={() => openUploadInvoiceModal(activeActionRecord)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "9px",
-                  width: "100%",
-                  boxSizing: "border-box",
-                  background: "none",
-                  border: "none",
-                  padding: "8px 10px",
-                  borderRadius: "6px",
-                  fontSize: "12.5px",
-                  fontWeight: 500,
-                  color: "#2563eb",
-                  textAlign: "left",
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#2563eb"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  style={{ flexShrink: 0 }}
-                >
-                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                </svg>
-                <span>Attach Invoice</span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="action-dropdown-item"
+                    onClick={() => openUploadInvoiceModal(activeActionRecord)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "9px",
+                      width: "100%",
+                      boxSizing: "border-box",
+                      background: "none",
+                      border: "none",
+                      padding: "8px 10px",
+                      borderRadius: "6px",
+                      fontSize: "12.5px",
+                      fontWeight: 500,
+                      color: "#2563eb",
+                      textAlign: "left",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="#2563eb"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      style={{ flexShrink: 0 }}
+                    >
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                    </svg>
+                    <span>Attach Invoice</span>
+                  </button>
+                </>
+              )}
             </div>,
             document.body,
           )}
@@ -2621,18 +2755,20 @@ export function FinancialPlanningReportPage({
                   <button type="button" className="btn" onClick={() => setDetailRecord(null)}>
                     Close
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      const target = detailRecord;
-                      setDetailRecord(null);
-                      openEditTermsModal(target);
-                    }}
-                  >
-                    Update Terms
-                  </button>
-                  {!detailIsCleared && (
+                  {fpAccess.canUpdateTerms && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        const target = detailRecord;
+                        setDetailRecord(null);
+                        openEditTermsModal(target);
+                      }}
+                    >
+                      Update Terms
+                    </button>
+                  )}
+                  {fpAccess.canRecordPayment && !detailIsCleared && (
                     <button
                       type="button"
                       className="btn btn-primary"

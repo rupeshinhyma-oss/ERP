@@ -1,0 +1,8 @@
+{
+  "APP_ENV": "production",
+  "ERP_MAIN_API_URL": "https://YOUR-ERP-MAIN-BACKEND.onrender.com",
+  "INHYMA_API_URL": "",
+  "YINGLIMA_API_URL": "",
+  "PLAY_STORE_URL": "",
+  "APP_STORE_URL": ""
+}

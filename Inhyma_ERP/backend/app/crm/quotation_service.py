@@ -19,7 +19,8 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from sqlalchemy import desc, func, inspect as sa_inspect, or_, select
+from sqlalchemy import desc, func, inspect as sa_inspect, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -34,6 +35,18 @@ from app.core.exceptions import (
 from app.database.base import _utcnow
 from app.core.logging import get_logger
 from app.masters.products.models import Product
+from app.masters.uom.models import UnitOfMeasurement
+
+
+def _resolve_uom_label(uom_obj: UnitOfMeasurement | None) -> str:
+    """Resolve actual UOM code/short_name/name from UnitOfMeasurement master, defaulting to 'Nos' only when missing."""
+    if uom_obj is None:
+        return "Nos"
+    for attr in ("code", "short_name", "name"):
+        val = getattr(uom_obj, attr, None)
+        if val and str(val).strip():
+            return str(val).strip()
+    return "Nos"
 
 
 def _sanitize_crm_image_url(url: str | None) -> str | None:
@@ -73,6 +86,7 @@ from app.companies.models import Company, CompanyContact
 from app.organizations.models import Organization
 from app.users.models import User
 from app.crm.lead_service import CrmLeadService, _is_system_activity
+from app.crm.notifications import _actor_display_name, notify_crm_quotation_event
 from app.crm.models import (
     CrmActivity,
     CrmLead,
@@ -347,7 +361,8 @@ class CrmQuotationService:
         Enforces that only non-deleted, active, and sellable products are returned.
         """
         stmt = (
-            select(Product)
+            select(Product, UnitOfMeasurement)
+            .outerjoin(UnitOfMeasurement, Product.uom_id == UnitOfMeasurement.id)
             .options(selectinload(Product.hsn))
             .where(
                 Product.deleted_at.is_(None),
@@ -367,10 +382,10 @@ class CrmQuotationService:
             )
 
         stmt = stmt.order_by(Product.product_name.asc()).limit(limit)
-        products = (await self.session.execute(stmt)).scalars().all()
+        product_rows = (await self.session.execute(stmt)).all()
 
         items: list[CrmProductLookupItem] = []
-        for p in products:
+        for p, uom_obj in product_rows:
             img_list: list[str] = []
             if isinstance(p.images, list):
                 img_list = [str(url) for url in p.images if url]
@@ -387,7 +402,7 @@ class CrmQuotationService:
                     specification_doc_name=getattr(p, "specification_doc_name", None),
                     specification_doc_url=getattr(p, "specification_doc_url", None),
                     description=p.description,
-                    uom="Nos",
+                    uom=_resolve_uom_label(uom_obj),
                     standard_price=float(p.standard_price) if p.standard_price is not None else None,
                     minimum_price=float(p.minimum_price) if p.minimum_price is not None else None,
                     gst_percent=gst,
@@ -418,15 +433,17 @@ class CrmQuotationService:
         await self.lead_service._check_lead_scope(lead, actor, action="view")
 
         stmt = (
-            select(CrmLeadProduct)
+            select(CrmLeadProduct, UnitOfMeasurement)
             .options(selectinload(CrmLeadProduct.product))
+            .outerjoin(Product, CrmLeadProduct.product_id == Product.id)
+            .outerjoin(UnitOfMeasurement, Product.uom_id == UnitOfMeasurement.id)
             .where(CrmLeadProduct.lead_id == lead_id)
             .order_by(desc(CrmLeadProduct.created_at))
         )
-        associations = (await self.session.execute(stmt)).scalars().all()
+        assoc_rows = (await self.session.execute(stmt)).all()
 
         items: list[CrmLeadProductRead] = []
-        for assoc in associations:
+        for assoc, uom_obj in assoc_rows:
             p = assoc.product
             selected_img = None
             if p and isinstance(p.images, list) and len(p.images) > 0:
@@ -440,7 +457,7 @@ class CrmQuotationService:
                     product_name=p.product_name if p else "Unknown Product",
                     product_code=p.product_code if p else None,
                     specification=p.specification if p else None,
-                    uom="Nos",
+                    uom=_resolve_uom_label(uom_obj),
                     selected_image_url=selected_img,
                     notes=assoc.notes,
                     created_at=assoc.created_at,
@@ -501,6 +518,7 @@ class CrmQuotationService:
         await self.session.commit()
         await self.session.refresh(new_assoc)
 
+        uom_obj = await self.session.get(UnitOfMeasurement, product.uom_id) if product.uom_id else None
         selected_img = product.images[0] if (product.images and len(product.images) > 0) else None
         return CrmLeadProductRead(
             id=new_assoc.id,
@@ -509,7 +527,7 @@ class CrmQuotationService:
             product_name=product.product_name,
             product_code=product.product_code,
             specification=product.specification,
-            uom="Nos",
+            uom=_resolve_uom_label(uom_obj),
             selected_image_url=selected_img,
             notes=new_assoc.notes,
             created_at=new_assoc.created_at,
@@ -561,24 +579,42 @@ class CrmQuotationService:
     # 3. Commercial Calculations & Numbering Helpers
     # -------------------------------------------------------------------------
 
-    async def _generate_quotation_number(self) -> str:
+    async def _generate_quotation_number(self, prefix: str | None = None) -> str:
         """
         Generate next sequential unique quotation number in SQ-YYYYMM-XXXX format.
+        Uses a transaction-scoped PostgreSQL advisory lock and length-first numeric sorting
+        so concurrent creations serialize cleanly and sequences beyond 9999 increment
+        monotonically (9998 -> 9999 -> 10000 -> 10001).
         """
-        prefix = f"SQ-{datetime.now(timezone.utc).strftime('%Y%m')}"
+        prefix = prefix or f"SQ-{datetime.now(timezone.utc).strftime('%Y%m')}"
+        try:
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"crm_quote_num:{prefix}"},
+            )
+        except Exception:
+            pass
+
         stmt = (
             select(CrmSalesQuotation.quotation_number)
             .where(CrmSalesQuotation.quotation_number.like(f"{prefix}-%"))
-            .order_by(desc(CrmSalesQuotation.quotation_number))
+            .order_by(
+                func.length(CrmSalesQuotation.quotation_number).desc(),
+                desc(CrmSalesQuotation.quotation_number),
+            )
             .limit(1)
         )
         last_num = (await self.session.execute(stmt)).scalar_one_or_none()
 
         next_seq = 1
         if last_num:
-            parts = last_num.split("-")
-            if len(parts) == 3 and parts[2].isdigit():
-                next_seq = int(parts[2]) + 1
+            suffix = last_num[len(prefix) + 1 :] if last_num.startswith(f"{prefix}-") else ""
+            if suffix.isdigit():
+                next_seq = int(suffix) + 1
+            else:
+                parts = last_num.split("-")
+                if len(parts) == 3 and parts[2].isdigit():
+                    next_seq = int(parts[2]) + 1
 
         return f"{prefix}-{next_seq:04d}"
 
@@ -640,6 +676,7 @@ class CrmQuotationService:
         self,
         items_in: list[CrmQuotationItemIn],
         products_map: dict[uuid.UUID, Product],
+        product_uoms_map: dict[uuid.UUID, str] | None = None,
     ) -> tuple[list[dict[str, Any]], Decimal, Decimal, Decimal, Decimal]:
         """
         Calculate decimal-safe line totals and commercial quotation totals.
@@ -714,7 +751,11 @@ class CrmQuotationService:
                     "product_code": product.product_code,
                     "description": item.description if item.description is not None else product.description,
                     "specification": effective_spec,
-                    "uom": item.uom or "Nos",
+                    "uom": (
+                        item.uom.strip()
+                        if item.uom and item.uom.strip()
+                        else (product_uoms_map.get(product.id) if product_uoms_map else None) or "Nos"
+                    ),
                     "include_images": item.include_images,
                     "selected_image_url": img_to_include,
                     "include_specifications": effective_include_specs,
@@ -838,22 +879,27 @@ class CrmQuotationService:
         if not payload.items or len(payload.items) == 0:
             raise BadRequestException("Quotation must contain at least one line item.")
 
-        # Batch load products and validate
+        # Batch load products with actual UOM labels and validate
         product_ids = [it.product_id for it in payload.items]
-        p_stmt = select(Product).where(
-            Product.id.in_(product_ids),
-            Product.deleted_at.is_(None),
-            Product.status == RecordStatus.ACTIVE,
+        p_stmt = (
+            select(Product, UnitOfMeasurement)
+            .outerjoin(UnitOfMeasurement, Product.uom_id == UnitOfMeasurement.id)
+            .where(
+                Product.id.in_(product_ids),
+                Product.deleted_at.is_(None),
+                Product.status == RecordStatus.ACTIVE,
+            )
         )
-        products = (await self.session.execute(p_stmt)).scalars().all()
-        products_map = {p.id: p for p in products}
+        product_rows = (await self.session.execute(p_stmt)).all()
+        products_map = {p.id: p for p, _ in product_rows}
+        product_uoms_map = {p.id: _resolve_uom_label(uom_obj) for p, uom_obj in product_rows}
 
         if len(products_map) != len(set(product_ids)):
             missing = set(product_ids) - set(products_map.keys())
             raise BadRequestException(f"One or more products are invalid or inactive: {missing}")
 
         line_data_list, subtotal, discount_total, tax_total, total_amount = self._calculate_commercials(
-            payload.items, products_map
+            payload.items, products_map, product_uoms_map=product_uoms_map
         )
 
         quotation_number = await self._generate_quotation_number()
@@ -884,6 +930,7 @@ class CrmQuotationService:
         cust_info = resolve_customer_details(lead, company_obj)
         assigned_company_id = company_obj.id if company_obj else lead.company_id
 
+        q_currency = (payload.currency or "INR").strip().upper() or "INR"
         quotation = CrmSalesQuotation(
             quotation_number=quotation_number,
             lead_id=lead_id,
@@ -892,7 +939,7 @@ class CrmQuotationService:
             status="draft",
             quotation_date=_utcnow(),
             valid_until=payload.valid_until,
-            currency=payload.currency or "INR",
+            currency=q_currency,
             customer_name_snapshot=cust_info["customer_name"] or "—",
             customer_phone_snapshot=cust_info["customer_phone"],
             customer_email_snapshot=cust_info["customer_email"],
@@ -910,7 +957,13 @@ class CrmQuotationService:
             updated_by=actor.id,
         )
         self.session.add(quotation)
-        await self.session.flush()
+        try:
+            await self.session.flush()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictException(
+                f"Quotation number '{quotation_number}' conflict detected under concurrency. Please retry."
+            ) from exc
 
         for line_data in line_data_list:
             item = CrmQuotationItem(
@@ -919,11 +972,11 @@ class CrmQuotationService:
             )
             self.session.add(item)
 
-        # Log exactly-once CRM activity
+        # Log exactly-once CRM activity using actual quotation currency (LM-DEF-027)
         activity = CrmActivity(
             lead_id=lead_id,
             activity_type="quotation_created",
-            subject=f"Sales Quotation {quotation_number} (v1) draft created — Total: {total_amount:,.2f} INR",
+            subject=f"Sales Quotation {quotation_number} (v1) draft created — Total: {total_amount:,.2f} {q_currency}",
             description=f"Items: {len(line_data_list)}, Taxable: {subtotal:,.2f}, Tax: {tax_total:,.2f}",
             performed_by=actor.id,
             activity_at=_utcnow(),
@@ -932,6 +985,17 @@ class CrmQuotationService:
         self.session.add(activity)
 
         lead.updated_at = _utcnow()
+        await notify_crm_quotation_event(
+            self.session,
+            lead_id=lead.id,
+            lead_code=lead.lead_code,
+            lead_name=lead.name,
+            quotation_number=quotation.quotation_number,
+            action="created",
+            assignee_id=lead.assigned_to,
+            actor_id=actor.id,
+            actor_name=actor_name,
+        )
         await self.session.commit()
 
         return await self.get_quotation(quotation.id, actor=actor)
@@ -991,6 +1055,8 @@ class CrmQuotationService:
         q = (await self.session.execute(stmt)).scalar_one_or_none()
         if not q:
             raise NotFoundException(f"Quotation with id {quotation_id} not found.")
+        if not q.lead or getattr(q.lead, "deleted_at", None) is not None:
+            raise NotFoundException(f"Lead with id {q.lead_id} not found.")
 
         # Strict authorization check for the associated lead
         await self.lead_service._check_lead_scope(q.lead, actor, action="view")
@@ -1023,10 +1089,13 @@ class CrmQuotationService:
                 CrmSalesQuotation.id == quotation_id,
                 CrmSalesQuotation.deleted_at.is_(None),
             )
+            .with_for_update()
         )
         q = (await self.session.execute(stmt)).scalar_one_or_none()
         if not q:
             raise NotFoundException(f"Quotation with id {quotation_id} not found.")
+        if not q.lead or getattr(q.lead, "deleted_at", None) is not None:
+            raise NotFoundException(f"Lead with id {q.lead_id} not found.")
 
         await self.lead_service._check_lead_scope(q.lead, actor, action="edit")
 
@@ -1052,8 +1121,8 @@ class CrmQuotationService:
         # Update terms/notes if provided
         if payload.valid_until is not None:
             q.valid_until = payload.valid_until
-        if payload.currency is not None:
-            q.currency = payload.currency
+        if payload.currency is not None and payload.currency.strip():
+            q.currency = payload.currency.strip().upper()
         if payload.payment_terms is not None:
             q.payment_terms = payload.payment_terms
         if payload.delivery_terms is not None:
@@ -1069,20 +1138,25 @@ class CrmQuotationService:
                 raise BadRequestException("Quotation must contain at least one line item.")
 
             product_ids = [it.product_id for it in payload.items]
-            p_stmt = select(Product).where(
-                Product.id.in_(product_ids),
-                Product.deleted_at.is_(None),
-                Product.status == RecordStatus.ACTIVE,
+            p_stmt = (
+                select(Product, UnitOfMeasurement)
+                .outerjoin(UnitOfMeasurement, Product.uom_id == UnitOfMeasurement.id)
+                .where(
+                    Product.id.in_(product_ids),
+                    Product.deleted_at.is_(None),
+                    Product.status == RecordStatus.ACTIVE,
+                )
             )
-            products = (await self.session.execute(p_stmt)).scalars().all()
-            products_map = {p.id: p for p in products}
+            product_rows = (await self.session.execute(p_stmt)).all()
+            products_map = {p.id: p for p, _ in product_rows}
+            product_uoms_map = {p.id: _resolve_uom_label(uom_obj) for p, uom_obj in product_rows}
 
             if len(products_map) != len(set(product_ids)):
                 missing = set(product_ids) - set(products_map.keys())
                 raise BadRequestException(f"One or more products are invalid or inactive: {missing}")
 
             line_data_list, subtotal, discount_total, tax_total, total_amount = self._calculate_commercials(
-                payload.items, products_map
+                payload.items, products_map, product_uoms_map=product_uoms_map
             )
 
             # Remove old items
@@ -1106,12 +1180,13 @@ class CrmQuotationService:
         q.updated_by = actor.id
         q.updated_at = _utcnow()
 
-        # Log activity
+        # Log activity using actual quotation currency (LM-DEF-027)
+        q_currency = (q.currency or "INR").strip().upper() or "INR"
         action_desc = f"Revision v{q.version} created" if is_revision_needed else f"Draft (v{q.version}) updated"
         activity = CrmActivity(
             lead_id=q.lead_id,
             activity_type="quotation_updated",
-            subject=f"Sales Quotation {q.quotation_number}: {action_desc} — Total: {q.total_amount:,.2f} INR",
+            subject=f"Sales Quotation {q.quotation_number}: {action_desc} — Total: {q.total_amount:,.2f} {q_currency}",
             description=payload.revision_notes or f"Updated quotation {q.quotation_number}",
             performed_by=actor.id,
             activity_at=_utcnow(),
@@ -1120,9 +1195,31 @@ class CrmQuotationService:
         self.session.add(activity)
 
         q.lead.updated_at = _utcnow()
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictException(
+                "Concurrent quotation revision conflict detected. Please refresh and retry."
+            ) from exc
 
         return await self.get_quotation(q.id, actor=actor)
+
+    # Explicit quotation status transition map matching the verified CRM quotation lifecycle:
+    # - draft     -> sent, cancelled
+    # - sent      -> accepted, rejected, revised, cancelled
+    # - revised   -> draft, sent, cancelled
+    # - rejected  -> revised, cancelled
+    # - accepted  -> (terminal)
+    # - cancelled -> (terminal)
+    ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+        "draft": {"sent", "cancelled"},
+        "sent": {"accepted", "rejected", "revised", "cancelled"},
+        "revised": {"draft", "sent", "cancelled"},
+        "rejected": {"revised", "cancelled"},
+        "accepted": set(),
+        "cancelled": set(),
+    }
 
     async def update_quotation_status(
         self,
@@ -1131,7 +1228,7 @@ class CrmQuotationService:
         *,
         actor: CurrentUser,
     ) -> CrmSalesQuotationRead:
-        """Update quotation lifecycle status (e.g. draft -> sent, accepted, rejected, cancelled)."""
+        """Update quotation lifecycle status subject to explicit allowed state transitions."""
         stmt = (
             select(CrmSalesQuotation)
             .options(selectinload(CrmSalesQuotation.lead))
@@ -1139,22 +1236,39 @@ class CrmQuotationService:
                 CrmSalesQuotation.id == quotation_id,
                 CrmSalesQuotation.deleted_at.is_(None),
             )
+            .with_for_update()
         )
         q = (await self.session.execute(stmt)).scalar_one_or_none()
         if not q:
             raise NotFoundException(f"Quotation with id {quotation_id} not found.")
+        if not q.lead or getattr(q.lead, "deleted_at", None) is not None:
+            raise NotFoundException(f"Lead with id {q.lead_id} not found.")
 
         await self.lead_service._check_lead_scope(q.lead, actor, action="edit")
 
-        old_status = q.status
-        q.status = payload.status
+        old_status = (q.status or "draft").strip().lower()
+        new_status = payload.status.strip().lower()
+
+        # Idempotent replay on same status: no duplicate activity, no mutation
+        if old_status == new_status:
+            return await self.get_quotation(q.id, actor=actor)
+
+        allowed_targets = self.ALLOWED_STATUS_TRANSITIONS.get(old_status, set())
+        if new_status not in allowed_targets:
+            allowed_str = ", ".join(sorted(allowed_targets)) if allowed_targets else "none (terminal state)"
+            raise ConflictException(
+                f"Invalid quotation status transition from '{old_status}' to '{new_status}'. "
+                f"Allowed next statuses: {allowed_str}."
+            )
+
+        q.status = new_status
         q.updated_by = actor.id
         q.updated_at = _utcnow()
 
         activity = CrmActivity(
             lead_id=q.lead_id,
             activity_type="quotation_status_change",
-            subject=f"Sales Quotation {q.quotation_number} status changed from '{old_status}' to '{payload.status}'",
+            subject=f"Sales Quotation {q.quotation_number} status changed from '{old_status}' to '{new_status}'",
             description=payload.notes,
             performed_by=actor.id,
             activity_at=_utcnow(),
@@ -1163,6 +1277,18 @@ class CrmQuotationService:
         self.session.add(activity)
 
         q.lead.updated_at = _utcnow()
+        await notify_crm_quotation_event(
+            self.session,
+            lead_id=q.lead.id,
+            lead_code=q.lead.lead_code,
+            lead_name=q.lead.name,
+            quotation_number=q.quotation_number,
+            action="status_changed",
+            status_label=new_status,
+            assignee_id=q.lead.assigned_to,
+            actor_id=actor.id,
+            actor_name=_actor_display_name(actor),
+        )
         await self.session.commit()
 
         return await self.get_quotation(q.id, actor=actor)
@@ -1350,6 +1476,8 @@ class CrmQuotationService:
         q = (await self.session.execute(stmt)).scalar_one_or_none()
         if not q:
             raise NotFoundException(f"Quotation with id {quotation_id} not found.")
+        if not q.lead or getattr(q.lead, "deleted_at", None) is not None:
+            raise NotFoundException(f"Lead with id {q.lead_id} not found.")
 
         # RBAC check: Salesperson (assigned only), Manager (department scope), Admin (full access)
         await self.lead_service._check_lead_scope(q.lead, actor, action="view")
@@ -1466,6 +1594,8 @@ class CrmQuotationService:
         q = (await self.session.execute(stmt)).scalar_one_or_none()
         if not q:
             raise NotFoundException(f"Quotation with id {quotation_id} not found.")
+        if not q.lead or getattr(q.lead, "deleted_at", None) is not None:
+            raise NotFoundException(f"Lead with id {q.lead_id} not found.")
 
         # RBAC check: Salesperson (assigned only), Manager (department scope), Admin (full access)
         await self.lead_service._check_lead_scope(q.lead, actor, action="view")

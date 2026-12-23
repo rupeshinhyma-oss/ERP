@@ -46,7 +46,7 @@ from app.global_auth.security import InvalidGlobalTokenError, decode_global_acce
 from app.global_auth.service import GlobalAuthService
 from app.global_users.models import GlobalUser
 from app.global_users.repository import GlobalUserRepository
-from app.platform_auth.models import PlatformAdmin
+from app.platform_auth.models import PlatformAdmin, PlatformAdminRole
 from app.platform_auth.repository import PlatformAdminRepository
 from app.platform_auth.dependencies import admin_session_is_live
 from app.platform_auth.security import InvalidPlatformTokenError, decode_platform_access_token
@@ -165,17 +165,49 @@ async def _resolve_principal(credentials: HTTPAuthorizationCredentials, db: Asyn
     return AuthorizedPrincipal(global_user=user)
 
 
+# Non-SUPER_ADMIN PlatformAdmin role permissions aligned with platform_auth/models.py
+# (can manage ERP Registry non-destructively, Global Users, Memberships, Audit, and Reporting,
+# but MUST NOT manage platform admins, platform RBAC roles, service credentials, federation, or delete ERPs).
+_PLATFORM_ADMIN_ALLOWED_PERMISSIONS: frozenset[str] = frozenset({
+    "platform.audit.view",
+    "platform.settings.view",
+    "platform.user.read",
+    "platform.user.create",
+    "platform.user.update",
+    "platform.user.disable",
+    "platform.membership.read",
+    "platform.membership.create",
+    "platform.membership.update",
+    "platform.membership.verify",
+    "platform.membership.suspend",
+    "platform.membership.restore",
+    "platform.membership.revoke",
+    "platform.membership.delete",
+    "platform.erp.read",
+    "platform.erp.create",
+    "platform.erp.update",
+    "platform.search.read",
+    "platform.report.view",
+    "platform.report.export",
+})
+
+
+def _platform_admin_has_permission(admin: PlatformAdmin, permission_key: str) -> bool:
+    if admin.role == PlatformAdminRole.SUPER_ADMIN:
+        return True
+    if admin.role == PlatformAdminRole.PLATFORM_ADMIN:
+        return permission_key in _PLATFORM_ADMIN_ALLOWED_PERMISSIONS
+    return False
+
+
 def require_platform_permission(permission_key: str, *, erp_scope_param: str | None = None):
     """
     Build a FastAPI dependency requiring `permission_key`, satisfied by EITHER credential type.
 
-    A PlatformAdmin always satisfies any `require_platform_permission`
-    check (backward compatibility, see module docstring). A GlobalUser
-    must hold `permission_key` via an active, unexpired
-    `PlatformRoleAssignment` -- globally, or scoped to the ERP named by
-    the path parameter `erp_scope_param` if one is given (e.g.
-    `erp_scope_param="erp_id"` for a route like
-    `/global/erps/{erp_id}/federation`).
+    SUPER_ADMIN PlatformAdmins satisfy all permission checks; non-SUPER_ADMIN
+    PlatformAdmins (e.g. PLATFORM_ADMIN) are restricted to their explicitly
+    permitted non-privileged operations. GlobalUsers must hold `permission_key`
+    via an active, unexpired `PlatformRoleAssignment`.
 
     Deny-by-default (Section 4): any failure to resolve/verify raises
     403, never falls through to "allow."
@@ -189,7 +221,19 @@ def require_platform_permission(permission_key: str, *, erp_scope_param: str | N
     ) -> AuthorizedPrincipal:
         principal = await _resolve_principal(credentials, db)
         if principal.is_platform_admin:
-            return principal
+            if _platform_admin_has_permission(principal.platform_admin, permission_key):
+                return principal
+            await audit.record(
+                event_type=AuditEventType.PLATFORM_AUTHORIZATION_DENIED,
+                actor_type=AuditActorType.HUMAN_ADMIN,
+                actor_id=principal.platform_admin.id,
+                actor_label=principal.platform_admin.email,
+                details={
+                    "permission_key": permission_key,
+                    "role": principal.platform_admin.role.value,
+                },
+            )
+            raise ForbiddenException(f"This action requires the {permission_key!r} permission.")
 
         erp_instance_id: uuid.UUID | None = None
         if erp_scope_param is not None:
@@ -265,7 +309,11 @@ def require_platform_role(role_key: str):
     ) -> AuthorizedPrincipal:
         principal = await _resolve_principal(credentials, db)
         if principal.is_platform_admin:
-            return principal
+            if principal.platform_admin.role == PlatformAdminRole.SUPER_ADMIN:
+                return principal
+            if principal.platform_admin.role.value == role_key:
+                return principal
+            raise ForbiddenException(f"This action requires the {role_key!r} role.")
 
         assignment_repo = PlatformRoleAssignmentRepository(db)
         role_repo = PlatformRoleRepository(db)

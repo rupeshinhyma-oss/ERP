@@ -43,14 +43,17 @@ from app.core.config import settings
 from app.core.exceptions import UnauthorizedException, ServiceUnavailableException
 from app.federation.erp_main_client import (
     EcosystemSessionError,
+    EcosystemSessionRejected,
     EcosystemSessionUnavailable,
     open_central_session,
     push_password_to_erp_main,
     push_session_signout_to_erp_main,
+    request_exchange_code_from_erp_main,
     verify_ecosystem_session,
 )
 from app.common.rate_limit import enforce_rate_limit, forgot_password_limiter
 from app.core.responses import build_success_response
+from app.hrms.rbac import resolve_hrms_profile_flags, resolve_hrms_visibility_for_profile
 from app.rbac.dependencies import get_rbac_service
 from app.rbac.service import RBACService
 from app.users.repository import UserRepository
@@ -91,10 +94,14 @@ async def login(
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Verify credentials and issue a new token pair, tracked as a new session."""
+    opened: dict = {}
+
     async def _open_central_session(authenticated_user) -> str | None:
         # Only reached AFTER the password was verified here.  ERP_Main decides whether this person may use this ERP and
         # opens the ONE session of this login; None -> a clearly labelled local-only session (never blocks the login).
         info = await open_central_session(authenticated_user.email)
+        if info:
+            opened.update(info)
         return str(info["session_id"]) if info else None
 
     user, access_token, refresh_token = await auth_service.login(
@@ -104,7 +111,27 @@ async def login(
         session_resolver=_open_central_session,
     )
     roles = await rbac_service.list_roles_for_user(user.id)
+    role_names = [role.name for role in roles]
     permissions = await auth_service.get_user_effective_permissions(user.id, force_refresh=True)
+    from app.crm.dependencies import is_active_configured_salesperson
+
+    hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        username=user.username or "",
+        roles=role_names,
+        permissions=set(permissions),
+        is_super_admin=(user.username == settings.BOOTSTRAP_ADMIN_USERNAME or "super_admin" in role_names),
+    )
+    hrms_is_mgr, hrms_has_visits = await resolve_hrms_profile_flags(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        roles=role_names,
+    )
+    crm_active_sp = await is_active_configured_salesperson(
+        rbac_service.role_repository.session,
+        user.id,
+    )
     profile = ProfileResponse(
         id=user.id,
         first_name=user.first_name,
@@ -121,8 +148,13 @@ async def login(
         last_login_at=user.last_login_at,
         password_changed_at=user.password_changed_at,
         created_at=user.created_at,
-        roles=[role.name for role in roles],
+        roles=role_names,
         permissions=sorted(permissions),
+        hrms_effective_modules=hrms_eff_mods,
+        hrms_assigned_location_ids=hrms_loc_ids,
+        hrms_is_manager=hrms_is_mgr,
+        hrms_has_assigned_site_visits=hrms_has_visits,
+        crm_is_active_salesperson=crm_active_sp,
     )
 
     await audit_service.record(
@@ -141,7 +173,13 @@ async def login(
         description="Successful login.",
     )
     request.state.audit_logged = True
-    data = _token_response(access_token, refresh_token, user=profile).model_dump(mode="json")
+    response_model = _token_response(access_token, refresh_token, user=profile)
+    if opened.get("exchange_code") and response_model.session_id == str(opened.get("session_id")):
+        # Lets the browser bind ERP_Main's session cookie without re-checking the password there (the ERP_Main
+        # password may differ from this ERP's).  Single-use, short-lived, bound to this person and session.
+        response_model.central_exchange_code = str(opened["exchange_code"])
+        response_model.central_email = str(opened.get("email") or "") or None
+    data = response_model.model_dump(mode="json")
     return build_success_response(data=data, request_id=request.state.request_id)
 
 
@@ -292,6 +330,23 @@ async def get_profile(
         raise UnauthorizedException("User account no longer exists.")
 
     roles = await rbac_service.list_roles_for_user(user.id)
+    role_names = [role.name for role in roles]
+    from app.crm.dependencies import is_active_configured_salesperson
+
+    hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
+        db,
+        user_id=user.id,
+        username=user.username or "",
+        roles=role_names,
+        permissions=set(current_user.permissions),
+        is_super_admin=current_user.is_super_admin,
+    )
+    hrms_is_mgr, hrms_has_visits = await resolve_hrms_profile_flags(
+        db,
+        user_id=user.id,
+        roles=role_names,
+    )
+    crm_active_sp = await is_active_configured_salesperson(db, user.id)
     profile = ProfileResponse(
         id=user.id,
         first_name=user.first_name,
@@ -308,8 +363,13 @@ async def get_profile(
         last_login_at=user.last_login_at,
         password_changed_at=user.password_changed_at,
         created_at=user.created_at,
-        roles=[role.name for role in roles],
+        roles=role_names,
         permissions=sorted(current_user.permissions),
+        hrms_effective_modules=hrms_eff_mods,
+        hrms_assigned_location_ids=hrms_loc_ids,
+        hrms_is_manager=hrms_is_mgr,
+        hrms_has_assigned_site_visits=hrms_has_visits,
+        crm_is_active_salesperson=crm_active_sp,
     )
     return build_success_response(data=profile.model_dump(mode="json"), request_id=request.state.request_id)
 
@@ -384,6 +444,14 @@ async def sso_handover_login(
             raise ServiceUnavailableException(
                 "The control plane is not reachable right now. Please try again in a moment."
             ) from exc
+        except EcosystemSessionRejected as exc:
+            # ERP_Main answered but refused THIS ERP's check (service credential / address).  Retrying will not help,
+            # so this is not a 503; the reason tells the administrator exactly what to fix.
+            raise UnauthorizedException(
+                f"ERP_Main refused this ERP's sign-in check, so your session could not be confirmed. {exc.reason}. "
+                "An administrator must make this ERP's ERP_MAIN_SERVICE_CREDENTIAL match ERP_Main "
+                "(run scripts/check_service_credentials.py)."
+            ) from exc
         except EcosystemSessionError as exc:
             raise UnauthorizedException(
                 "Could not confirm your session with ERP_Main. Please try again in a moment."
@@ -429,7 +497,29 @@ async def sso_handover_login(
         user, context, session_id=handover_sid
     )
     roles = await rbac_service.list_roles_for_user(user.id)
+    role_names = [role.name for role in roles]
     permissions = await auth_service.get_user_effective_permissions(user.id)
+    from app.hrms.rbac import resolve_hrms_profile_flags, resolve_hrms_visibility_for_profile
+
+    hrms_eff_mods, hrms_loc_ids = await resolve_hrms_visibility_for_profile(
+        db,
+        user_id=user.id,
+        username=user.username or "",
+        roles=role_names,
+        permissions=set(permissions),
+        is_super_admin=(user.username == settings.BOOTSTRAP_ADMIN_USERNAME or "super_admin" in role_names),
+    )
+    from app.crm.dependencies import is_active_configured_salesperson
+
+    hrms_is_mgr, hrms_has_visits = await resolve_hrms_profile_flags(
+        rbac_service.role_repository.session,
+        user_id=user.id,
+        roles=role_names,
+    )
+    crm_active_sp = await is_active_configured_salesperson(
+        rbac_service.role_repository.session,
+        user.id,
+    )
 
     profile = ProfileResponse(
         id=user.id,
@@ -447,8 +537,13 @@ async def sso_handover_login(
         last_login_at=user.last_login_at,
         password_changed_at=user.password_changed_at,
         created_at=user.created_at,
-        roles=[role.name for role in roles],
+        roles=role_names,
         permissions=sorted(permissions),
+        hrms_effective_modules=hrms_eff_mods,
+        hrms_assigned_location_ids=hrms_loc_ids,
+        hrms_is_manager=hrms_is_mgr,
+        hrms_has_assigned_site_visits=hrms_has_visits,
+        crm_is_active_salesperson=crm_active_sp,
     )
 
     await audit_service.record(
@@ -470,3 +565,30 @@ async def sso_handover_login(
 
     data = _token_response(access_token, refresh_token, user=profile).model_dump(mode="json")
     return build_success_response(data=data, request_id=request.state.request_id)
+
+
+class EcosystemExchangeCodeRequest(BaseModel):
+    session_id: str | None = None
+
+
+@router.post("/ecosystem-exchange-code", summary="Mint a single-use ERP_Main exchange code for switching")
+async def mint_ecosystem_exchange_code(
+    payload: EcosystemExchangeCodeRequest,
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Issue a short-lived single-use exchange_code at ERP_Main for the caller's own central session."""
+    from app.core.exceptions import ForbiddenException
+
+    requested_sid = (payload.session_id or "").strip()
+    token_sid = (current_user.session_id or "").strip()
+    sid = requested_sid or token_sid
+    if not sid or sid.startswith(("loc-", "ihm-sess-", "ylm-sess-", "local-")):
+        raise UnauthorizedException("Only central ecosystem sessions can obtain an exchange code.")
+    if token_sid and sid != token_sid:
+        raise ForbiddenException("Cannot request an exchange code for another session.")
+    code = await request_exchange_code_from_erp_main(sid)
+    return build_success_response(
+        data={"session_id": sid, "exchange_code": code},
+        request_id=request.state.request_id,
+    )

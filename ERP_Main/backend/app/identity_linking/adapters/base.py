@@ -33,6 +33,7 @@ class BaseErpProvisioningAdapter(ABC):
         username: str | None = None,
         first_name: str | None = None,
         last_name: str | None = None,
+        phone: str | None = None,
         target_organization_id: str | None = None,
         password: str | None = None,
     ) -> dict[str, Any]:

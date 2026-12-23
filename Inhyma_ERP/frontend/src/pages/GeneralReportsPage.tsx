@@ -12,6 +12,7 @@ import { AppShell } from "@/components/AppShell";
 import { Breadcrumb } from "@/components/Breadcrumb";
 import { Pagination } from "@/components/Pagination";
 import { errorMessage } from "@/lib/api";
+import { useAuth } from "@/lib/hooks";
 import { fetchCallLogReport, fetchMonthlySummary } from "@/lib/technicalTasksApi";
 import type { TechnicalCallLogReportRow, TechnicalMonthlySummary } from "@/types/technicalTasks";
 
@@ -90,7 +91,44 @@ const GeneralReportsSkeletonRows: React.FC<{ count?: number }> = ({ count = 8 })
 
 export function GeneralReportsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const currentTab = searchParams.get("tab") || "call-logs";
+  const { profile, isSuperAdmin } = useAuth();
+  const reportAccess = useMemo(() => {
+    if (!profile || isSuperAdmin) {
+      return { canCallLogs: true, canMonthlySummary: true };
+    }
+    const perms = Array.isArray(profile.permissions) ? profile.permissions : [];
+    const has = (code: string) => perms.includes(code);
+    const hasAnyGeneralPerm =
+      has("general_reports.view") ||
+      has("general_reports.call_logs.view") ||
+      has("general_reports.monthly_summary.view") ||
+      has("general_reports.manage");
+    const canManage = has("general_reports.manage") || (!hasAnyGeneralPerm && has("technicaltask.manage"));
+    return {
+      canCallLogs:
+        canManage ||
+        has("general_reports.call_logs.view") ||
+        (!hasAnyGeneralPerm && (has("technicaltask.call_logs.view") || has("technicaltask.view"))),
+      canMonthlySummary:
+        canManage ||
+        has("general_reports.monthly_summary.view") ||
+        (!hasAnyGeneralPerm && has("technicaltask.view")),
+    };
+  }, [profile, isSuperAdmin]);
+
+  const requestedTab = searchParams.get("tab") || "call-logs";
+  const currentTab =
+    requestedTab === "monthly-summary"
+      ? reportAccess.canMonthlySummary
+        ? "monthly-summary"
+        : reportAccess.canCallLogs
+          ? "call-logs"
+          : "none"
+      : reportAccess.canCallLogs
+        ? "call-logs"
+        : reportAccess.canMonthlySummary
+          ? "monthly-summary"
+          : "none";
 
   const handleTabChange = (tabKey: string) => {
     setSearchParams({ tab: tabKey });
@@ -222,57 +260,61 @@ export function GeneralReportsPage() {
             marginBottom: "20px",
           }}
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={currentTab === "call-logs"}
-            data-testid="tab-call-logs"
-            onClick={() => handleTabChange("call-logs")}
-            style={{
-              padding: "10px 18px",
-              fontSize: 14,
-              fontWeight: 600,
-              background: "none",
-              border: "none",
-              borderBottom: currentTab === "call-logs" ? "2px solid #0061f2" : "2px solid transparent",
-              marginBottom: "-2px",
-              color: currentTab === "call-logs" ? "#0061f2" : "#64748b",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              transition: "all 0.15s ease",
-            }}
-          >
-            <span>📋</span>
-            <span>Technical Call Log Report</span>
-          </button>
+          {reportAccess.canCallLogs && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={currentTab === "call-logs"}
+              data-testid="tab-call-logs"
+              onClick={() => handleTabChange("call-logs")}
+              style={{
+                padding: "10px 18px",
+                fontSize: 14,
+                fontWeight: 600,
+                background: "none",
+                border: "none",
+                borderBottom: currentTab === "call-logs" ? "2px solid #0061f2" : "2px solid transparent",
+                marginBottom: "-2px",
+                color: currentTab === "call-logs" ? "#0061f2" : "#64748b",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                transition: "all 0.15s ease",
+              }}
+            >
+              <span>📋</span>
+              <span>Technical Call Log Report</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={currentTab === "monthly-summary"}
-            data-testid="tab-monthly-summary"
-            onClick={() => handleTabChange("monthly-summary")}
-            style={{
-              padding: "10px 18px",
-              fontSize: 14,
-              fontWeight: 600,
-              background: "none",
-              border: "none",
-              borderBottom: currentTab === "monthly-summary" ? "2px solid #0061f2" : "2px solid transparent",
-              marginBottom: "-2px",
-              color: currentTab === "monthly-summary" ? "#0061f2" : "#64748b",
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              transition: "all 0.15s ease",
-            }}
-          >
-            <span>📊</span>
-            <span>Open vs Closed Monthly Summary</span>
-          </button>
+          {reportAccess.canMonthlySummary && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={currentTab === "monthly-summary"}
+              data-testid="tab-monthly-summary"
+              onClick={() => handleTabChange("monthly-summary")}
+              style={{
+                padding: "10px 18px",
+                fontSize: 14,
+                fontWeight: 600,
+                background: "none",
+                border: "none",
+                borderBottom: currentTab === "monthly-summary" ? "2px solid #0061f2" : "2px solid transparent",
+                marginBottom: "-2px",
+                color: currentTab === "monthly-summary" ? "#0061f2" : "#64748b",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                transition: "all 0.15s ease",
+              }}
+            >
+              <span>📊</span>
+              <span>Open vs Closed Monthly Summary</span>
+            </button>
+          )}
         </div>
 
         {/* ---------------------------------------------------------------- */}
@@ -845,6 +887,23 @@ export function GeneralReportsPage() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+        {currentTab === "none" && (
+          <div
+            data-testid="general-reports-no-tabs"
+            style={{
+              background: "#fff",
+              border: "1px solid #e2e8f0",
+              borderRadius: 8,
+              padding: "36px 24px",
+              textAlign: "center",
+              color: "#475569",
+              fontSize: 14,
+            }}
+          >
+            No General Reports tabs are enabled for your role. Contact your administrator to grant{" "}
+            <strong>Tab: Technical Call Log Report</strong> or <strong>Tab: Open vs Closed Monthly Summary</strong>.
           </div>
         )}
       </main>

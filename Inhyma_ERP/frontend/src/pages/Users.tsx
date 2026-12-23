@@ -16,14 +16,22 @@ import { Banner, Modal, TableMessageRow } from "@/components/ui";
 import { Pagination } from "@/components/Pagination";
 import { SortHeader } from "@/components/SortHeader";
 import { SelectField, TextField } from "@/components/fields";
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut, toQueryString } from "@/lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost, errorMessage, toQueryString } from "@/lib/api";
 import { Auth } from "@/lib/auth";
 import { getEcosystemCookie, setEcosystemCookie } from "@/lib/ecosystemSession";
 import { useAuth, useDebouncedValue, useModalHistorySync, usePendingGuard } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
-import { friendlyPermissionLabel, groupPermissionsByModule, MODULE_NAMES } from "@/lib/permissionLabels";
+import { syncUserPermissionOverrides, type AutoSaveStatus } from "@/lib/rbacOverrides";
+import {
+  DEPRECATED_PERMISSION_CODES,
+  filterActivePermissions,
+  filterNavPermissionSections,
+  friendlyPermissionDescription,
+  friendlyPermissionLabel,
+  groupPermissionsByModule,
+  MODULE_NAMES,
+} from "@/lib/permissionLabels";
 import type {
-  BulkPermissionOverrideItem,
   EffectivePermissionsBreakdown,
   ItemsPage,
   Permission,
@@ -52,7 +60,7 @@ const STATUS_OPTIONS: [string, string][] = [
  * role every other new account gets automatically. "admin" is blocked too,
  * so a same-named duplicate role can't be recreated after being retired.
  */
-const RESERVED_ROLE_NAMES = new Set(["super_admin", "user", "admin"]);
+const RESERVED_ROLE_NAMES = new Set(["super_admin", "user", "admin", "technician"]);
 
 
 
@@ -102,11 +110,13 @@ function UserTableSkeletonRows({ count = 8 }: { count?: number }) {
 
 /** Friendly display name for a role name coming back from the API. */
 function roleDisplayName(name: string): string {
-  if (name === "super_admin") return "Admin";
+  const lower = name.toLowerCase();
+  if (lower === "super_admin") return "Admin";
   // "employee" was the old internal name for the default role in an
   // earlier version of the seed script; "user" is the current one.
   // Both are shown the same way in case an older database still has it.
-  if (name === "employee" || name === "user") return "User";
+  if (lower === "employee" || lower === "user") return "User";
+  if (lower === "technician") return "Technician";
   return name;
 }
 
@@ -416,7 +426,12 @@ export function UsersPage() {
   const [overridesChecked, setOverridesChecked] = useState<Set<string>>(new Set());
   const [overridesSearch, setOverridesSearch] = useState("");
   const [overridesLoading, setOverridesLoading] = useState(false);
-  const [overridesSaving, setOverridesSaving] = useState(false);
+  const [overridesSaveStatus, setOverridesSaveStatus] = useState<AutoSaveStatus>("idle");
+
+  const overridesCheckedRef = useRef<Set<string>>(new Set());
+  const overridesUserIdRef = useRef<string | null>(null);
+  const overridesQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const overridesInFlightRef = useRef<number>(0);
 
   // Row checkboxes + select-all -- no bulk action reads this selection yet,
   // matching the source's chrome-only checkbox column.
@@ -454,7 +469,7 @@ export function UsersPage() {
     (async () => {
       try {
         const { data } = await apiGet<Permission[]>("/rbac/permissions");
-        setAllPermissions(data || []);
+        setAllPermissions(filterActivePermissions(data || []));
       } catch {
         /* the overrides modal degrades to "no permissions found" */
       }
@@ -546,9 +561,9 @@ export function UsersPage() {
     if (eligibleUsers.length === 0) {
       alert(
         "None of the selected accounts can be deactivated.\n\n" +
-          (isSelfSelected ? "• You cannot deactivate your own account.\n" : "") +
-          (hasSuperAdmin ? "• Super Administrator accounts cannot be deactivated.\n" : "") +
-          "• Accounts already inactive cannot be deactivated again."
+        (isSelfSelected ? "• You cannot deactivate your own account.\n" : "") +
+        (hasSuperAdmin ? "• Super Administrator accounts cannot be deactivated.\n" : "") +
+        "• Accounts already inactive cannot be deactivated again."
       );
       return;
     }
@@ -693,7 +708,7 @@ export function UsersPage() {
           setEditUserRoles(res.data.roles);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 
   async function handleDepartmentChange(roleId: string) {
@@ -857,7 +872,7 @@ export function UsersPage() {
           );
           apiGet<PositionAssignment[]>(`/positions/holders-for-user/${editForm.id}`)
             .then((r) => setViewPositions(r.data || []))
-            .catch(() => {});
+            .catch(() => { });
         }
       } else {
         reload();
@@ -960,39 +975,53 @@ export function UsersPage() {
     });
   }
 
+  async function reloadOverridesState(userId: string) {
+    const [effRes, userPermsRes] = await Promise.all([
+      apiGet<EffectivePermissionsBreakdown>(`/rbac/users/${userId}/effective-permissions`),
+      apiGet<UserPermissionOverride[]>(`/rbac/users/${userId}/permissions`),
+    ]);
+    if (overridesUserIdRef.current !== userId) return;
+    setOverridesBreakdown(effRes.data);
+
+    // Checked = explicit GRANT, or role-inherited and not explicitly
+    // DENYed -- mirrors the backend's own override-wins-over-role
+    // resolution order, so the grid opens showing exactly the effective set.
+    const overrideMap = new Map(
+      (userPermsRes.data || [])
+        .filter((o) => !DEPRECATED_PERMISSION_CODES.has(o.code))
+        .map((o) => [o.code, o.is_granted])
+    );
+    const roleGranted = new Set(
+      (effRes.data.role_permissions || []).filter((c) => !DEPRECATED_PERMISSION_CODES.has(c))
+    );
+    const initialChecked = new Set<string>();
+    for (const code of new Set([...overrideMap.keys(), ...roleGranted])) {
+      if (DEPRECATED_PERMISSION_CODES.has(code)) continue;
+      const override = overrideMap.get(code);
+      const checked = override === true || (override === undefined && roleGranted.has(code));
+      if (checked) initialChecked.add(code);
+    }
+    overridesCheckedRef.current = initialChecked;
+    setOverridesChecked(initialChecked);
+  }
+
   /** Open the checkbox-grid permission-overrides modal for one user. */
   async function openUserOverridesModal(userId: string, userLabel: string) {
+    overridesUserIdRef.current = userId;
+    overridesCheckedRef.current = new Set();
     setOverridesUserId(userId);
     setOverridesUsername(userLabel);
     setOverridesSearch("");
     setOverridesLoading(true);
+    setOverridesSaveStatus("idle");
     setOverridesBreakdown(null);
     setOverridesChecked(new Set());
     try {
-      let perms = allPermissions;
-      if (!perms || perms.length === 0) {
-        const permsRes = await apiGet<Permission[]>("/rbac/permissions");
-        perms = permsRes.data || [];
-        setAllPermissions(perms);
-      }
-      const [effRes, userPermsRes] = await Promise.all([
-        apiGet<EffectivePermissionsBreakdown>(`/rbac/users/${userId}/effective-permissions`),
-        apiGet<UserPermissionOverride[]>(`/rbac/users/${userId}/permissions`),
+      const [permsRes] = await Promise.all([
+        apiGet<Permission[]>("/rbac/permissions"),
+        reloadOverridesState(userId),
       ]);
-      setOverridesBreakdown(effRes.data);
-
-      // Checked = explicit GRANT, or role-inherited and not explicitly
-      // DENYed -- mirrors the backend's own override-wins-over-role
-      // resolution order, so the grid opens showing exactly the effective set.
-      const overrideMap = new Map((userPermsRes.data || []).map((o) => [o.code, o.is_granted]));
-      const roleGranted = new Set(effRes.data.role_permissions || []);
-      const initialChecked = new Set<string>();
-      for (const code of new Set([...overrideMap.keys(), ...roleGranted])) {
-        const override = overrideMap.get(code);
-        const checked = override === true || (override === undefined && roleGranted.has(code));
-        if (checked) initialChecked.add(code);
-      }
-      setOverridesChecked(initialChecked);
+      setAllPermissions(filterActivePermissions(permsRes.data || []));
     } catch (err) {
       setError(err);
     } finally {
@@ -1000,33 +1029,44 @@ export function UsersPage() {
     }
   }
 
-  /** Bulk-diff save: see handleSaveUserOverrides in Rbac.tsx for the same logic, explained in detail there. */
-  async function handleSaveUserOverrides() {
-    if (!overridesUserId || !overridesBreakdown) return;
-    setOverridesSaving(true);
-    try {
-      const roleGranted = new Set(overridesBreakdown.role_permissions || []);
-      const overrides: BulkPermissionOverrideItem[] = [];
-      for (const p of allPermissions) {
-        const checked = overridesChecked.has(p.code);
-        const isRoleGranted = roleGranted.has(p.code);
-        if (checked && !isRoleGranted) {
-          overrides.push({ permission_id: p.id, is_granted: true });
-        } else if (!checked && isRoleGranted) {
-          overrides.push({ permission_id: p.id, is_granted: false });
+  /** Optimistically update overrides and persist immediately without a Save button. */
+  function applyOverridesUpdate(nextChecked: Set<string>) {
+    overridesCheckedRef.current = nextChecked;
+    setOverridesChecked(nextChecked);
+
+    const targetUserId = overridesUserIdRef.current;
+    const breakdown = overridesBreakdown;
+    if (!targetUserId || !breakdown) return;
+
+    overridesInFlightRef.current += 1;
+    setOverridesSaveStatus("saving");
+    const rolePerms = breakdown.role_permissions || [];
+    const permsSnapshot = allPermissions;
+    overridesQueueRef.current = overridesQueueRef.current
+      .catch(() => { })
+      .then(async () => {
+        let failed = false;
+        try {
+          await syncUserPermissionOverrides(targetUserId, permsSnapshot, nextChecked, rolePerms);
+        } catch (err) {
+          failed = true;
+          showToast(errorMessage(err) || "Failed to update permission override.", "error");
+          setError(err);
+          try {
+            await reloadOverridesState(targetUserId);
+          } catch {
+            // Keep surfaced error
+          }
+        } finally {
+          overridesInFlightRef.current = Math.max(0, overridesInFlightRef.current - 1);
+          if (overridesInFlightRef.current === 0 && overridesUserIdRef.current === targetUserId) {
+            setOverridesSaveStatus(failed ? "error" : "saved");
+          }
         }
-      }
-      await apiPut(`/rbac/users/${overridesUserId}/permissions/bulk`, { overrides });
-      showToast("Permissions updated for user.", "success");
-      setOverridesUserId(null);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setOverridesSaving(false);
-    }
+      });
   }
 
-  const canManage = hasPermission("user.action") || isSuperAdmin;
+  const canManage = hasPermission("user.action") || hasPermission("user.manage") || isSuperAdmin;
 
   return (
     <AppShell activeKey="users" pageClassName="page-users">
@@ -1041,14 +1081,15 @@ export function UsersPage() {
 
         <div className="card">
           <div className="toolbar" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-            <div style={{ display: "flex", gap: "10px", alignItems: "center", flex: 1, minWidth: "280px" }}>
+            <div style={{ display: "flex", gap: "10px", alignItems: "center", flex: 1, minWidth: 0, flexWrap: "wrap", maxWidth: "100%" }}>
               <input
                 type="text"
                 placeholder="Search display name, email, employee code..."
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
+                style={{ minWidth: 0, flex: "1 1 200px", width: "100%", maxWidth: "100%", boxSizing: "border-box" }}
               />
-              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ minWidth: 0, maxWidth: "100%" }}>
                 <option value="">All statuses</option>
                 {STATUS_OPTIONS.map(([value, label]) => (
                   <option key={value} value={value}>
@@ -1420,10 +1461,10 @@ export function UsersPage() {
               {(allUsers.length > 0 ? allUsers : rows)
                 .filter((u) => u.is_active !== false && String(u.status || "ACTIVE").toUpperCase() === "ACTIVE")
                 .map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.display_name || u.full_name || u.employee_name || u.email || "Unnamed"} ({u.email || "No Login"})
-                </option>
-              ))}
+                  <option key={u.id} value={u.id}>
+                    {u.display_name || u.full_name || u.employee_name || u.email || "Unnamed"} ({u.email || "No Login"})
+                  </option>
+                ))}
             </SelectField>
             {autoManagerNotice ? (
               <span
@@ -1944,10 +1985,6 @@ export function UsersPage() {
                     <StatusBadge status={viewUser.status} isActive={viewUser.is_active} />
                   )}
                   {renderDetailField("Is Active", viewUser.is_active ? "Yes" : "No")}
-                  {renderDetailField(
-                    "Must Change Password",
-                    viewUser.must_change_password ? "Yes (Required on next login)" : "No"
-                  )}
                   {renderDetailField("Failed Login Attempts", viewUser.failed_login_count ?? 0)}
                   {renderDetailField(
                     "Last Login",
@@ -2220,7 +2257,10 @@ export function UsersPage() {
       <Modal
         open={Boolean(overridesUserId)}
         title={`🔑 Manage Permission Overrides — ${overridesUsername}`}
-        onClose={() => setOverridesUserId(null)}
+        onClose={() => {
+          overridesUserIdRef.current = null;
+          setOverridesUserId(null);
+        }}
         cardStyle={{ maxWidth: "820px", width: "100%", height: "100vh", maxHeight: "100vh", display: "flex", flexDirection: "column", padding: 0 }}
       >
         {overridesLoading || !overridesBreakdown ? (
@@ -2316,7 +2356,7 @@ export function UsersPage() {
                     type="button"
                     className="btn btn-small"
                     style={{ background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", fontWeight: 600 }}
-                    onClick={() => setOverridesChecked(new Set(allPermissions.map((p) => p.code)))}
+                    onClick={() => applyOverridesUpdate(new Set(filterActivePermissions(allPermissions).map((p) => p.code)))}
                   >
                     🟢 Grant All
                   </button>
@@ -2324,7 +2364,7 @@ export function UsersPage() {
                     type="button"
                     className="btn btn-small"
                     style={{ background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", fontWeight: 600 }}
-                    onClick={() => setOverridesChecked(new Set())}
+                    onClick={() => applyOverridesUpdate(new Set())}
                   >
                     🔴 Deny All
                   </button>
@@ -2333,7 +2373,7 @@ export function UsersPage() {
                     className="btn btn-small"
                     style={{ background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1", fontWeight: 600 }}
                     onClick={() => {
-                      setOverridesChecked(new Set(overridesBreakdown.role_permissions || []));
+                      applyOverridesUpdate(new Set(overridesBreakdown.role_permissions || []));
                     }}
                   >
                     🔄 Reset to Departments
@@ -2341,28 +2381,15 @@ export function UsersPage() {
                 </div>
               </div>
 
-              {/* Permission Groups */}
+              {/* Permission Groups (unified canonical catalog matching Department Permissions — RBAC-BUG-009) */}
               {(() => {
-                const assignablePermissions = allPermissions.filter(
-                  (p) => p.module !== "feed" && !p.code.startsWith("feed.")
-                );
+                const assignablePermissions = filterActivePermissions(allPermissions);
                 const groups = groupPermissionsByModule(assignablePermissions);
-                const q = overridesSearch.trim().toLowerCase();
                 const roleGranted = new Set(overridesBreakdown.role_permissions || []);
-                const modKeys = Object.keys(groups)
-                  .sort()
-                  .filter((modKey) =>
-                    !q
-                      ? true
-                      : groups[modKey].some(
-                        (p) =>
-                          p.code.toLowerCase().includes(q) ||
-                          (p.description || "").toLowerCase().includes(q) ||
-                          modKey.toLowerCase().includes(q)
-                      )
-                  );
+                const explicitDenied = new Set(overridesBreakdown.user_denies || []);
+                const orderedSections = filterNavPermissionSections(groups, overridesSearch);
 
-                if (modKeys.length === 0) {
+                if (orderedSections.length === 0) {
                   return (
                     <div className="muted" style={{ textAlign: "center", padding: "40px" }}>
                       No permissions match your search query.
@@ -2370,130 +2397,220 @@ export function UsersPage() {
                   );
                 }
 
-                return modKeys.map((modKey) => {
-                  const items = q
-                    ? groups[modKey].filter(
-                      (p) =>
-                        p.code.toLowerCase().includes(q) ||
-                        (p.description || "").toLowerCase().includes(q) ||
-                        modKey.toLowerCase().includes(q)
-                    )
-                    : groups[modKey];
-                  const allCheckedInMod = items.every((p) => overridesChecked.has(p.code));
-                  const checkedCountInMod = items.filter((p) => overridesChecked.has(p.code)).length;
+                return orderedSections.map((section) => (
+                  <div
+                    key={section.id}
+                    data-nav-section={section.id}
+                    style={{ display: "flex", flexDirection: "column", gap: "10px", marginBottom: "14px" }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        letterSpacing: "0.08em",
+                        textTransform: "uppercase",
+                        color: "#475569",
+                        background: "#f1f5f9",
+                        borderLeft: "3px solid #0061f2",
+                        padding: "5px 10px",
+                        borderRadius: "4px",
+                      }}
+                    >
+                      {section.title}
+                    </div>
+                    {section.modules.map(({ modKey, items }) => {
+                      const allCheckedInMod = items.every((p) => overridesChecked.has(p.code));
+                      const checkedCountInMod = items.filter((p) => overridesChecked.has(p.code)).length;
 
-                  return (
-                    <div className="permission-group" key={modKey}>
-                      <div className="permission-group-header">
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <span className="permission-group-title">
-                            {MODULE_NAMES[modKey] || modKey.toUpperCase()}
-                          </span>
-                          <span style={{ fontSize: 11, background: "#e2e8f0", color: "#475569", padding: "1px 6px", borderRadius: 10, fontWeight: 600 }}>
-                            {checkedCountInMod} / {items.length} active
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className="toggle-btn"
-                          onClick={() => {
-                            setOverridesChecked((prev) => {
-                              const next = new Set(prev);
-                              items.forEach((p) => {
-                                if (allCheckedInMod) next.delete(p.code);
-                                else next.add(p.code);
-                              });
-                              return next;
-                            });
-                          }}
-                        >
-                          {allCheckedInMod ? "Deselect Group" : "Select Group"}
-                        </button>
-                      </div>
-                      <div className="permission-checks">
-                        {items.map((p) => {
-                          const checked = overridesChecked.has(p.code);
-                          const isRoleGranted = roleGranted.has(p.code);
-                          return (
-                            <label
-                              key={p.code}
-                              style={{
-                                border: checked
-                                  ? isRoleGranted
-                                    ? "1px solid #bfdbfe"
-                                    : "1px solid #86efac"
-                                  : isRoleGranted
-                                    ? "1px solid #fca5a5"
-                                    : "1px solid #e2e8f0",
-                                background: checked
-                                  ? isRoleGranted
-                                    ? "#eff6ff"
-                                    : "#f0fdf4"
-                                  : isRoleGranted
-                                    ? "#fef2f2"
-                                    : "#ffffff",
+                      return (
+                        <div className="permission-group" key={modKey}>
+                          <div className="permission-group-header">
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <span className="permission-group-title">
+                                {MODULE_NAMES[modKey] || modKey.toUpperCase()}
+                              </span>
+                              <span style={{ fontSize: 11, background: "#e2e8f0", color: "#475569", padding: "1px 6px", borderRadius: 10, fontWeight: 600 }}>
+                                {checkedCountInMod} / {items.length} active
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="toggle-btn"
+                              onClick={() => {
+                                const next = new Set(overridesCheckedRef.current);
+                                items.forEach((p) => {
+                                  if (allCheckedInMod) next.delete(p.code);
+                                  else next.add(p.code);
+                                });
+                                applyOverridesUpdate(next);
                               }}
                             >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => {
-                                  setOverridesChecked((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(p.code)) next.delete(p.code);
-                                    else next.add(p.code);
-                                    return next;
-                                  });
-                                }}
-                              />
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-                                  <span style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>
-                                    {friendlyPermissionLabel(p.code)}
-                                  </span>
-                                  {checked && !isRoleGranted && (
-                                    <span className="chip-grant" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
-                                      + EXTRA GRANTED
-                                    </span>
-                                  )}
-                                  {!checked && isRoleGranted && (
-                                    <span className="chip-deny" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
-                                      ✕ DIRECT DENIED
-                                    </span>
-                                  )}
-                                  {checked && isRoleGranted && (
-                                    <span className="chip-role" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
-                                      FROM DEPARTMENT
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", marginTop: 2 }}>
-                                  {p.code}
-                                </div>
-                              </div>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                });
+                              {allCheckedInMod ? "Deselect Group" : "Select Group"}
+                            </button>
+                          </div>
+                          {modKey === "feed" && (
+                            <div
+                              data-testid="feed-permission-guidance-banner"
+                              style={{
+                                margin: "8px 12px 4px",
+                                padding: "8px 12px",
+                                borderRadius: 6,
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1e3a8a",
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              <strong>Universal Employee Access:</strong> Every authenticated employee can
+                              access Feed, view visible posts, react, comment, and reply in their DMs without
+                              needing separate <code>feed.view</code> or <code>feed.interact</code> grants.
+                              Assign <code>feed.create</code> or <code>feed.manage</code> only for broadcast
+                              publishing or moderation.
+                            </div>
+                          )}
+                          {modKey === "task" && (
+                            <div
+                              data-testid="task-permission-guidance-banner"
+                              style={{
+                                margin: "8px 12px 4px",
+                                padding: "8px 12px",
+                                borderRadius: 6,
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1e3a8a",
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              <strong>Universal Access &amp; Automatic Department Visibility:</strong> Every
+                              authenticated employee can open Enterprise Tasks and work on or escalate their
+                              own tasks without needing <code>task.view</code>. Department Managers
+                              automatically see their assigned department&apos;s tasks based on department
+                              leadership (without seeing other departments). Assign <code>task.all_view</code>,{" "}
+                              <code>task.manage</code>, or <code>task.delete</code> only for cross-department
+                              oversight or deletion authority.
+                            </div>
+                          )}
+                          {modKey === "crm" && (
+                            <div
+                              data-testid="crm-permission-guidance-banner"
+                              style={{
+                                margin: "8px 12px 4px",
+                                padding: "8px 12px",
+                                borderRadius: 6,
+                                background: "#eff6ff",
+                                border: "1px solid #bfdbfe",
+                                color: "#1e3a8a",
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              <strong>Configured Salespeople:</strong> Active salespeople enabled in{" "}
+                              <em>Salesperson Configuration</em> automatically access their assigned leads and
+                              common pipelines (view, select, and create new pipelines) without requiring
+                              individual Lead or Pipeline permission grants. Assign the permissions below only
+                              for Admins and explicitly authorized CRM users.
+                            </div>
+                          )}
+                          <div className="permission-checks">
+                            {items.map((p) => {
+                              const checked = overridesChecked.has(p.code);
+                              const isRoleGranted = roleGranted.has(p.code);
+                              const isExplicitlyDenied = !checked && (isRoleGranted || explicitDenied.has(p.code));
+                              return (
+                                <label
+                                  key={p.code}
+                                  style={{
+                                    border: checked
+                                      ? isRoleGranted
+                                        ? "1px solid #bfdbfe"
+                                        : "1px solid #86efac"
+                                      : isExplicitlyDenied
+                                        ? "1px solid #fca5a5"
+                                        : "1px solid #e2e8f0",
+                                    background: checked
+                                      ? isRoleGranted
+                                        ? "#eff6ff"
+                                        : "#f0fdf4"
+                                      : isExplicitlyDenied
+                                        ? "#fef2f2"
+                                        : "#ffffff",
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      const next = new Set(overridesCheckedRef.current);
+                                      if (next.has(p.code)) next.delete(p.code);
+                                      else next.add(p.code);
+                                      applyOverridesUpdate(next);
+                                    }}
+                                  />
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                                      <span style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>
+                                        {friendlyPermissionLabel(p.code)}
+                                      </span>
+                                      {checked && !isRoleGranted && (
+                                        <span className="chip-grant" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
+                                          + EXTRA GRANTED
+                                        </span>
+                                      )}
+                                      {isExplicitlyDenied && (
+                                        <span className="chip-deny" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
+                                          ✕ DIRECT DENIED
+                                        </span>
+                                      )}
+                                      {checked && isRoleGranted && (
+                                        <span className="chip-role" style={{ fontSize: 10, padding: "1px 6px", borderRadius: 4 }}>
+                                          FROM DEPARTMENT
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", marginTop: 2, overflowWrap: "anywhere", wordBreak: "break-word", lineHeight: 1.35 }}>
+                                      {p.code}
+                                    </div>
+                                    {(() => {
+                                      const desc = friendlyPermissionDescription(p.code, p.description);
+                                      return desc ? (
+                                        <div style={{ fontSize: 11.5, color: "#475569", marginTop: 3, lineHeight: 1.35 }}>
+                                          {desc}
+                                        </div>
+                                      ) : null;
+                                    })()}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ));
               })()}
             </div>
 
             {/* Sticky Drawer Footer */}
             {(() => {
               const roleGranted = new Set(overridesBreakdown.role_permissions || []);
+              const explicitDeniesSet = new Set(overridesBreakdown.user_denies || []);
               let extraGrants = 0;
               let roleInherited = 0;
-              let directDenies = 0;
+              const deniedSet = new Set<string>();
               for (const code of overridesChecked) {
                 if (roleGranted.has(code)) roleInherited++;
                 else extraGrants++;
               }
               for (const code of roleGranted) {
-                if (!overridesChecked.has(code)) directDenies++;
+                if (!overridesChecked.has(code)) deniedSet.add(code);
               }
+              for (const code of explicitDeniesSet) {
+                if (!overridesChecked.has(code)) deniedSet.add(code);
+              }
+              const directDenies = deniedSet.size;
 
               return (
                 <div
@@ -2528,17 +2645,44 @@ export function UsersPage() {
                       </span>
                     )}
                   </div>
-                  <div style={{ display: "flex", gap: 12 }}>
-                    <button type="button" className="btn" onClick={() => setOverridesUserId(null)}>
-                      Cancel
-                    </button>
+                  <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                    <span
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "4px 10px",
+                        borderRadius: "12px",
+                        background:
+                          overridesSaveStatus === "saving"
+                            ? "#fef3c7"
+                            : overridesSaveStatus === "error"
+                              ? "#fee2e2"
+                              : "#dcfce7",
+                        color:
+                          overridesSaveStatus === "saving"
+                            ? "#92400e"
+                            : overridesSaveStatus === "error"
+                              ? "#991b1b"
+                              : "#166534",
+                      }}
+                    >
+                      {overridesSaveStatus === "saving"
+                        ? "Saving..."
+                        : overridesSaveStatus === "error"
+                          ? "Save failed"
+                          : overridesSaveStatus === "saved"
+                            ? "Auto-saved"
+                            : "Auto-saves on change"}
+                    </span>
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={overridesSaving}
-                      onClick={() => void handleSaveUserOverrides()}
+                      onClick={() => {
+                        overridesUserIdRef.current = null;
+                        setOverridesUserId(null);
+                      }}
                     >
-                      {overridesSaving ? "Saving..." : "Save Permission Overrides"}
+                      Done
                     </button>
                   </div>
                 </div>

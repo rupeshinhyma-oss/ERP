@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     YINGLIMA_API_URL: str = ""
     INHYMA_API_URL: str = ""
 
+    # Mobile App (Flutter): versions served by GET /mobile/config (below MIN -> forced update).
+    # Optional public API addresses for phones: MOBILE_INHYMA_API_URL / MOBILE_YINGLIMA_API_URL
+    # (only needed when INHYMA_API_URL / YINGLIMA_API_URL point at a private/internal address).
+    MOBILE_MIN_APP_VERSION: str = "1.0.0"
+    MOBILE_LATEST_APP_VERSION: str = "1.0.0"
+    MOBILE_INHYMA_API_URL: str = ""
+    MOBILE_YINGLIMA_API_URL: str = ""
+
     def get_erp_frontend_url(self, erp_key: str) -> str:
         """
         Return the configured frontend dashboard URL for `erp_key` from `.env` / OS environment
@@ -223,7 +231,15 @@ class Settings(BaseSettings):
     )
     PLATFORM_JWT_ALGORITHM: str = "HS256"
     PLATFORM_JWT_ISSUER: str = "erp-main-control-plane"
-    PLATFORM_ACCESS_TOKEN_EXPIRE_MINUTES: int = 5256000
+    PLATFORM_ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+
+    @field_validator("PLATFORM_ACCESS_TOKEN_EXPIRE_MINUTES", mode="after")
+    @classmethod
+    def _cap_platform_access_token_ttl(cls, v: int) -> int:
+        # BUG-003 / BUG-012: Never mint multi-year access tokens even if a legacy .env had 5256000.
+        if v <= 0 or v > 120:
+            return 30
+        return v
 
     # -------------------------------------------------------------------
     # Platform Bootstrap Admin Credentials
@@ -240,6 +256,14 @@ class Settings(BaseSettings):
         default="Super Admin",
         description="Bootstrap platform admin display name.",
     )
+    # BUG-016: Unseeded fallback admin auth is OFF by default and strictly forbidden in production.
+    ALLOW_UNSEEDED_DEV_ADMIN_FALLBACK: bool = Field(
+        default=False,
+        description="Development-only opt-in allowing bootstrap admin login on an unseeded DB. Always rejected in production.",
+    )
+    # BUG-003: Short-lived single-use signed code for POST /global/ecosystem-session/exchange.
+    ECOSYSTEM_EXCHANGE_CODE_EXPIRE_SECONDS: int = 60
+    ECOSYSTEM_SESSION_COOKIE_NAME: str = "ihm_eco_sid"
 
     # -------------------------------------------------------------------
     # ERP Service Identity / Credentials (Phase 3)
@@ -278,8 +302,26 @@ class Settings(BaseSettings):
     )
     GLOBAL_AUTH_JWT_ALGORITHM: str = "HS256"
     GLOBAL_AUTH_JWT_ISSUER: str = "erp-main-global-auth"
-    GLOBAL_ACCESS_TOKEN_EXPIRE_MINUTES: int = 5256000
-    GLOBAL_SESSION_MAX_LIFETIME_HOURS: int = 87600
+    GLOBAL_ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    # Central session (the session id shared by every ERP): 1 year.  Access tokens stay short and are renewed
+    # silently through POST /global/auth/refresh while this session is live.
+    GLOBAL_SESSION_MAX_LIFETIME_HOURS: int = 8760
+
+    @field_validator("GLOBAL_SESSION_MAX_LIFETIME_HOURS", mode="after")
+    @classmethod
+    def _cap_global_session_lifetime(cls, v: int) -> int:
+        # A login lasts at most 1 year (8760 h); a missing/zero/oversized value (e.g. a legacy 87600) means 1 year.
+        if v <= 0 or v > 8760:
+            return 8760
+        return v
+
+    @field_validator("GLOBAL_ACCESS_TOKEN_EXPIRE_MINUTES", mode="after")
+    @classmethod
+    def _cap_global_access_token_ttl(cls, v: int) -> int:
+        # BUG-003 / BUG-012: Keep access tokens short-lived separate from session lifetime.
+        if v <= 0 or v > 120:
+            return 30
+        return v
 
     # Password policy (Phase 4 Step 10) -- identical shape to Yinglima's
     # own `PASSWORD_*`/`MAX_FAILED_LOGIN_ATTEMPTS`/`ACCOUNT_LOCK_MINUTES`
@@ -392,6 +434,41 @@ class Settings(BaseSettings):
 
         return ""
 
+    def get_accepted_service_credentials_for_erp(self, erp_key: str) -> list[str]:
+        """
+        Every credential ERP_Main accepts FROM the given ERP (inbound calls such as session verification).
+
+        * the ERP's own credential (ERP_MAIN_TO_<ERP>_SERVICE_CREDENTIAL) and its _PREVIOUS value, so a rotation
+          never locks an ERP out while the two sides are updated one after the other;
+        * the shared FEDERATION_SERVICE_CREDENTIAL only when that ERP has no credential of its own (backward
+          compatibility) -- once an ERP has its own credential, the shared one cannot be used to act as that ERP.
+        Placeholders containing CHANGE-ME are never accepted.
+        """
+        key_norm = (erp_key or "").strip().lower().replace("-", "_")
+        specific: list[str | None] = []
+        if key_norm in ("yinglima", "yinglima_erp", "erp_02"):
+            specific = [self.ERP_MAIN_TO_YINGLIMA_SERVICE_CREDENTIAL, self.ERP_MAIN_TO_YINGLIMA_SERVICE_CREDENTIAL_PREVIOUS]
+        elif key_norm in ("inhyma", "inhyma_erp", "erp_01"):
+            specific = [self.ERP_MAIN_TO_INHYMA_SERVICE_CREDENTIAL, self.ERP_MAIN_TO_INHYMA_SERVICE_CREDENTIAL_PREVIOUS]
+
+        def usable(value: str | None) -> bool:
+            return bool(value and value.strip() and "CHANGE-ME" not in value)
+
+        accepted: list[str] = []
+        # The credential ERP_Main itself uses toward this ERP follows the same rule (the ERP's own credential, or the
+        # shared one only when it has none), so it is always accepted.
+        primary = self.get_service_credential_for_erp(erp_key)
+        if usable(primary):
+            accepted.append(primary.strip())
+        for value in specific:
+            if usable(value) and value.strip() not in accepted:
+                accepted.append(value.strip())
+        has_own = any(usable(v) for v in specific)
+        shared = (self.FEDERATION_SERVICE_CREDENTIAL or "").strip()
+        if not has_own and usable(shared) and shared not in accepted:
+            accepted.append(shared)
+        return accepted
+
     REPORT_EXPORT_DIR: str = Field(
         default="./app/reporting/exports",
         description="Filesystem directory for generated report export files.",
@@ -479,6 +556,14 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 "CORS_ALLOWED_ORIGINS must not be '*' in a production environment when "
                 "CORS_ALLOW_CREDENTIALS is enabled."
+            )
+        if self.is_production and self.ALLOW_UNSEEDED_DEV_ADMIN_FALLBACK:
+            raise RuntimeError(
+                "ALLOW_UNSEEDED_DEV_ADMIN_FALLBACK cannot be enabled in a production environment."
+            )
+        if self.is_production and self.BOOTSTRAP_ADMIN_PASSWORD.strip() in ("", "ChangeMe!12345"):
+            raise RuntimeError(
+                "BOOTSTRAP_ADMIN_PASSWORD cannot remain empty or the default 'ChangeMe!12345' in production."
             )
         if self.is_production and "sqlite" in self.DATABASE_URL.lower():
             raise RuntimeError(

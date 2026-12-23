@@ -46,6 +46,14 @@ class FinancialPlanningKpis(BaseModel):
     usd_paid: float = 0.0
     usd_balance: float = 0.0
     usd_count: int = 0
+    combined_inr_all: float = 0.0
+    combined_inr_paid: float = 0.0
+    combined_inr_balance: float = 0.0
+    combined_usd_all: float = 0.0
+    combined_usd_paid: float = 0.0
+    combined_usd_balance: float = 0.0
+    total_count: int = 0
+    usd_to_inr_rate: float = 85.0
     pending_count: int = 0
     cleared_count: int = 0
 

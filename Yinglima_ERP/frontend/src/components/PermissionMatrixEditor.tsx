@@ -4,8 +4,8 @@ import {
   MODULE_NAMES,
   MODULE_ICONS,
   PERMISSION_SECTIONS,
+  type PermissionSectionId,
   friendlyPermissionLabel,
-  friendlyActionIcon,
   groupPermissionsByModule,
 } from "@/lib/permissionLabels";
 
@@ -18,9 +18,10 @@ export interface PermissionMatrixEditorProps {
   onSetAllCodes: (codes: Set<string>) => void;
   rolePermissions?: Set<string>; // if provided, enables User Overrides mode
   isReadOnly?: boolean;
+  stickyHeaderTop?: number;
 }
 
-type TabFilter = "all" | "core" | "inventory" | "admin" | "masters" | "overridden";
+type TabFilter = "all" | PermissionSectionId | "other" | "overridden";
 
 export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
   allPermissions,
@@ -31,6 +32,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
   onSetAllCodes,
   rolePermissions,
   isReadOnly = false,
+  stickyHeaderTop,
 }) => {
   const [activeTab, setActiveTab] = useState<TabFilter>("all");
   const [search, setSearch] = useState("");
@@ -75,7 +77,28 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
   const q = search.trim().toLowerCase();
 
   const renderedSections = useMemo(() => {
-    return PERMISSION_SECTIONS.map((section) => {
+    const seen = new Set<string>();
+    const sections = PERMISSION_SECTIONS.map((sec) => {
+      sec.modules.forEach((m) => seen.add(m));
+      return sec;
+    });
+    const unlistedMods = Object.keys(moduleGroups).filter((m) => !seen.has(m)).sort();
+    const allSections =
+      unlistedMods.length > 0
+        ? [
+            ...sections,
+            {
+              id: "other" as const,
+              title: "OTHER MODULES",
+              pillLabel: "Other",
+              icon: "📁",
+              description: "Additional modules",
+              modules: unlistedMods,
+            },
+          ]
+        : sections;
+
+    return allSections.map((section) => {
       // Filter modules belonging to this section
       let mods = section.modules.filter((modKey) => Boolean(moduleGroups[modKey]));
 
@@ -90,6 +113,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
           const modName = MODULE_NAMES[modKey] || modKey;
           const items = moduleGroups[modKey] || [];
           return (
+            section.title.toLowerCase().includes(q) ||
             modName.toLowerCase().includes(q) ||
             modKey.toLowerCase().includes(q) ||
             items.some(
@@ -132,6 +156,25 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <div
+        style={
+          stickyHeaderTop !== undefined
+            ? {
+                position: "sticky",
+                top: stickyHeaderTop,
+                zIndex: 35,
+                background: "#ffffff",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                paddingTop: "8px",
+                paddingBottom: "10px",
+                marginTop: "-8px",
+                borderBottom: "1px solid #e2e8f0",
+              }
+            : { display: "flex", flexDirection: "column", gap: "14px" }
+        }
+      >
       {/* 1. Category Filter Pills */}
       <div
         style={{
@@ -171,7 +214,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
               color: activeTab === "all" ? "#ffffff" : "#64748b",
             }}
           >
-            26
+            {PERMISSION_SECTIONS.reduce((sum, sec) => sum + sec.modules.length, 0)}
           </span>
         </button>
 
@@ -197,7 +240,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                 transition: "all 0.15s ease",
               }}
             >
-              <span>{sec.icon} {sec.title.split("&")[0].trim()}</span>
+              <span>{sec.icon} {sec.pillLabel}</span>
               <span
                 style={{
                   fontSize: "11px",
@@ -350,6 +393,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
           </div>
         </div>
       </div>
+      </div>
 
       {/* 3. Rendered Sections */}
       {renderedSections.length === 0 ? (
@@ -440,14 +484,22 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
               {!isCollapsed && (
                 <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: "12px" }}>
                   {sec.matchingModules.map((modKey) => {
+                    const modIcon = MODULE_ICONS[modKey] || "📁";
+                    const modName = MODULE_NAMES[modKey] || modKey.toUpperCase();
                     let items = moduleGroups[modKey] || [];
                     if (q) {
-                      items = items.filter(
-                        (p) =>
-                          p.code.toLowerCase().includes(q) ||
-                          (p.description || "").toLowerCase().includes(q) ||
-                          friendlyPermissionLabel(p.code).toLowerCase().includes(q)
-                      );
+                      const groupMatches =
+                        sec.title.toLowerCase().includes(q) ||
+                        modName.toLowerCase().includes(q) ||
+                        modKey.toLowerCase().includes(q);
+                      if (!groupMatches) {
+                        items = items.filter(
+                          (p) =>
+                            p.code.toLowerCase().includes(q) ||
+                            (p.description || "").toLowerCase().includes(q) ||
+                            friendlyPermissionLabel(p.code).toLowerCase().includes(q)
+                        );
+                      }
                     }
                     if (activeTab === "overridden" && isUserOverridesMode) {
                       items = items.filter((p) => checkedCodes.has(p.code) !== roleGranted.has(p.code));
@@ -456,8 +508,6 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
 
                     const allCheckedInMod = items.every((p) => checkedCodes.has(p.code));
                     const checkedCountInMod = items.filter((p) => checkedCodes.has(p.code)).length;
-                    const modIcon = MODULE_ICONS[modKey] || "📁";
-                    const modName = MODULE_NAMES[modKey] || modKey.toUpperCase();
 
                     return (
                       <div
@@ -523,7 +573,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                         <div
                           style={{
                             display: "grid",
-                            gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))",
+                            gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
                             gap: "8px",
                           }}
                         >
@@ -533,7 +583,6 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                             const isExtraGrant = isUserOverridesMode && isChecked && !isRole;
                             const isDirectDeny = isUserOverridesMode && !isChecked && isRole;
                             const isDeptInherited = isUserOverridesMode && isChecked && isRole;
-                            const actionIcon = friendlyActionIcon(p.code);
                             const label = friendlyPermissionLabel(p.code);
 
                             // Background and border colors based on state
@@ -561,9 +610,9 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                                 title={`${p.code}\n${p.description || ""}`}
                                 style={{
                                   display: "flex",
-                                  alignItems: "center",
+                                  alignItems: "flex-start",
                                   gap: "8px",
-                                  padding: "6px 8px",
+                                  padding: "7px 9px",
                                   borderRadius: "6px",
                                   border: `1px solid ${cardBorder}`,
                                   background: cardBg,
@@ -582,13 +631,22 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                                     height: "15px",
                                     accentColor: "#0061f2",
                                     cursor: isReadOnly ? "default" : "pointer",
-                                    margin: 0,
+                                    margin: "2px 0 0 0",
+                                    flexShrink: 0,
                                   }}
                                 />
-                                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1px" }}>
-                                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
-                                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                      {actionIcon} {label}
+                                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
+                                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "4px" }}>
+                                    <span
+                                      style={{
+                                        fontSize: "12px",
+                                        fontWeight: 600,
+                                        color: "#1e293b",
+                                        lineHeight: 1.3,
+                                        wordBreak: "break-word",
+                                      }}
+                                    >
+                                      {label}
                                     </span>
                                     {isExtraGrant && (
                                       <span
@@ -621,9 +679,6 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                                       </span>
                                     )}
                                   </div>
-                                  <span style={{ fontSize: "10px", color: "#64748b", fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                    {p.code.split(".").slice(1).join(".") || p.code}
-                                  </span>
                                 </div>
                               </label>
                             );

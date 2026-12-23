@@ -28,6 +28,17 @@ class TaxUpdate(BaseModel):
     status: RecordStatus | None = None
 
 
+class TaxLookupRead(BaseModel):
+    """Lightweight lookup projection, for the permission-free ``/lookup`` endpoint."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    hsn_number: str
+    gst_percent: float
+    import_duty_percent: float
+
+
 class TaxRead(BaseModel):
     """A tax entry as returned by the API."""
 

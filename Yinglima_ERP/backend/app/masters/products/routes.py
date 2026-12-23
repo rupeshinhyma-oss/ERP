@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,12 +33,13 @@ from app.events.dispatcher import EventDispatcher
 from app.masters.products.dependencies import get_product_service
 from app.masters.products.schemas import ImportSummaryRead, ProductCreate, ProductRead, ProductUpdate
 from app.masters.products.service import ProductService
+from app.planning.ws_manager import refresh_planning_cells_in_background
 from app.masters.products.sync_inhyma import (
     is_inhyma_organization,
     sync_product_to_inhyma,
     was_product_synced_to_inhyma,
 )
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission, require_permission
 
 router = APIRouter(prefix="/masters/products", tags=["Masters - Products"])
 logger = get_logger(__name__)
@@ -149,7 +150,7 @@ async def list_products(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.view", "supplier.view", "supplier.create", "supplier.update", "buyer.view", "buyer.create", "buyer.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "sale_process.view", "sale_process.create", "sale_process.update", "planning.view", "product_price.view", "productgallery.products.view", "stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view", "consignment_overview.view", "vat_return.view")),
     light_list: bool | None = None,
 ) -> dict:
     """List products, with search/sort/filter/pagination.
@@ -229,10 +230,14 @@ async def upload_product_image(
     Upload a product image to Cloud Storage (bucket 'yinglima-product-images'),
     falling back to local disk (uploads/products/) if cloud storage is unavailable.
     """
+    from app.common.storage import RASTER_IMAGE_EXTENSIONS, validate_file_upload
+
     content = await file.read()
+    filename = file.filename or "product_image.jpg"
+    validate_file_upload(filename, content, allowed_extensions=RASTER_IMAGE_EXTENSIONS, max_size=10 * 1024 * 1024)
     image_url, _ = await save_uploaded_file(
         content=content,
-        original_filename=file.filename or "product_image.jpg",
+        original_filename=filename,
         bucket="yinglima-product-images",
         local_subfolder="products",
         content_type=file.content_type,
@@ -246,7 +251,7 @@ async def get_product_names_lookup(
     search: str | None = None,
     limit: int = 25,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.view", "supplier.view", "supplier.create", "supplier.update", "buyer.view", "buyer.create", "buyer.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "sale_process.view", "sale_process.create", "sale_process.update", "planning.view", "product_price.view", "productgallery.products.view", "stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view", "consignment_overview.view", "vat_return.view")),
 ) -> dict:
     """Return lightweight product name suggestions matching search term anywhere in the name."""
     names = await service.search_product_names(search=search, limit=min(limit, 50))
@@ -269,7 +274,25 @@ async def get_product(
     product_id: uuid.UUID,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "product.view",
+            "supplier.view",
+            "buyer.view",
+            "inquiry.view",
+            "local_purchase.view",
+            "sale_process.view",
+            "planning.view",
+            "planning.read",
+            "product_price.view",
+            "productgallery.products.view",
+            "stock_movement.inward.view",
+            "stock_movement.outward.view",
+            "stock_movement.ledger.view",
+            "consignment_overview.view",
+            "vat_return.view",
+        )
+    ),
 ) -> dict:
     """Fetch a single product by ID (authenticated lookup)."""
     product = await service.get_by_id_or_raise(product_id)
@@ -282,13 +305,19 @@ async def update_product(
     product_id: uuid.UUID,
     payload: ProductUpdate,
     request: Request,
+    background_tasks: BackgroundTasks,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.update")),
+    current_user: CurrentUser = Depends(require_any_permission("product.update", "productgallery.delete")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
-    product = await service.update(product_id, **payload.model_dump(exclude_unset=True))
+    patch_data = payload.model_dump(exclude_unset=True)
+    if "product.update" not in current_user.permissions:
+        if not set(patch_data.keys()).issubset({"images", "image_url", "images_json"}):
+            from app.core.exceptions import ForbiddenException
+            raise ForbiddenException("This action requires the 'product.update' permission.")
+    product = await service.update(product_id, defer_planning_refresh=True, **patch_data)
     data = ProductRead.model_validate(product).model_dump(mode="json")
     await _record_action(
         audit_service=audit_service,
@@ -307,6 +336,7 @@ async def update_product(
         user_id=current_user.id,
         changes=payload.model_dump(exclude_none=True, mode="json"),
     )
+    background_tasks.add_task(refresh_planning_cells_in_background, "product", product.id)
     # Sync update to Inhyma if Inhyma org selected or already mapped
     if await is_inhyma_organization(
         db, product=product, organization_ids=getattr(payload, "organization_ids", None), organization_id=getattr(payload, "organization_id", None)

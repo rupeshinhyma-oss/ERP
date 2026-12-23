@@ -14,6 +14,26 @@ vi.mock("@/components/AppShell", () => ({
   ),
 }));
 
+const authState = vi.hoisted(() => ({
+  perms: ["reorder.view", "reorder.export", "reorder.manage"] as string[],
+}));
+
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hooks")>();
+  return {
+    ...actual,
+    useAuth: () => ({
+      profile: { id: "u-ro", username: "ro_tester", display_name: "RO Tester" },
+      isSuperAdmin: false,
+      hasPermission: (code?: string | null) =>
+        !code ||
+        authState.perms.includes("*") ||
+        authState.perms.includes(code) ||
+        (code.endsWith(".view") && authState.perms.includes(code.replace(/\.view$/, ".manage"))),
+    }),
+  };
+});
+
 // Mock sales order PDF generator
 vi.spyOn(salesPdfModule, "generateSalesOrderPdf").mockReturnValue({} as any);
 

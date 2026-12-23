@@ -29,7 +29,7 @@ from app.masters.additional_charges.schemas import (
     ImportSummaryRead,
 )
 from app.masters.additional_charges.service import AdditionalChargeService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/additional-charges", tags=["Masters - Additional Charges"])
 
@@ -91,7 +91,7 @@ async def create_additional_charge(
     payload: AdditionalChargeCreate,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.create")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.create", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -124,7 +124,7 @@ async def list_additional_charges(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    _current_user: CurrentUser = Depends(require_permission("additionalcharge.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("additionalcharge.view", "additionalcharge.manage")),
 ) -> dict:
     """List additional charges, with search/sort/filter/pagination."""
     charges, total = await service.list_paginated(query)
@@ -138,7 +138,7 @@ async def export_additional_charges(
     request: Request,
     format: str = "csv",
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.export")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.export", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every additional charge entry as a CSV or XLSX file."""
@@ -168,7 +168,7 @@ async def import_additional_charges(
     request: Request,
     file: UploadFile = File(...),
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.import")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.import", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import additional charges from an uploaded CSV or XLSX file."""
@@ -215,7 +215,7 @@ async def get_additional_charge(
     charge_id: uuid.UUID,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    _current_user: CurrentUser = Depends(require_permission("additionalcharge.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("additionalcharge.view", "additionalcharge.update", "additionalcharge.manage")),
 ) -> dict:
     """Fetch an additional charge entry by its UUID."""
     charge = await service.get_by_id_or_raise(charge_id)
@@ -229,7 +229,7 @@ async def update_additional_charge(
     payload: AdditionalChargeUpdate,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.update")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.update", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -263,7 +263,7 @@ async def activate_additional_charge(
     charge_id: uuid.UUID,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.update")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.update", "additionalcharge.bulk_action", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -296,7 +296,7 @@ async def deactivate_additional_charge(
     charge_id: uuid.UUID,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.update")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.update", "additionalcharge.bulk_action", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -328,7 +328,7 @@ async def delete_additional_charge(
     charge_id: uuid.UUID,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.delete", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -359,7 +359,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.bulk_action", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of additional charge IDs."""
@@ -392,7 +392,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: AdditionalChargeService = Depends(get_additional_charge_service),
-    current_user: CurrentUser = Depends(require_permission("additionalcharge.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("additionalcharge.delete", "additionalcharge.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of additional charge IDs."""

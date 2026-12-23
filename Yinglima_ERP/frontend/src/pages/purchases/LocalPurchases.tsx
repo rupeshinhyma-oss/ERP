@@ -10,6 +10,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { AppShell } from "@/components/AppShell";
+import { SelectField } from "@/components/fields";
+import { TableSkeletonRows } from "@/components/Skeleton";
 import { apiDelete, apiGet, apiPatch, downloadExport, errorMessage } from "@/lib/api";
 import { useLookup } from "@/lib/lookups";
 import { useToast } from "@/lib/toast";
@@ -530,14 +532,13 @@ export function LocalPurchasesPage() {
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                   Supplier
                 </label>
-                <select
+                <SelectField
                   value={selectedSupplierId}
-                  onChange={(e) => {
-                    setSelectedSupplierId(e.target.value);
+                  onChange={(val) => {
+                    setSelectedSupplierId(val);
                     setPage(1);
                   }}
-                  style={{
-                    width: "100%",
+                  triggerStyle={{
                     height: "38px",
                     padding: "7px 10px",
                     borderRadius: "6px",
@@ -554,7 +555,7 @@ export function LocalPurchasesPage() {
                       {s.company_name}
                     </option>
                   ))}
-                </select>
+                </SelectField>
               </div>
 
               {/* Status Filter */}
@@ -784,12 +785,7 @@ export function LocalPurchasesPage() {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr>
-                    <td colSpan={10} style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
-                      <div style={{ display: "inline-block", fontSize: "16px", marginBottom: "8px" }}>⏳</div>
-                      <div>Loading local purchases...</div>
-                    </td>
-                  </tr>
+                  <TableSkeletonRows colCount={10} rowCount={8} cellPadding="10px 12px" />
                 ) : purchases.length === 0 ? (
                   <tr>
                     <td colSpan={10} style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>

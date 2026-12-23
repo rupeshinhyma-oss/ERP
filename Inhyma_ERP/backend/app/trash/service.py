@@ -33,7 +33,6 @@ from app.masters.company_categories.models import CompanyCategory
 from app.masters.company_sectors.models import CompanySector
 from app.masters.warehouses.models import Warehouse
 from app.masters.billing_companies.models import BillingCompany
-from app.masters.technicians.models import Technician
 from app.masters.banks.models import Bank
 from app.masters.countries.models import Country
 from app.masters.states.models import State
@@ -48,6 +47,7 @@ from app.users.models import User
 from app.rbac.models import Role
 from app.inquiries.models import ConsignmentCode, Inquiry, InquiryItem
 from app.planning.models import PlanningChangeLog, PlanningSheet, PlanningRow, PlanningColumn, PlanningStatusTag
+from app.tasks.models import Task, TaskRecurringSchedule
 
 # (model class, primary display-name attribute, secondary "code"-like
 # attribute or None). ``name_attr`` MUST be a real attribute on the model
@@ -71,7 +71,6 @@ MODEL_MAP: dict[str, tuple[Type[Any], str, str | None]] = {
     "Company Sector": (CompanySector, "name", None),
     "Warehouse": (Warehouse, "name", "billing_company"),
     "Billing Company": (BillingCompany, "name", "email"),
-    "Technician": (Technician, "name", "mobile"),
     "Bank": (Bank, "bank_name", "account_number"),
     "Country": (Country, "name", "code"),
     "State": (State, "name", "code"),
@@ -93,6 +92,8 @@ MODEL_MAP: dict[str, tuple[Type[Any], str, str | None]] = {
     "Planning Row": (PlanningRow, "label", None),
     "Planning Column": (PlanningColumn, "name", None),
     "Planning Status Tag": (PlanningStatusTag, "label", None),
+    "Task": (Task, "title", None),
+    "Recurring Task Schedule": (TaskRecurringSchedule, "title", None),
 }
 
 # Phase 8 item 9/16: list_trash() used to run an UNBOUNDED
@@ -200,6 +201,8 @@ class TrashService:
             raise NotFoundException(f"{entity_type} with ID '{item_id}' not found.")
 
         row.deleted_at = None
+        if hasattr(row, "deleted_by"):
+            row.deleted_by = None
         await self.db.flush()
         return True
 

@@ -32,7 +32,7 @@ from app.core.responses import build_success_response
 from app.database.session import get_db_session
 from app.events.dependencies import get_event_dispatcher
 from app.events.dispatcher import EventDispatcher
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission, require_permission
 from app.cache.dependency import get_cache_manager
 from app.cache.manager import CacheManager
 from app.suppliers.dependencies import get_supplier_service
@@ -157,6 +157,7 @@ async def _to_supplier_read(service: SupplierService, supplier) -> dict:
         "is_active": supplier.is_active,
         "created_at": supplier.created_at,
         "updated_at": supplier.updated_at,
+        "version": getattr(supplier, "version", 1),
         "emails": [e.email for e in supplier.emails],
         "category_ids": [link.category_id for link in supplier.category_links],
         "sub_category_ids": [link.sub_category_id for link in supplier.sub_category_links],
@@ -229,14 +230,22 @@ async def list_suppliers(
     sub_category_id: uuid.UUID | None = None,
     product_id: uuid.UUID | None = None,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "product.view", "product.create", "product.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "planning.view", "product_price.view", "productgallery.suppliers.view", "stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view", "finance_report.view", "consignment_overview.view", "vat_return.view")),
     cache_manager: CacheManager = Depends(get_cache_manager),
 ) -> dict:
     """
     List suppliers, with search/sort/filter/pagination.
     """
     filters_repr = ":".join(f"{k}={v}" for k, v in sorted(query.filters.exact.items()))
-    cache_key = f"suppliers:{query.page.page}:{query.page.page_size}:{query.search.normalized or ''}:{filters_repr}:{category_id}:{sub_category_id}:{product_id}"
+    ranges_repr = ":".join(
+        f"{k}={r.get('gte') if isinstance(r, dict) else r}..{r.get('lte') if isinstance(r, dict) else ''}"
+        for k, r in sorted(query.filters.ranges.items())
+    )
+    sort_repr = f"{query.sort.sort_by or ''}:{query.sort.sort_order.value if hasattr(query.sort.sort_order, 'value') else query.sort.sort_order}"
+    cache_key = (
+        f"suppliers:{query.page.page}:{query.page.page_size}:{query.search.normalized or ''}:"
+        f"{filters_repr}:{ranges_repr}:{sort_repr}:{category_id}:{sub_category_id}:{product_id}"
+    )
     cached = await cache_manager.get(cache_key)
     if cached is not None:
         return build_success_response(data=cached["data"], request_id=request.state.request_id, meta=cached["meta"])
@@ -287,8 +296,10 @@ async def import_suppliers(
     file: UploadFile = File(...),
     update_existing: bool = Query(False, description="Update existing records matching company name instead of skipping"),
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.create")),
+    current_user: CurrentUser = Depends(require_permission("supplier.import")),
     audit_service: AuditService = Depends(get_audit_service),
+    db: AsyncSession = Depends(get_db_session),
+    dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
     """Import suppliers from an uploaded CSV/XLSX file, validating every row."""
     raw_bytes = await file.read()
@@ -302,6 +313,16 @@ async def import_suppliers(
         description=f"Imported suppliers: {summary.created} created, {summary.updated} updated, {summary.failed} failed.",
         new_values=summary.as_dict(),
     )
+    if summary.created > 0 or summary.updated > 0:
+        await _publish_supplier_event(
+            db=db,
+            dispatcher=dispatcher,
+            event_type="supplier.updated",
+            supplier_id="bulk",
+            version=None,
+            user_id=current_user.id,
+            changes={"imported_created": summary.created, "imported_updated": summary.updated},
+        )
     data = ImportSummaryRead(**summary.as_dict()).model_dump(mode="json")
     return build_success_response(data=data, request_id=request.state.request_id)
 
@@ -309,16 +330,25 @@ async def import_suppliers(
 @router.post("/upload-media", summary="Upload visit photo or video to Supabase Storage")
 async def upload_supplier_media(
     file: UploadFile = File(...),
-    _current_user: CurrentUser = Depends(require_permission("supplier.create")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.create", "supplier.update")),
 ) -> dict:
     """
     Upload a supplier visit photo/video to Cloud Storage (bucket 'yinglima-supplier-media'),
     falling back to local disk (uploads/suppliers/) if cloud storage is unavailable.
     """
+    from app.common.storage import RASTER_IMAGE_EXTENSIONS, validate_file_upload
+
     content = await file.read()
+    filename = file.filename or "supplier_media.jpg"
+    validate_file_upload(
+        filename,
+        content,
+        allowed_extensions=RASTER_IMAGE_EXTENSIONS | {"mp4", "webm", "mov"},
+        max_size=25 * 1024 * 1024,
+    )
     media_url, _ = await save_uploaded_file(
         content=content,
-        original_filename=file.filename or "supplier_media.jpg",
+        original_filename=filename,
         bucket="yinglima-supplier-media",
         local_subfolder="suppliers",
         content_type=file.content_type,
@@ -331,7 +361,7 @@ async def get_suppliers_lookup(
     request: Request,
     search: str | None = None,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "product.view", "product.create", "product.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "planning.view", "product_price.view", "productgallery.suppliers.view", "stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view", "finance_report.view", "consignment_overview.view", "vat_return.view")),
 ) -> dict:
     """Return lightweight list of active suppliers {id, company_name, brand_description, supplier_type}."""
     suppliers = await service.list_suppliers_lookup(search=search)
@@ -343,7 +373,7 @@ async def get_supplier(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "product.view", "product.create", "product.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "planning.view", "product_price.view", "productgallery.suppliers.view", "stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view", "finance_report.view", "consignment_overview.view", "vat_return.view")),
 ) -> dict:
     """Fetch a single supplier profile by ID, including contacts, emails, and category links."""
     supplier = await service.get_by_id_or_raise(supplier_id)
@@ -357,13 +387,18 @@ async def update_supplier(
     payload: SupplierUpdate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_any_permission("supplier.update", "productgallery.delete")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
     """Update an existing supplier profile."""
-    supplier = await service.update(supplier_id, **payload.model_dump(exclude_unset=True))
+    patch_data = payload.model_dump(exclude_unset=True)
+    if "supplier.update" not in current_user.permissions:
+        if not set(patch_data.keys()).issubset({"visit_media", "visit_photos", "visit_videos", "visit_photo_url", "visit_video_url"}):
+            from app.core.exceptions import ForbiddenException
+            raise ForbiddenException("This action requires the 'supplier.update' permission.")
+    supplier = await service.update(supplier_id, **patch_data)
     data = await _to_supplier_read(service, supplier)
     changes = payload.model_dump(exclude_none=True, exclude={"version"}, mode="json")
     await _record_action(
@@ -394,7 +429,7 @@ async def update_supplier_current_status(
     payload: SupplierCurrentStatusUpdate,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    current_user: CurrentUser = Depends(require_permission("supplier.update")),
+    current_user: CurrentUser = Depends(require_permission("supplier.currentstatus")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -641,7 +676,7 @@ async def list_supplier_contacts(
     supplier_id: uuid.UUID,
     request: Request,
     service: SupplierService = Depends(get_supplier_service),
-    _current_user: CurrentUser = Depends(require_permission("supplier.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("supplier.view", "product.view", "product.create", "product.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "planning.view", "product_price.view", "productgallery.suppliers.view", "stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view", "finance_report.view", "consignment_overview.view", "vat_return.view")),
 ) -> dict:
     """List every contact person for a supplier ("Add Contacts List")."""
     await service.get_by_id_or_raise(supplier_id)
@@ -661,7 +696,7 @@ async def update_supplier_contact(
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Update an existing contact person (document: contacts list "Action - Edit / Delete")."""
-    contact = await service.update_contact(supplier_id, contact_id, **payload.model_dump())
+    contact = await service.update_contact(supplier_id, contact_id, **payload.model_dump(exclude_unset=True))
     data = SupplierContactRead.model_validate(contact).model_dump(mode="json")
     await _record_action(
         audit_service=audit_service,

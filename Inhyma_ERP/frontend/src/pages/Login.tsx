@@ -53,7 +53,12 @@ function LoginIllustration() {
 
 const BRAND_CACHE_KEY = "erp_brand_name";
 
-import { establishCentralEcosystemSession, setEcosystemCookie } from "@/lib/ecosystemSession";
+import {
+  bindCentralSessionWithExchangeCode,
+  establishCentralEcosystemSession,
+  requestEcosystemExchangeCode,
+  setEcosystemCookie,
+} from "@/lib/ecosystemSession";
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -78,8 +83,18 @@ export function LoginPage() {
     }
   });
   const [brandLogo, setBrandLogoState] = useState<string | null>(() => getCachedBrandLogo());
+  const [logoLoadError, setLogoLoadError] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotIdentifier, setForgotIdentifier] = useState("");
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotMessage, setForgotMessage] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<unknown>(null);
   const identifierRef = useRef<HTMLInputElement>(null);
   const noticeProtectedUntilRef = useRef<number>(0);
+
+  useEffect(() => {
+    setLogoLoadError(false);
+  }, [brandLogo]);
 
   useEffect(() => {
     return subscribeBrandLogo(setBrandLogoState);
@@ -104,11 +119,9 @@ export function LoginPage() {
           }
           document.title = `Sign In - ${data.company_name}`;
         }
-        const logo = data.logo_url || data.logo_data || null;
-        if (logo) {
-          setBrandLogo(logo);
-          setBrandLogoState(logo);
-        }
+        const logo = (data.logo_data && data.logo_data.startsWith("data:") ? data.logo_data : data.logo_url) || data.logo_data || null;
+        setBrandLogo(logo, data.logo_url || null);
+        setBrandLogoState(logo);
       } catch {
         /* fallback to default */
       }
@@ -155,8 +168,8 @@ export function LoginPage() {
         style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc", color: "#334155", fontFamily: "inherit" }}
       >
         <div style={{ textAlign: "center" }}>
-          <div style={{ fontSize: "18px", fontWeight: 600 }}>Signing you in…</div>
-          <div style={{ marginTop: "6px", fontSize: "13px", color: "#64748b" }}>Connecting to the ERP. This can take a few seconds.</div>
+          <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0284c7", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+          <div style={{ fontSize: "14px", color: "#64748b", fontWeight: 500 }}>ERP loading</div>
         </div>
       </div>
     );
@@ -176,7 +189,11 @@ export function LoginPage() {
 
     const ERP_KEY = "inhyma";
     const typed = identifier.trim();
-    const email = typed.includes("@") ? typed : `${typed}@example.com`;
+    const email = typed.includes("@")
+      ? typed
+      : typed.toLowerCase() === "admin"
+        ? "admin@example.com"
+        : typed;
 
     try {
       // 1. Local sign-in on THIS ERP (works for anyone provisioned here).
@@ -208,37 +225,48 @@ export function LoginPage() {
         if (loginTimer) clearTimeout(loginTimer);
       }
 
-      // 2. Ask ERP_Main who this person is and which ERPs they may use.
-      //    If the ERP already opened THIS login's central session (session_mode "central"), just read it: its id is
-      //    inside the tokens, so signing out later ends exactly this login.  Otherwise (ERP_Main was unreachable for
-      //    the ERP, or the local password did not match) fall back to proving identity with the password, as before.
-      //    Every password login is its own session: a session id of another login is never reused.
-      let central: Awaited<ReturnType<typeof establishCentralEcosystemSession>> = null;
-      if (tokens?.session_mode === "central" && tokens.session_id) {
-        central = await establishCentralEcosystemSession({
+      // 2. Ask ERP_Main to bind the browser HttpOnly session cookie + landing decision.
+      //    Always prove identity with `password` on password login (passing `existing_session_id`
+      //    only when the ERP already opened a central session so it reuses that same session id
+      //    without triggering an avoidable 401 on an uncookied POST /establish).
+      //    When this ERP already opened the central session, bind the browser with ERP_Main's single-use exchange
+      //    code instead: no password goes to ERP_Main (its password can differ from this ERP's, which made the
+      //    password check fail with 401 and left the browser without the session cookie).
+      const boundCentral =
+        tokens?.session_mode === "central" && tokens.session_id && tokens.central_exchange_code
+          ? await bindCentralSessionWithExchangeCode({
+            session_id: tokens.session_id,
+            email: tokens.central_email || tokens.user?.email || email,
+            exchange_code: tokens.central_exchange_code,
+          })
+          : null;
+      let central =
+        boundCentral ??
+        (await establishCentralEcosystemSession({
           email,
+          password,
           source_erp: ERP_KEY,
-          existing_session_id: tokens.session_id,
-        });
-      }
-      if (!central) {
-        central = await establishCentralEcosystemSession({ email, password, source_erp: ERP_KEY });
-      }
+          ...(tokens?.session_mode === "central" && tokens.session_id
+            ? { existing_session_id: tokens.session_id }
+            : {}),
+        }));
 
       if (central) {
         const route = routeForCentralSession(ERP_KEY, central);
-        if (route.kind === "redirect") {
-          // Not an ERP they were granted (or they have several / none): send them where they belong.
-          window.location.href = route.url;
-          return;
-        }
-        if (route.kind === "none") {
+        if (route.kind === "redirect" || route.kind === "none") {
+          const freshCode = central.exchange_code || (await requestEcosystemExchangeCode(central.session_id));
+          const handoffSession = freshCode ? { ...central, exchange_code: freshCode } : central;
+          if (route.kind === "redirect") {
+            const freshRoute = routeForCentralSession(ERP_KEY, handoffSession);
+            window.location.href = freshRoute.kind === "redirect" ? freshRoute.url : route.url;
+            return;
+          }
           // No ERP access (or no known address for where they belong): the ERP Dashboard -- never a guessed address.
-          const dashboard = controlPlaneUrl(central);
+          const dashboard = controlPlaneUrl(handoffSession);
           if (!dashboard) {
             throw new Error("This account cannot open this ERP, and the ERP Dashboard address is not configured. Please contact your administrator.");
           }
-          window.location.href = createSsoHandoverUrlFromSession(dashboard, central);
+          window.location.href = createSsoHandoverUrlFromSession(dashboard, handoffSession);
           return;
         }
         // This ERP is allowed.  If the local password did not match (for example a password change that has
@@ -301,30 +329,55 @@ export function LoginPage() {
     }
   }
 
+  async function handleForgotSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanId = forgotIdentifier.trim();
+    if (!cleanId) {
+      setForgotError(new Error("Please enter your username or email."));
+      return;
+    }
+    setForgotSubmitting(true);
+    setForgotError(null);
+    try {
+      const res = await apiPost<{ message?: string }>("/auth/forgot-password", {
+        identifier: cleanId,
+      });
+      setForgotMessage(
+        res?.data?.message ||
+        "If an account matches that username or email, an administrator has been notified to reset your password."
+      );
+    } catch (err) {
+      setForgotError(err);
+    } finally {
+      setForgotSubmitting(false);
+    }
+  }
+
   return (
     <div style={{ minHeight: "100vh", width: "100%", background: "#f8fafc", display: "flex", flexDirection: "column" }}>
       {/* Top Header Logo */}
-      <header style={{ padding: "10px 32px", background: "#ffffff", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center" }}>
-        <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer" }}>
-          <img
-            src={resolveImageUrl(brandLogo) || "/logo.png"}
-            alt={`${brand || "ERP"} Logo`}
-            onError={(e) => {
-              if (e.currentTarget.src !== window.location.origin + "/logo.png") {
-                e.currentTarget.src = "/logo.png";
-              }
-            }}
-            style={{ height: "40px", width: "auto", maxWidth: "200px", objectFit: "contain" }}
-          />
-        </Link>
+      <header style={{ padding: "10px 32px", background: "#ffffff", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center", minHeight: "60px", boxSizing: "border-box" }}>
+        {brandLogo && !logoLoadError && resolveImageUrl(brandLogo) ? (
+          <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer" }}>
+            <img
+              src={resolveImageUrl(brandLogo)}
+              alt={`${brand || "ERP"} Logo`}
+              crossOrigin="anonymous"
+              onError={() => setLogoLoadError(true)}
+              style={{ height: "40px", width: "auto", maxWidth: "200px", objectFit: "contain" }}
+            />
+          </Link>
+        ) : (
+          <div style={{ height: "40px" }} aria-hidden="true" />
+        )}
       </header>
 
       {/* Main Login Content */}
-      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: "40px 60px" }}>
-        <div style={{ width: "100%", maxWidth: "1350px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "160px", flexWrap: "wrap" }}>
+      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: "clamp(24px, 5vw, 40px) clamp(20px, 5vw, 60px)", boxSizing: "border-box" }}>
+        <div style={{ width: "100%", maxWidth: "1350px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "clamp(32px, 8vw, 160px)", flexWrap: "wrap" }}>
 
           {/* Left Illustration Pane */}
-          <div style={{ flex: 1, minWidth: "320px", display: "flex", justifyContent: "center" }}>
+          <div style={{ flex: 1, minWidth: "min(320px, 100%)", display: "flex", justifyContent: "center" }}>
             <LoginIllustration />
           </div>
 
@@ -362,10 +415,13 @@ export function LoginPage() {
                     Password
                   </label>
                   <a
-                    href="#"
+                    href="#forgot-password"
                     onClick={(e) => {
                       e.preventDefault();
-                      alert("Please contact your system administrator to reset your password.");
+                      setForgotIdentifier(identifier.trim());
+                      setForgotMessage(null);
+                      setForgotError(null);
+                      setForgotOpen(true);
                     }}
                     style={{ fontSize: "12px", color: "#0061f2", fontWeight: 600, textDecoration: "none" }}
                   >
@@ -451,8 +507,143 @@ export function LoginPage() {
         </div>
       </div>
 
+      {forgotOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reset Password"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+            zIndex: 9999,
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "400px",
+              background: "#ffffff",
+              borderRadius: "10px",
+              border: "1px solid #e2e8f0",
+              padding: "24px",
+              boxShadow: "0 20px 40px rgba(15,23,42,0.18)",
+            }}
+          >
+            <h3 style={{ margin: "0 0 6px", fontSize: "18px", fontWeight: 700, color: "#1e293b" }}>
+              Reset Password
+            </h3>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#64748b", lineHeight: 1.5 }}>
+              Enter your username or email to notify your administrator for a password reset.
+            </p>
+            <ErrorBanner error={forgotError} />
+            {forgotMessage ? (
+              <div
+                role="status"
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: "8px",
+                  background: "#f0fdf4",
+                  border: "1px solid #bbf7d0",
+                  color: "#166534",
+                  fontSize: "13px",
+                  lineHeight: 1.5,
+                  marginBottom: "16px",
+                }}
+              >
+                {forgotMessage}
+              </div>
+            ) : (
+              <form onSubmit={handleForgotSubmit}>
+                <label
+                  htmlFor="forgot-identifier"
+                  style={{ display: "block", fontSize: "13px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}
+                >
+                  Username or Email
+                </label>
+                <input
+                  id="forgot-identifier"
+                  type="text"
+                  required
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  placeholder="Enter username or email"
+                  style={{
+                    width: "100%",
+                    padding: "10px 12px",
+                    fontSize: "14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    boxSizing: "border-box",
+                    marginBottom: "16px",
+                  }}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setForgotOpen(false)}
+                    style={{
+                      padding: "8px 14px",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#475569",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={forgotSubmitting}
+                    style={{
+                      padding: "8px 16px",
+                      fontSize: "13px",
+                      fontWeight: 700,
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#003399",
+                      color: "#ffffff",
+                      cursor: forgotSubmitting ? "wait" : "pointer",
+                    }}
+                  >
+                    {forgotSubmitting ? "Submitting..." : "Send Reset Request"}
+                  </button>
+                </div>
+              </form>
+            )}
+            {forgotMessage && (
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  onClick={() => setForgotOpen(false)}
+                  style={{
+                    padding: "8px 16px",
+                    fontSize: "13px",
+                    fontWeight: 700,
+                    borderRadius: "6px",
+                    border: "none",
+                    background: "#003399",
+                    color: "#ffffff",
+                    cursor: "pointer",
+                  }}
+                >
+                  Done
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Footer */}
-      <footer style={{ padding: "16px 40px", borderTop: "1px solid #e2e8f0", background: "#ffffff", fontSize: "12px", color: "#64748b", textTransform: "uppercase" }}>
+      <footer style={{ padding: "16px clamp(20px, 5vw, 40px)", borderTop: "1px solid #e2e8f0", background: "#ffffff", fontSize: "12px", color: "#64748b", textTransform: "uppercase" }}>
         © 2026 CREATED BY <span style={{ fontWeight: 700, color: "#0061f2" }}>INHYMA</span>
       </footer>
     </div>

@@ -26,45 +26,6 @@ vi.mock("@/lib/api", () => ({
   apiDelete: vi.fn(),
 }));
 
-function mockBrowserGeolocation(lat: number, lng: number, accuracy = 10) {
-  const getCurrentPosition = vi.fn((success: PositionCallback) => {
-    success({
-      coords: {
-        latitude: lat,
-        longitude: lng,
-        accuracy,
-        altitude: null,
-        altitudeAccuracy: null,
-        heading: null,
-        speed: null,
-      },
-      timestamp: Date.now(),
-    } as GeolocationPosition);
-  });
-  const watchPosition = vi.fn((success: PositionCallback) => {
-    success({
-      coords: {
-        latitude: lat,
-        longitude: lng,
-        accuracy,
-        altitude: null,
-        altitudeAccuracy: null,
-        heading: null,
-        speed: null,
-      },
-      timestamp: Date.now(),
-    } as GeolocationPosition);
-    return 1;
-  });
-  const clearWatch = vi.fn();
-
-  Object.defineProperty(global.navigator, "geolocation", {
-    value: { getCurrentPosition, watchPosition, clearWatch },
-    configurable: true,
-    writable: true,
-  });
-}
-
 describe("HRMS Day 3 — Employee Attendance Tests", () => {
   const mockPolicy = {
     id: "pol-1",
@@ -162,9 +123,31 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
     },
   ];
 
+  let mockGetCurrentPosition: any;
+
   beforeEach(() => {
     vi.clearAllMocks();
-    mockBrowserGeolocation(19.199824, 72.956795, 10);
+
+    mockGetCurrentPosition = vi.fn((success) => {
+      success({
+        coords: {
+          latitude: 19.199824,
+          longitude: 72.956795,
+          accuracy: 10.0,
+        },
+        timestamp: Date.now(),
+      });
+    });
+
+    Object.defineProperty(navigator, "geolocation", {
+      value: {
+        getCurrentPosition: mockGetCurrentPosition,
+        watchPosition: vi.fn(),
+        clearWatch: vi.fn(),
+      },
+      writable: true,
+      configurable: true,
+    });
 
     vi.mocked(apiModule.apiGet).mockImplementation(async (url: string) => {
       if (url.includes("/hrms/attendance/policy")) {
@@ -222,9 +205,17 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
   // -------------------------------------------------------------------------
   // Test 2: Geofence Validation on Punch In
   // -------------------------------------------------------------------------
-  it("blocks punch in when browser GPS coordinates are outside radius", async () => {
-    // 500m+ away from Thane office
-    mockBrowserGeolocation(19.205, 72.956795, 10);
+  it("blocks punch in when GPS location is outside office geofence radius", async () => {
+    mockGetCurrentPosition.mockImplementation((success: any) => {
+      success({
+        coords: {
+          latitude: 19.25,
+          longitude: 72.99,
+          accuracy: 15.0,
+        },
+        timestamp: Date.now(),
+      });
+    });
 
     render(
       <MemoryRouter>
@@ -236,18 +227,31 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
       expect(screen.getAllByText("Inhyma Thane Office").length).toBeGreaterThan(0);
     });
 
-    const punchInBtn = screen.getByTestId("punch-in-button");
-    fireEvent.click(punchInBtn);
+    // Refresh GPS to acquire simulated location outside office
+    const refreshGpsBtn = screen.getByRole("button", { name: /Refresh GPS/i });
+    fireEvent.click(refreshGpsBtn);
 
-    // Verify distance chip and error alert reflect outside status and no API call is made
+    // Verify distance chip reflects outside status
     await waitFor(() => {
-      expect(screen.getAllByText(/Outside Geofence/i).length).toBeGreaterThan(0);
+      expect(screen.getByText(/Outside Geofence/i)).toBeDefined();
     });
-    expect(apiModule.apiPost).not.toHaveBeenCalledWith("/hrms/attendance/punch-in", expect.anything());
+
+    // Punch in button should be disabled when outside geofence
+    const punchInBtn = screen.getByTestId("punch-in-button");
+    expect(punchInBtn.hasAttribute("disabled")).toBe(true);
   });
 
-  it("allows punch in when browser GPS is inside radius and starts session", async () => {
-    mockBrowserGeolocation(19.199824, 72.956795, 10);
+  it("allows punch in when GPS location is inside office geofence radius and starts session", async () => {
+    mockGetCurrentPosition.mockImplementation((success: any) => {
+      success({
+        coords: {
+          latitude: 19.199824,
+          longitude: 72.956795,
+          accuracy: 10.0,
+        },
+        timestamp: Date.now(),
+      });
+    });
 
     const mockPunchedRecord = {
       id: "att-today-1",
@@ -284,10 +288,16 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
       expect(screen.getAllByText("Inhyma Thane Office").length).toBeGreaterThan(0);
     });
 
-    const punchInBtn = screen.getByTestId("punch-in-button");
+    // Refresh GPS to acquire location inside office
+    const refreshGpsBtn = screen.getByRole("button", { name: /Refresh GPS/i });
+    fireEvent.click(refreshGpsBtn);
+
     await waitFor(() => {
-      expect(punchInBtn.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByText(/Inside Geofence/i)).toBeDefined();
     });
+
+    const punchInBtn = screen.getByTestId("punch-in-button");
+    expect(punchInBtn.hasAttribute("disabled")).toBe(false);
 
     // Click Punch In
     fireEvent.click(punchInBtn);
@@ -366,8 +376,6 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
   // Test 4: Punch Out Flow & Session Lock
   // -------------------------------------------------------------------------
   it("locks attendance after punch out", async () => {
-    mockBrowserGeolocation(19.199824, 72.956795, 10);
-
     const mockActiveRecord = {
       id: "att-today-1",
       employee_id: "emp-1",
@@ -417,9 +425,6 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
     );
 
     const punchOutBtn = await screen.findByTestId("punch-out-button");
-    await waitFor(() => {
-      expect(punchOutBtn.hasAttribute("disabled")).toBe(false);
-    });
     fireEvent.click(punchOutBtn);
 
     await waitFor(() => {
@@ -520,10 +525,15 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Test 7: Browser GPS Distance & Accuracy Evaluation
+  // Test 7: Location Acquisition Failure / Permission Denied
   // -------------------------------------------------------------------------
-  it("evaluates real GPS coordinates and shows Inside Geofence when within radius", async () => {
-    mockBrowserGeolocation(19.199824, 72.956795, 10);
+  it("displays GPS denied indicator when geolocation permission is denied", async () => {
+    mockGetCurrentPosition.mockImplementation((_success: any, error: any) => {
+      error({
+        code: 1,
+        message: "User denied Geolocation",
+      });
+    });
 
     render(
       <MemoryRouter>
@@ -535,10 +545,14 @@ describe("HRMS Day 3 — Employee Attendance Tests", () => {
       expect(screen.getAllByText("Inhyma Thane Office").length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByTestId("punch-in-button"));
+    const refreshGpsBtn = screen.getByRole("button", { name: /Refresh GPS/i });
+    fireEvent.click(refreshGpsBtn);
 
     await waitFor(() => {
-      expect(screen.getAllByText(/Inside Geofence/i).length).toBeGreaterThan(0);
+      expect(screen.getByText(/GPS Denied/i)).toBeDefined();
     });
+
+    const punchInBtn = screen.getByTestId("punch-in-button");
+    expect(punchInBtn.hasAttribute("disabled")).toBe(true);
   });
 });

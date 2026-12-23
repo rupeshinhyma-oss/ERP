@@ -143,15 +143,75 @@ describe("PaymentsPage", () => {
     unmount();
 
     authState.isSuperAdmin = false;
-    authState.perms = ["technicaltask.view"];
+    authState.perms = ["payment.view", "technicaltask.manage"];
     try {
       render(
         <MemoryRouter>
           <PaymentsPage />
         </MemoryRouter>
       );
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /All \(13\)/i })).toBeTruthy();
+      });
       expect(screen.queryByRole("button", { name: /\+ ADD NEW/i })).toBeNull();
       expect(screen.queryByRole("button", { name: /DELETE/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Pending \(5\)/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Completed \(8\)/i })).toBeNull();
+      expect(screen.queryByRole("columnheader", { name: /Action/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: "⋮" })).toBeNull();
+    } finally {
+      authState.isSuperAdmin = true;
+      authState.perms = [];
+    }
+  });
+
+  it("enforces granular tab, Action column, View Details, and Record Payment permissions", async () => {
+    const fetchSpy = vi.spyOn(technicalTasksApi, "fetchTechnicalTasks");
+    authState.isSuperAdmin = false;
+    authState.perms = ["payment.view", "payment.pending.view", "payment.action.view", "payment.details.view"];
+    try {
+      const { unmount } = render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledWith(expect.objectContaining({ payment_collected: "pending" }));
+      });
+      expect(screen.getByRole("button", { name: /All \(13\)/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Pending \(5\)/i })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Completed \(8\)/i })).toBeNull();
+      expect(screen.getByRole("columnheader", { name: /Action/i })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "⋮" }));
+      expect(screen.queryByRole("button", { name: /Record Payment/i })).toBeNull();
+      const viewDetailsBtn = screen.getByRole("button", { name: /View Details/i });
+      fireEvent.click(viewDetailsBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText("Payment Details — SUN PHARMA LTD")).toBeTruthy();
+      });
+      expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Record Payment" })).toBeNull();
+      unmount();
+
+      authState.perms = ["payment.view", "payment.completed.view", "payment.action.view", "payment.update"];
+      render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledWith(expect.objectContaining({ payment_collected: "completed" }));
+      });
+      expect(screen.queryByRole("button", { name: /Pending \(5\)/i })).toBeNull();
+      expect(screen.getByRole("button", { name: /Completed \(8\)/i })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "⋮" }));
+      expect(screen.getByRole("button", { name: /Record Payment/i })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /View Details/i })).toBeNull();
     } finally {
       authState.isSuperAdmin = true;
       authState.perms = [];
@@ -217,6 +277,92 @@ describe("PaymentsPage", () => {
     await waitFor(() => {
       expect(screen.getByText("No payment records found")).toBeTruthy();
       expect(screen.getByText(/No pending payments available/i)).toBeTruthy();
+    });
+  });
+
+  it("opens Payment Details modal with padded body, detail grid, and footer when company link is clicked", async () => {
+    const { container } = render(
+      <MemoryRouter>
+        <PaymentsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("SUN PHARMA LTD")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("SUN PHARMA LTD"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Payment Details — SUN PHARMA LTD")).toBeTruthy();
+    });
+
+    expect(container.querySelector(".payment-modal-container .payment-modal-body")).toBeTruthy();
+    expect(container.querySelector(".payment-detail-grid")).toBeTruthy();
+    expect(container.querySelector(".modal-footer.payment-modal-footer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Record Payment" })).toBeTruthy();
+  });
+
+  it("opens Record Payment modal with custom file upload dropzone, supports uploading and removing receipt", async () => {
+    const uploadSpy = vi.spyOn(technicalTasksApi, "uploadPaymentScreenshot").mockResolvedValue({
+      file_url: "https://example.com/receipt-123.png",
+      file_name: "receipt-123.png",
+    });
+    vi.spyOn(technicalTasksApi, "recordTechnicalTaskPayment").mockResolvedValue({} as any);
+
+    render(
+      <MemoryRouter>
+        <PaymentsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("SUN PHARMA LTD")).toBeTruthy();
+    });
+
+    // Open Action menu and click Record Payment
+    const actionBtn = screen.getByRole("button", { name: "⋮" });
+    fireEvent.click(actionBtn);
+
+    const recordOption = screen.getByRole("button", { name: /Record Payment/i });
+    fireEvent.click(recordOption);
+
+    // Modal opens
+    await waitFor(() => {
+      expect(screen.getByText("Record Payment — SUN PHARMA LTD")).toBeTruthy();
+    });
+
+    // Verify custom upload dropzone is rendered
+    expect(screen.getByText(/Choose file/i)).toBeTruthy();
+    expect(screen.getByText(/or drag & drop receipt here/i)).toBeTruthy();
+    expect(screen.getByText(/Supports PNG, JPG, JPEG, WEBP or PDF \(max 10MB\)/i)).toBeTruthy();
+
+    // Verify hidden file input is present
+    const fileInput = screen.getByTestId("payment-screenshot-input") as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    expect(fileInput.style.display).toBe("none");
+
+    // Upload a receipt file
+    const file = new File(["dummy content"], "receipt-123.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(uploadSpy).toHaveBeenCalledWith(file);
+      expect(screen.getByText("receipt-123.png")).toBeTruthy();
+      expect(screen.getByText(/Receipt attached/i)).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Remove/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Change/i })).toBeTruthy();
+      expect(screen.getByRole("link", { name: /View/i })).toBeTruthy();
+    });
+
+    // Test removing the screenshot
+    const removeBtn = screen.getByRole("button", { name: /Remove/i });
+    fireEvent.click(removeBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText("receipt-123.png")).toBeNull();
+      expect(screen.getByText(/Choose file/i)).toBeTruthy();
     });
   });
 });

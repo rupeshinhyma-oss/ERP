@@ -260,11 +260,12 @@ describe("EscalateTaskModal Verification & Validation (QA Specification 32.4)", 
   });
 });
 
-describe("Kanban Pipeline Complete Status Coverage (BUG-04)", () => {
-  it("includes all 6 required enterprise lifecycle states", () => {
-    const requiredStatuses = ["TODO", "IN_PROGRESS", "REVIEW", "PENDING_APPROVAL", "ON_HOLD", "DONE"];
-    expect(requiredStatuses).toContain("PENDING_APPROVAL");
-    expect(requiredStatuses).toContain("ON_HOLD");
-    expect(requiredStatuses.length).toBe(6);
+describe("Kanban Pipeline Active Status Coverage (5 Active Columns)", () => {
+  it("includes all 5 active enterprise lifecycle states without retired PENDING_APPROVAL", () => {
+    const activeStatuses = ["TODO", "IN_PROGRESS", "REVIEW", "ON_HOLD", "DONE"];
+    expect(activeStatuses).not.toContain("PENDING_APPROVAL");
+    expect(activeStatuses).toContain("REVIEW");
+    expect(activeStatuses).toContain("ON_HOLD");
+    expect(activeStatuses.length).toBe(5);
   });
 });

@@ -75,14 +75,23 @@ class ErrorResponse(BaseModel):
     meta: ResponseMeta
 
 
-def build_success_response(data: Any, *, request_id: str, message: str = "Success") -> dict:
+def build_success_response(
+    data: Any,
+    *,
+    request_id: str,
+    message: str = "Success",
+    pagination: dict[str, Any] | None = None,
+) -> dict:
     """Build a success envelope dict, ready to return from a route or exception handler."""
+    meta: dict[str, Any] = {"request_id": request_id, "timestamp": datetime.now(timezone.utc).isoformat()}
+    if pagination is not None:
+        meta["pagination"] = pagination
     return {
         "success": True,
         "message": message,
         "data": data,
         "errors": [],
-        "meta": {"request_id": request_id, "timestamp": datetime.now(timezone.utc).isoformat()},
+        "meta": meta,
     }
 
 

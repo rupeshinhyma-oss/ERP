@@ -7,7 +7,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { apiGet, apiPost } from "./api";
+import { apiGet, apiPost, setUnauthorizedHandler } from "./api";
 import { Auth, type CurrentUser } from "./auth";
 import {
   establishCentralEcosystemSession,
@@ -103,35 +103,43 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
     refreshSession();
   }, [refreshSession]);
 
-  // Listen for auth store changes
+  // Listen for auth store changes and server 401 unauthorized events
   useEffect(() => {
     const unsubAuth = Auth.subscribe((profile) => {
       setCurrentUser(profile);
       setUserType(Auth.getPrincipalType());
     });
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setUserType(null);
+      setMemberships([]);
+      setSessionExpired(true);
+    });
 
     return () => {
       unsubAuth();
+      setUnauthorizedHandler(null);
     };
   }, []);
 
-  // Login handler supporting Global Users first, then Platform Admin fallback
+  // Login handler supporting Global Users first, then Platform Admin fallback (email or phone number)
   const login = useCallback(
     async (identifier: string, password: string) => {
-      const email = identifier.trim();
+      const loginId = identifier.trim();
       let globalUserLoginSuccess = false;
 
       // 1. Attempt Global User Login
       try {
         const res = await apiPost<GlobalLoginResponse>("/global/user-auth/login", {
-          email,
+          identifier: loginId,
+          email: loginId,
           password,
         });
         const loginData = (res as { data?: GlobalLoginResponse })?.data || res;
 
         if (loginData?.access_token) {
           const ecosystem = await establishCentralEcosystemSession({
-            email,
+            email: loginId,
             password,
             source_erp: "control-plane",
             existing_session_id: loginData.session_id,
@@ -179,7 +187,8 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
       if (!globalUserLoginSuccess) {
         try {
           const res = await apiPost<TokenPair>("/global/auth/login", {
-            email,
+            identifier: loginId,
+            email: loginId,
             password,
           });
           const adminTokens = (res as { data?: TokenPair })?.data || res;
@@ -188,7 +197,7 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
             // The admin token already belongs to ONE central session (adminTokens.session_id).  Reuse that exact id so
             // the id kept in the browser, the id inside the token and the id sent to the ERPs are all the same login.
             const ecosystem = await establishCentralEcosystemSession({
-              email,
+              email: loginId,
               password,
               source_erp: "control-plane",
               existing_session_id: adminTokens.session_id || undefined,
@@ -272,7 +281,7 @@ export function GlobalSessionProvider({ children }: { children: React.ReactNode 
     sessionExpired,
     isSuperAdmin:
       Auth.isSuperAdmin() ||
-      Boolean(currentUser && "role" in currentUser && (currentUser.role === "SUPER_ADMIN" || currentUser.role === "PLATFORM_ADMIN")),
+      Boolean(currentUser && "role" in currentUser && currentUser.role === "SUPER_ADMIN"),
     login,
     logout,
     refreshSession,

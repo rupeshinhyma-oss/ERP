@@ -31,6 +31,7 @@ import type {
   PaginationMeta,
   Position,
   PositionAssignment,
+  Profile,
   ReportingRelationship,
   Role,
   User,
@@ -1027,6 +1028,16 @@ export function UsersPage() {
         }
       }
       await apiPut(`/rbac/users/${overridesUserId}/permissions/bulk`, { overrides });
+      if (overridesUserId === Auth.getProfile()?.id) {
+        try {
+          const profileRes = await apiGet<Profile>("/auth/profile");
+          if (profileRes?.data) {
+            Auth.updateProfile(profileRes.data);
+          }
+        } catch {
+          /* live WS sync or next reload will still refresh */
+        }
+      }
       showToast("Permissions updated for user.", "success");
       setOverridesUserId(null);
     } catch (err) {
@@ -1356,7 +1367,7 @@ export function UsersPage() {
                   <th>Department</th>
                   <th>Status</th>
                   <th>Last Login</th>
-                  <th>Actions</th>
+                  <th style={{ textAlign: "center" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1451,7 +1462,7 @@ export function UsersPage() {
                         <td>
                           {u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "Never"}
                         </td>
-                        <td className="actions" style={{ textAlign: "right" }}>
+                        <td className="actions" style={{ textAlign: "center" }}>
                           {canManage && actions.length > 0 ? (
                             <ActionDropdown items={actions} />
                           ) : null}
@@ -2140,10 +2151,6 @@ export function UsersPage() {
                     <StatusBadge status={viewUser.status} isActive={viewUser.is_active} />
                   )}
                   {renderDetailField("Is Active", viewUser.is_active ? "Yes" : "No")}
-                  {renderDetailField(
-                    "Must Change Password",
-                    viewUser.must_change_password ? "Yes (Required on next login)" : "No"
-                  )}
                   {renderDetailField("Failed Login Attempts", viewUser.failed_login_count ?? 0)}
                   {renderDetailField(
                     "Last Login",

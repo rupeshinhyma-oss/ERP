@@ -8,6 +8,7 @@ import type { PaginationMeta } from "@/types";
 export interface PaginationProps {
   pagination?: PaginationMeta;
   pageSize?: number;
+  pageSizeOptions?: number[];
   onPageChange: (page: number) => void;
   onPageSizeChange?: (size: number) => void;
 }
@@ -34,6 +35,7 @@ function getPageNumbers(current: number, total: number): (number | "...")[] {
 export function Pagination({
   pagination,
   pageSize = 20,
+  pageSizeOptions = [10, 20, 50, 100],
   onPageChange,
   onPageSizeChange,
 }: PaginationProps) {
@@ -43,6 +45,9 @@ export function Pagination({
   const totalPages = pagination.total_pages || 1;
   const totalRecords = pagination.total_records ?? pagination.total_items ?? 0;
   const effectivePageSize = pageSize || pagination.page_size || 20;
+  const sizeChoices = pageSizeOptions.includes(effectivePageSize)
+    ? pageSizeOptions
+    : [...pageSizeOptions, effectivePageSize].sort((a, b) => a - b);
 
   const startItem = totalRecords > 0 ? (currentPage - 1) * effectivePageSize + 1 : 0;
   const endItem = Math.min(currentPage * effectivePageSize, totalRecords);
@@ -76,15 +81,17 @@ export function Pagination({
         </span>
         {onPageSizeChange && (
           <select
+            aria-label="Rows per page"
             className="form-select"
             style={{ width: "auto", padding: "2px 8px", fontSize: "12px", height: "28px" }}
             value={effectivePageSize}
             onChange={(e) => onPageSizeChange(Number(e.target.value))}
           >
-            <option value={10}>10 / page</option>
-            <option value={20}>20 / page</option>
-            <option value={50}>50 / page</option>
-            <option value={100}>100 / page</option>
+            {sizeChoices.map((size) => (
+              <option key={size} value={size}>
+                {size} / page
+              </option>
+            ))}
           </select>
         )}
       </div>

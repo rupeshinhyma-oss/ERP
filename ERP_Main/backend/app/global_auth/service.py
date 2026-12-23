@@ -21,9 +21,12 @@ Security notes
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import update
 
 from app.core.config import settings
 from app.core.exceptions import ConflictException, ForbiddenException, NotFoundException, UnauthorizedException
@@ -36,6 +39,7 @@ from app.global_auth.schemas import GlobalLoginRequest, GlobalRegisterRequest
 from app.global_auth.security import (
     create_global_access_token,
     hash_password,
+    needs_rehash,
     validate_password_strength,
     verify_password,
 )
@@ -99,12 +103,14 @@ class GlobalAuthService:
         existing = await self.user_repository.get_by_email(payload.email)
         if existing is not None:
             raise ConflictException(f"A Global User with email {payload.email!r} already exists.")
+        if payload.phone and await self.user_repository.phone_exists(payload.phone):
+            raise ConflictException(f"A Global User with phone number {payload.phone!r} already exists.")
 
         violations = validate_password_strength(payload.password)
         if violations:
             raise ForbiddenException("Password does not meet the required strength policy.", details=violations)
 
-        user = GlobalUser(display_name=payload.display_name, primary_email=payload.email)
+        user = GlobalUser(display_name=payload.display_name, primary_email=payload.email, phone=payload.phone)
         created_user = await self.user_repository.create(user)
 
         credential = GlobalUserCredential(
@@ -131,11 +137,12 @@ class GlobalAuthService:
 
         Returns (global_user, access_token, expires_at, session_id).
         """
-        rate_key = f"{ip_address or 'unknown'}:{payload.email}"
+        login_identifier = payload.resolved_identifier
+        rate_key = f"{ip_address or 'unknown'}:{login_identifier.lower()}"
         if not _login_limiter.check_and_record(rate_key):
             raise ForbiddenException("Too many login attempts. Please try again later.")
 
-        user = await self.user_repository.get_by_email(payload.email)
+        user = await self.user_repository.get_by_identifier(login_identifier)
         credential = await self.credential_repository.get_by_global_user_id(user.id) if user else None
 
         if user is None or credential is None or user.status != GlobalUserStatus.ACTIVE or _is_locked(credential):
@@ -144,7 +151,7 @@ class GlobalAuthService:
             await self.audit.record(
                 event_type=AuditEventType.GLOBAL_LOGIN_FAILURE,
                 actor_type=AuditActorType.SYSTEM,
-                actor_label=payload.email,
+                actor_label=login_identifier,
             )
             # Explicitly commit here (not just flush): the exception
             # raised immediately below would otherwise make
@@ -157,7 +164,7 @@ class GlobalAuthService:
             # transaction" in this codebase, and it exists for exactly
             # this reason: a failure path that itself needs durable state.
             await self.credential_repository.db.commit()
-            raise UnauthorizedException("Invalid email or password.")
+            raise UnauthorizedException("Invalid email, phone number, or password.")
 
         if not verify_password(payload.password, credential.password_hash):
             await self._record_failed_attempt(credential)
@@ -165,15 +172,31 @@ class GlobalAuthService:
                 event_type=AuditEventType.GLOBAL_LOGIN_FAILURE,
                 actor_type=AuditActorType.SYSTEM,
                 actor_id=user.id,
-                actor_label=payload.email,
+                actor_label=login_identifier,
             )
             await self.credential_repository.db.commit()  # see comment above
-            raise UnauthorizedException("Invalid email or password.")
+            raise UnauthorizedException("Invalid email, phone number, or password.")
 
         # Successful login: clear lockout state and the rate-limit bucket.
+        stored_hash = credential.password_hash
         credential.failed_login_count = 0
         credential.locked_until = None
         await self.credential_repository.create(credential)  # flush + refresh
+
+        # BUG-001: Safe conditional Argon2id upgrade on successful legacy login.
+        if stored_hash and needs_rehash(stored_hash):
+            upgraded_hash = hash_password(payload.password)
+            rehash_result = await self.credential_repository.db.execute(
+                update(GlobalUserCredential)
+                .where(
+                    GlobalUserCredential.id == credential.id,
+                    GlobalUserCredential.password_hash == stored_hash,
+                )
+                .values(password_hash=upgraded_hash)
+            )
+            if (rehash_result.rowcount or 0) > 0:
+                credential.password_hash = upgraded_hash
+
         _login_limiter.reset(rate_key)
 
         now = datetime.now(timezone.utc)
@@ -188,13 +211,15 @@ class GlobalAuthService:
 
         issued = create_global_access_token(global_user_id=user.id, session_id=created_session.id)
 
+        session_ref = hashlib.sha256(f"audit-session:{created_session.id}".encode("utf-8")).hexdigest()[:16]
         await self.audit.record(
             event_type=AuditEventType.GLOBAL_LOGIN_SUCCESS,
             actor_type=AuditActorType.SYSTEM,
             actor_id=user.id,
             actor_label=user.primary_email,
             target_type="global_session",
-            target_id=created_session.id,
+            target_id=None,
+            details={"session_ref": session_ref},
         )
         return user, issued.token, issued.expires_at, created_session.id
 
@@ -317,7 +342,7 @@ class GlobalAuthService:
             return
 
         raw_token = secrets.token_urlsafe(32)
-        token_hash = hash_password(raw_token)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         expires_at = datetime.now(timezone.utc) + timedelta(
             minutes=settings.GLOBAL_PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
         )
@@ -329,17 +354,16 @@ class GlobalAuthService:
 
     async def confirm_password_reset(self, *, raw_token: str, new_password: str) -> None:
         """Complete a password reset using a single-use token issued by `request_password_reset`."""
-        matched_hash: str | None = None
-        matched_user_id: uuid.UUID | None = None
         now = datetime.now(timezone.utc)
-        for token_hash, (user_id, expires_at) in list(_password_reset_tokens.items()):
-            if expires_at <= now:
-                _password_reset_tokens.pop(token_hash, None)
-                continue
-            if verify_password(raw_token, token_hash):
-                matched_hash = token_hash
-                matched_user_id = user_id
-                break
+        # Prune expired entries opportunistically without expensive KDF scans
+        for k, (_, exp) in list(_password_reset_tokens.items()):
+            if exp <= now:
+                _password_reset_tokens.pop(k, None)
+
+        lookup_hash = hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+        entry = _password_reset_tokens.get(lookup_hash)
+        matched_hash: str | None = lookup_hash if entry is not None and entry[1] > now else None
+        matched_user_id: uuid.UUID | None = entry[0] if matched_hash is not None else None
 
         if matched_hash is None or matched_user_id is None:
             raise UnauthorizedException("Invalid or expired password reset token.")

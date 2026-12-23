@@ -28,7 +28,7 @@ from app.events.dispatcher import EventDispatcher
 from app.masters.cities.dependencies import get_city_service
 from app.masters.cities.schemas import CityLookupRead, CityRead, CityCreate, CityUpdate, ImportSummaryRead
 from app.masters.cities.service import CityService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/cities", tags=["Masters - Cities"])
 
@@ -90,7 +90,7 @@ async def create_city(
     payload: CityCreate,
     request: Request,
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.create")),
+    current_user: CurrentUser = Depends(require_any_permission("city.create", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -120,7 +120,7 @@ async def list_citys(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CityService = Depends(get_city_service),
-    _current_user: CurrentUser = Depends(require_permission("city.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("city.view", "city.manage")),
 ) -> dict:
     """List citys, with search/sort/filter/pagination."""
     citys, total = await service.list_paginated(query)
@@ -164,7 +164,7 @@ async def export_citys(
     request: Request,
     format: str = "csv",
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.export")),
+    current_user: CurrentUser = Depends(require_any_permission("city.export", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every city as a CSV or XLSX file."""
@@ -187,7 +187,7 @@ async def import_citys(
     request: Request,
     file: UploadFile = File(...),
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.import")),
+    current_user: CurrentUser = Depends(require_any_permission("city.import", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import citys from an uploaded CSV/XLSX file, validating every row."""
@@ -208,7 +208,7 @@ async def get_city(
     city_id: uuid.UUID,
     request: Request,
     service: CityService = Depends(get_city_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("city.view", "city.update", "city.manage")),
 ) -> dict:
     """Fetch a single city by ID (authenticated lookup)."""
     city = await service.get_by_id_or_raise(city_id)
@@ -222,7 +222,7 @@ async def update_city(
     payload: CityUpdate,
     request: Request,
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.update")),
+    current_user: CurrentUser = Depends(require_any_permission("city.update", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -250,7 +250,7 @@ async def activate_city(
     city_id: uuid.UUID,
     request: Request,
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.update")),
+    current_user: CurrentUser = Depends(require_any_permission("city.update", "city.bulk_action", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -277,7 +277,7 @@ async def deactivate_city(
     city_id: uuid.UUID,
     request: Request,
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.update")),
+    current_user: CurrentUser = Depends(require_any_permission("city.update", "city.bulk_action", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -303,7 +303,7 @@ async def delete_city(
     city_id: uuid.UUID,
     request: Request,
     service: CityService = Depends(get_city_service),
-    current_user: CurrentUser = Depends(require_permission("city.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("city.delete", "city.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

@@ -17,9 +17,10 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { DetailSkeleton } from "@/components/Skeleton";
 import { errorMessage } from "@/lib/api";
 import { useAuth, useBodyScrollLock } from "@/lib/hooks";
 import {
@@ -164,6 +165,7 @@ function TechnicalTaskDetailPageContent() {
 
   const { isSuperAdmin, hasPermission } = useAuth();
   const isAdminLevel = isSuperAdmin || hasPermission("technicaltask.manage");
+  const canViewCallLogs = isAdminLevel || hasPermission("technicaltask.call_logs.view");
   const canAddCallLog =
     isAdminLevel || hasPermission("technicaltask.update") || hasPermission("technicaltask.create");
 
@@ -190,7 +192,7 @@ function TechnicalTaskDetailPageContent() {
   useBodyScrollLock(drawerOpen);
 
   const loadAll = useCallback(async () => {
-    if (!id) return;
+    if (!id || !canViewCallLogs) return;
     setLoading(true);
     setError(null);
     try {
@@ -220,7 +222,7 @@ function TechnicalTaskDetailPageContent() {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, canViewCallLogs]);
 
   useEffect(() => {
     void loadAll();
@@ -337,6 +339,10 @@ function TechnicalTaskDetailPageContent() {
     return task.machine_model;
   }, [task]);
 
+  if (!canViewCallLogs) {
+    return <Navigate to={`/403?module=${encodeURIComponent("Technical Task Call Logs")}`} replace />;
+  }
+
   return (
     <AppShell activeKey="technical-tasks">
       <main
@@ -423,13 +429,10 @@ function TechnicalTaskDetailPageContent() {
               background: "#ffffff",
               borderRadius: "8px",
               border: "1px solid #e2e8f0",
-              padding: "48px 24px",
-              textAlign: "center",
-              color: "#64748b",
-              fontSize: "14px",
+              padding: "20px 24px",
             }}
           >
-            Loading technical task details...
+            <DetailSkeleton stripCount={4} rows={5} />
           </div>
         ) : error || !task ? (
           <div

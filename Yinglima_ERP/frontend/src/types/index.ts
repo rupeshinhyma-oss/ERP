@@ -61,6 +61,10 @@ export interface TokenPair {
   session_id?: string | null;
   /** "central": ERP_Main knows this session (switching ERPs works). "local": this ERP only (fallback). */
   session_mode?: "central" | "local" | null;
+  /** Direct sign-in only: single-use code to bind this browser to the central session (no password re-check). */
+  central_exchange_code?: string | null;
+  /** The email ERP_Main holds the central session under. */
+  central_email?: string | null;
 }
 
 export interface Profile {
@@ -145,6 +149,14 @@ export interface Brand extends MasterRecord {
 export interface SupplierType extends MasterRecord {
   name: string;
   code: string;
+  description?: string | null;
+}
+
+export interface PaymentMode extends MasterRecord {
+  name: string;
+  code: string;
+  account_type?: string | null;
+  currency_code?: string | null;
   description?: string | null;
 }
 
@@ -247,6 +259,8 @@ export interface Organization {
   country?: string | null;
   postal_code?: string | null;
   business_hours?: string | null;
+  logo_url?: string | null;
+  logo_data?: string | null;
 }
 
 /** The 16 editable organization fields, in form order. */
@@ -590,4 +604,3 @@ export type SheetRow = Record<string, unknown>;
 
 /** target field key -> source sheet column name (or null for "don't import"). */
 export type ColumnMapping = Record<string, string | null>;
-

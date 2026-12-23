@@ -228,7 +228,7 @@ interface RegularizationItem {
   punch_in_time?: string | null;
   punch_out_time?: string | null;
   total_hours?: string | null;
-  status: "PENDING" | "APPROVED" | "REJECTED";
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
   regularization_status?: string | null;
   regularization_reason?: string | null;
   submitted_at: string;
@@ -437,26 +437,99 @@ export function AttendancePage() {
   const [activeTab, setActiveTab] = useState<"view" | "approval" | "settings">("view");
   const [settingsSubTab, setSettingsSubTab] = useState<"policy" | "exemption" | "overtime">("policy");
 
-  // Auth context for Admin vs Employee actions
+  // Auth context for Admin vs Approver vs Configurator vs Employee actions
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const explicitPerms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
+  const rolesLower = Array.isArray(profile?.roles)
+    ? profile.roles.map((r: any) => String(r?.name || r || "").toLowerCase())
+    : [];
+  const rawRoleLower = String((profile as any)?.role || "").toLowerCase();
+
   const isAdmin = Boolean(
     isSuperAdmin ||
     hasPermission("hrms:admin") ||
-    hasPermission("hrms:approval") ||
-    profile?.role === "ADMIN" ||
+    hasPermission("hrms.manage") ||
+    rawRoleLower === "admin" ||
+    rawRoleLower === "super_admin" ||
+    rolesLower.includes("super_admin") ||
     profile?.username === "admin"
   );
 
+  const isAttendanceApproveDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.attendance.approve") ||
+      explicitPerms.includes("block:hrms.attendance.approve") ||
+      explicitPerms.includes("deny:hrms.approve") ||
+      explicitPerms.includes("block:hrms.approve") ||
+      explicitPerms.includes("deny:hrms.attendance") ||
+      explicitPerms.includes("block:hrms.attendance"))
+  );
+
+  const isAttendanceManager = Boolean(
+    profile?.hrms_is_manager ||
+    rawRoleLower === "department_manager" ||
+    rawRoleLower === "manager" ||
+    rolesLower.includes("department_manager")
+  );
+
+  const canApproveAttendance = Boolean(
+    !isAttendanceApproveDenied && (
+      isAdmin ||
+      isAttendanceManager ||
+      hasPermission("hrms.attendance.approve") ||
+      hasPermission("hrms.approve") ||
+      hasPermission("hrms:approval") ||
+      hasPermission("hrms.manage")
+    )
+  );
+
+  const isAttendanceConfigDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.attendance.configure") ||
+      explicitPerms.includes("block:hrms.attendance.configure") ||
+      explicitPerms.includes("deny:hrms.attendance") ||
+      explicitPerms.includes("block:hrms.attendance"))
+  );
+
+  const canConfigureAttendance = Boolean(
+    !isAttendanceConfigDenied && (
+      isAdmin ||
+      hasPermission("hrms.attendance.configure") ||
+      hasPermission("hrms.setup.manage") ||
+      hasPermission("hrms.setup") ||
+      hasPermission("hrms.manage")
+    )
+  );
+
+  const canSelfApproveRegularization = Boolean(
+    isAdmin ||
+    hasPermission("hrms.approve") ||
+    hasPermission("hrms:approval") ||
+    hasPermission("hrms.manage") ||
+    hasPermission("hrms.attendance.approve")
+  );
+  const isSelfApprovalAuthorized = canSelfApproveRegularization && !isAttendanceApproveDenied;
+
   const isPrivileged = Boolean(
     isAdmin ||
-    String((profile as any)?.role || "").toLowerCase() === "hr" ||
-    String((profile as any)?.role || "").toLowerCase() === "department_manager" ||
-    profile?.roles?.some((r: any) => ["admin", "hr", "department_manager", "manager"].includes(String(r.name || r).toLowerCase())) ||
-    hasPermission("hrms:admin") ||
-    hasPermission("hrms") ||
-    hasPermission("hrms.manage") ||
-    hasPermission("hrms:approval")
+    canApproveAttendance ||
+    canConfigureAttendance ||
+    hasPermission("hrms.employees.manage") ||
+    rawRoleLower === "hr" ||
+    rolesLower.includes("hr") ||
+    rolesLower.includes("human_resources")
   );
+
+  // Enforce tab access if permissions change or unauthorized tab is requested
+  useEffect(() => {
+    if (activeTab === "approval" && !canApproveAttendance) {
+      setActiveTab("view");
+    } else if (activeTab === "settings" && !canConfigureAttendance) {
+      setActiveTab("view");
+    }
+  }, [activeTab, canApproveAttendance, canConfigureAttendance]);
+
+  const [hasAssignedLocation, setHasAssignedLocation] = useState<boolean>(true);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [employees, setEmployees] = useState<any[]>([]);
@@ -464,7 +537,7 @@ export function AttendancePage() {
     return searchParams.get("employee_id") || "";
   });
 
-  // Sync selectedEmployeeId and view mode from URL search parameters on navigation
+  // Sync selectedEmployeeId, view mode, and regularization deep-link from URL search parameters
   useEffect(() => {
     const empParam = searchParams.get("employee_id");
     if (empParam !== null && empParam !== selectedEmployeeId) {
@@ -474,7 +547,11 @@ export function AttendancePage() {
     if (viewParam === "all" || viewParam === "individual") {
       setCalendarViewMode((curr) => (curr !== viewParam ? viewParam : curr));
     }
-  }, [searchParams]);
+    const regIdParam = searchParams.get("regularization_id");
+    if (regIdParam && canApproveAttendance) {
+      setActiveTab("approval");
+    }
+  }, [searchParams, canApproveAttendance]);
 
   // Handler to update selected employee both in state and URL search params
   const handleSelectEmployee = useCallback((empId: string) => {
@@ -708,7 +785,7 @@ export function AttendancePage() {
   }, [selectedYear, selectedMonth, calendarDays, weeklyOffDays, now]);
 
   // GPS & Location Simulator State
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [coords, setCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
   const [gpsStatus, setGpsStatus] = useState<"searching" | "connected" | "denied" | "simulated">("searching");
   const [_simulatorMode, setSimulatorMode] = useState<"real" | "inside" | "edge" | "outside">("real");
 
@@ -721,7 +798,7 @@ export function AttendancePage() {
     is_inside: boolean;
     distance_meters: number;
     boundary_radius_meters: number;
-    status: "INSIDE" | "OUTSIDE_PENDING" | "EXPIRED" | "RESOLVED";
+    status: "INSIDE" | "OUTSIDE_PENDING" | "EXPIRED" | "RESOLVED" | "POOR_ACCURACY";
     remaining_seconds: number | null;
     return_timer_seconds: number | null;
     is_unlimited: boolean;
@@ -800,11 +877,21 @@ export function AttendancePage() {
       const todayRes = await apiGet<TodayAttendanceResponse | AttendanceRecord | null>(`/hrms/attendance/today${q}`);
       if (todayRes?.data) {
         const raw = todayRes.data as any;
-        if (raw.assigned_office) {
-          setOffice(raw.assigned_office);
-        }
-        if (raw.permitted_offices && Array.isArray(raw.permitted_offices) && raw.permitted_offices.length > 0) {
-          setPermittedOffices(raw.permitted_offices);
+        if (raw.has_assigned_location === false) {
+          setHasAssignedLocation(false);
+          setOffice(null);
+          setPermittedOffices([]);
+        } else {
+          if (raw.has_assigned_location === true) {
+            setHasAssignedLocation(true);
+          }
+          if (raw.assigned_office) {
+            setOffice(raw.assigned_office);
+          }
+          if (raw.permitted_offices && Array.isArray(raw.permitted_offices) && raw.permitted_offices.length > 0) {
+            setPermittedOffices(raw.permitted_offices);
+            setHasAssignedLocation(true);
+          }
         }
         if (raw.punch_in || raw.punched_in) {
           setTodayRecord({
@@ -865,17 +952,23 @@ export function AttendancePage() {
       if (officeRes?.data) {
         setOffice(officeRes.data);
       }
-      if (permittedRes?.data && Array.isArray(permittedRes.data) && permittedRes.data.length > 0) {
-        setPermittedOffices(permittedRes.data);
+      if (permittedRes?.data && Array.isArray(permittedRes.data)) {
+        if (permittedRes.data.length > 0) {
+          setPermittedOffices(permittedRes.data);
+          setHasAssignedLocation(true);
+        } else if (Array.isArray(profile?.hrms_assigned_location_ids) && profile.hrms_assigned_location_ids.length === 0) {
+          setPermittedOffices([]);
+          setOffice(null);
+          setHasAssignedLocation(false);
+        }
       }
-      await Promise.all([
-        loadTodayRecord(selectedEmployeeId || undefined),
-        loadRegularizations(),
-      ]);
+      if (canApproveAttendance) {
+        await loadRegularizations();
+      }
     } catch (err: any) {
       console.error("Failed to load attendance initial data", err);
     }
-  }, [selectedEmployeeId, loadTodayRecord, loadRegularizations]);
+  }, [loadRegularizations, canApproveAttendance, profile?.hrms_assigned_location_ids]);
 
   useEffect(() => {
     loadInitialData();
@@ -897,10 +990,10 @@ export function AttendancePage() {
   }, [selectedEmployeeId, loadTodayRecord]);
 
   useEffect(() => {
-    if (activeTab === "approval") {
+    if (activeTab === "approval" && canApproveAttendance) {
       loadRegularizations();
     }
-  }, [activeTab, loadRegularizations]);
+  }, [activeTab, canApproveAttendance, loadRegularizations]);
 
   // 3. Fetch Calendar Days
   const loadCalendar = useCallback(async (year: number, month: number, empId?: string) => {
@@ -966,7 +1059,7 @@ export function AttendancePage() {
             accuracy: pos.coords.accuracy,
             timestamp: new Date(pos.timestamp || Date.now()),
           };
-          setCoords({ lat: fresh.lat, lng: fresh.lng });
+          setCoords({ lat: fresh.lat, lng: fresh.lng, accuracy: fresh.accuracy });
           setGpsAccuracy(fresh.accuracy);
           setGpsTimestamp(fresh.timestamp);
           setGpsStatus("connected");
@@ -1006,12 +1099,6 @@ export function AttendancePage() {
     }
   }, [acquireFreshGps]);
 
-  useEffect(() => {
-    if (typeof navigator !== "undefined" && navigator.geolocation) {
-      void requestRealGps();
-    }
-  }, [requestRealGps]);
-
   // Simulator Presets
   const applySimulator = (mode: "inside" | "edge" | "outside") => { void applySimulator;
     if (!office) return;
@@ -1019,17 +1106,17 @@ export function AttendancePage() {
     setGpsStatus("simulated");
 
     if (mode === "inside") {
-      setCoords({ lat: office.latitude, lng: office.longitude });
+      setCoords({ lat: office.latitude, lng: office.longitude, accuracy: 5.0 });
       setGpsAccuracy(5.0);
       setGpsTimestamp(new Date());
       setAlert({ type: "success", message: "Simulator set: Inside radius (0–10m from office)." });
     } else if (mode === "edge") {
-      setCoords({ lat: office.latitude + 0.0012, lng: office.longitude });
+      setCoords({ lat: office.latitude + 0.0012, lng: office.longitude, accuracy: 15.0 });
       setGpsAccuracy(15.0);
       setGpsTimestamp(new Date());
       setAlert({ type: "warning", message: "Simulator set: Edge of radius (~135m from office)." });
     } else if (mode === "outside") {
-      setCoords({ lat: office.latitude + 0.0045, lng: office.longitude });
+      setCoords({ lat: office.latitude + 0.0045, lng: office.longitude, accuracy: 35.0 });
       setGpsAccuracy(35.0);
       setGpsTimestamp(new Date());
       setAlert({ type: "error", message: "Simulator set: Outside radius (~500m from office)." });
@@ -1115,6 +1202,8 @@ export function AttendancePage() {
     const req = apiPost<any>("/hrms/attendance/geofence-status", {
       latitude: coords.lat,
       longitude: coords.lng,
+      accuracy: typeof coords.accuracy === "number" ? coords.accuracy : undefined,
+      gps_timestamp: new Date().toISOString(),
       location_id: office.id,
     });
     if (req && typeof req.then === "function") {
@@ -1149,6 +1238,8 @@ export function AttendancePage() {
             apiPost<any>("/hrms/attendance/geofence-status", {
               latitude: coords.lat,
               longitude: coords.lng,
+              accuracy: typeof coords.accuracy === "number" ? coords.accuracy : undefined,
+              gps_timestamp: new Date().toISOString(),
               location_id: office.id,
             }).then((res) => {
               if (res?.data) {
@@ -1485,6 +1576,26 @@ export function AttendancePage() {
     }
   };
 
+  const handleCancelRegularization = async (id: string) => {
+    setActionLoading(true);
+    try {
+      await apiPatch(`/hrms/attendance/regularizations/${id}/cancel`, {
+        reason: "Cancelled by employee",
+      });
+      setAlert({ type: "success", message: "Regularization request cancelled successfully." });
+      setDrawerOpen(false);
+      await Promise.all([
+        loadRegularizations(),
+        loadCalendar(selectedYear, selectedMonth, selectedEmployeeId),
+        loadTodayRecord(selectedEmployeeId || undefined),
+      ]);
+    } catch (err: any) {
+      setAlert({ type: "error", message: err?.message || "Failed to cancel regularization request." });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleConfirmApprovalAction = async () => {
     if (!approvalModal || !approvalModal.item) return;
     const { item, action, remarks } = approvalModal;
@@ -1636,7 +1747,7 @@ export function AttendancePage() {
           </div>
         </div>
 
-        {/* Screen Tabs (Preserved from Day 1 Foundation) */}
+        {/* Screen Tabs — Approval and Settings strictly gated by separate RBAC permissions */}
         <div className="hrms-tabs-nav">
           <button
             type="button"
@@ -1646,22 +1757,26 @@ export function AttendancePage() {
             <IconCalendar />
             <span>View</span>
           </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "approval" ? "active" : ""}`}
-            onClick={() => setActiveTab("approval")}
-          >
-            <IconCheckSquare />
-            <span>Approval</span>
-          </button>
-          <button
-            type="button"
-            className={`hrms-tab-btn ${activeTab === "settings" ? "active" : ""}`}
-            onClick={() => setActiveTab("settings")}
-          >
-            <IconSettings />
-            <span>Settings</span>
-          </button>
+          {canApproveAttendance && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "approval" ? "active" : ""}`}
+              onClick={() => setActiveTab("approval")}
+            >
+              <IconCheckSquare />
+              <span>Approval</span>
+            </button>
+          )}
+          {canConfigureAttendance && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "settings" ? "active" : ""}`}
+              onClick={() => setActiveTab("settings")}
+            >
+              <IconSettings />
+              <span>Settings</span>
+            </button>
+          )}
         </div>
 
         {/* View Tab (Day 3 Complete Employee Attendance Dashboard) */}
@@ -1735,8 +1850,16 @@ export function AttendancePage() {
                       <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
                       <circle cx="12" cy="10" r="3" />
                     </svg>
-                    <span>{(activeOffice as any)?.name || (office as any)?.name || "Inhyma Thane Office"}</span>
-                    {permittedOffices.length > 1 ? (
+                    <span>
+                      {!hasAssignedLocation
+                        ? "No Office Location Assigned"
+                        : (activeOffice as any)?.name || (office as any)?.name || "Assigned Office"}
+                    </span>
+                    {!hasAssignedLocation ? (
+                      <span style={{ background: "#fef2f2", color: "#b91c1c", fontSize: "11px", fontWeight: 700, padding: "1px 6px", borderRadius: "4px" }}>
+                        Assignment Required
+                      </span>
+                    ) : permittedOffices.length > 1 ? (
                       <span style={{ background: "#e0f2fe", color: "#0369a1", fontSize: "11px", fontWeight: 700, padding: "1px 6px", borderRadius: "4px" }}>
                         {permittedOffices.length} offices permitted
                       </span>
@@ -1761,6 +1884,8 @@ export function AttendancePage() {
                     className={`hrms-gps-pill ${
                       gpsStatus === "denied"
                         ? "denied"
+                        : currentDistance === null
+                        ? "acquiring"
                         : isInsideGeofence
                         ? "inside"
                         : "outside"
@@ -1809,7 +1934,7 @@ export function AttendancePage() {
                       <h2 className="hrms-section-title">Punch Card Container</h2>
                       <div className="hrms-section-desc">
                         {!todayRecord?.punch_in
-                          ? "Punch functionality will be available here."
+                          ? "Verify your office geofence and punch in to begin your daily shift."
                           : !todayRecord?.punch_out
                           ? `Session started at ${formatDateTimeIST(todayRecord.punch_in)}`
                           : `Punched out at ${formatDateTimeIST(todayRecord.punch_out)}`}
@@ -1850,6 +1975,27 @@ export function AttendancePage() {
                           Return to My Attendance
                         </button>
                       </div>
+                    ) : !hasAssignedLocation ? (
+                      <div
+                        data-testid="no-location-assigned-banner"
+                        style={{
+                          padding: "20px 24px",
+                          background: "#fffbeb",
+                          borderRadius: "10px",
+                          border: "1px solid #fcd34d",
+                          textAlign: "center",
+                          width: "100%",
+                          margin: "8px 0",
+                        }}
+                      >
+                        <div style={{ fontSize: "28px", marginBottom: "8px" }}>📍</div>
+                        <h3 style={{ fontSize: "15px", fontWeight: 700, color: "#92400e", margin: "0 0 6px 0" }}>
+                          No Office Location Assigned
+                        </h3>
+                        <p style={{ color: "#78350f", fontSize: "12.5px", margin: 0 }}>
+                          Punch In and Punch Out are unavailable until an administrator assigns an eligible office location to your account.
+                        </p>
+                      </div>
                     ) : !todayRecord?.punch_in ? (
                       // Before Punch In
                       <>
@@ -1872,13 +2018,21 @@ export function AttendancePage() {
                         </button>
 
                         <div className="hrms-punch-distance-chip">
-                          {isInsideGeofence ? (
+                          {gpsStatus === "denied" || (typeof navigator !== "undefined" && !navigator.geolocation) ? (
+                            <span style={{ color: "#dc2626" }}>
+                              ✕ GPS Unavailable / Denied (Outside Geofence — enable browser GPS to punch in)
+                            </span>
+                          ) : isAcquiringGps || currentDistance === null ? (
+                            <span style={{ color: "#1d4ed8" }}>
+                              ⏳ Acquiring GPS location...
+                            </span>
+                          ) : isInsideGeofence ? (
                             <span style={{ color: "#059669" }}>
                               ✓ Inside Geofence: {activeOffice?.name || "Office"} ({currentDistance} m — {allowedRadius}m allowed)
                             </span>
                           ) : (
                             <span style={{ color: "#dc2626" }}>
-                              ✕ Outside Geofence ({currentDistance ?? "—"} m from {activeOffice?.name || "office"} — {allowedRadius}m allowed)
+                              ✕ Outside Geofence ({currentDistance} m from {activeOffice?.name || "office"} — {allowedRadius}m allowed)
                             </span>
                           )}
                         </div>
@@ -2130,7 +2284,7 @@ export function AttendancePage() {
                   </div>
 
                   {isPrivileged && (
-                    <div className="hrms-view-mode-toggle" style={{ display: "inline-flex", background: "#f1f5f9", padding: "4px", borderRadius: "8px", gap: "4px" }}>
+                    <div className="hrms-view-mode-toggle" style={{ display: "inline-flex", flexWrap: "wrap", maxWidth: "100%", background: "#f1f5f9", padding: "4px", borderRadius: "8px", gap: "4px" }}>
                       <button
                         type="button"
                         className={`btn btn-sm ${calendarViewMode === "individual" ? "btn-primary" : "btn-secondary"}`}
@@ -2164,8 +2318,8 @@ export function AttendancePage() {
                     </div>
                   )}
 
-                  {calendarViewMode === "individual" && isPrivileged && (
-                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                  {calendarViewMode === "individual" && isPrivileged && employees.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", maxWidth: "100%" }}>
                       <label htmlFor="attendance-emp-select" style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
                         Employee:
                       </label>
@@ -2174,7 +2328,7 @@ export function AttendancePage() {
                         value={selectedEmployeeId}
                         onChange={(e) => handleSelectEmployee(e.target.value)}
                         className="form-control"
-                        style={{ width: "auto", minWidth: "220px", fontWeight: 600, padding: "5px 10px", fontSize: "13px" }}
+                        style={{ width: "auto", minWidth: 0, maxWidth: "100%", fontWeight: 600, padding: "5px 10px", fontSize: "13px" }}
                       >
                         <option value="">My Attendance</option>
                         {employees.map((emp) => (
@@ -2932,10 +3086,31 @@ export function AttendancePage() {
                         type="button"
                         className="hrms-cal-nav-btn"
                         onClick={() => setDrawerOpen(false)}
-                        disabled={regSubmitting}
+                        disabled={regSubmitting || actionLoading}
                       >
                         Cancel
                       </button>
+                      {selectedDayForReg.regularization_status === "PENDING" && (() => {
+                        const ownPendingReg = regularizations.find(
+                          (r) =>
+                            r.status === "PENDING" &&
+                            r.attendance_date === selectedDayForReg.date &&
+                            r.employee_id === (profile as any)?.id
+                        );
+                        if (!ownPendingReg) return null;
+                        return (
+                          <button
+                            type="button"
+                            className="hrms-btn-reject"
+                            disabled={actionLoading || regSubmitting}
+                            onClick={() => handleCancelRegularization(ownPendingReg.id)}
+                            data-testid="drawer-cancel-reg-btn"
+                            title="Cancel your pending regularization request"
+                          >
+                            {actionLoading ? "Cancelling..." : "Cancel Pending Request"}
+                          </button>
+                        );
+                      })()}
                       {isAdmin ? (
                         <>
                           <button
@@ -2947,7 +3122,7 @@ export function AttendancePage() {
                           >
                             Send Request
                           </button>
-                          {isViewingOtherEmployee ? (
+                          {isViewingOtherEmployee && (
                             <button
                               type="button"
                               className="hrms-sim-btn active"
@@ -2957,17 +3132,6 @@ export function AttendancePage() {
                               style={{ padding: "8px 18px", fontSize: "13px" }}
                             >
                               {regSubmitting ? "Processing..." : "Regularize Directly"}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="hrms-cal-nav-btn"
-                              disabled={true}
-                              title="Self-approval is not permitted. Administrators cannot directly regularize their own attendance."
-                              data-testid="direct-regularize-self-blocked-btn"
-                              style={{ opacity: 0.5, cursor: "not-allowed", fontSize: "12px", padding: "8px 14px" }}
-                            >
-                              Direct Regularize (Disabled for Self)
                             </button>
                           )}
                         </>
@@ -2990,8 +3154,8 @@ export function AttendancePage() {
           </div>
         )}
 
-        {/* Approval Tab (Live Attendance Regularizations) */}
-        {activeTab === "approval" && (
+        {/* Approval Tab (Live Attendance Regularizations — strictly gated by canApproveAttendance) */}
+        {activeTab === "approval" && canApproveAttendance && (
           <div className="hrms-tab-content">
             <div className="hrms-grid-2">
               {/* Card 1: Pending Requests */}
@@ -3065,21 +3229,33 @@ export function AttendancePage() {
                                 <span className="status-badge-pending">PENDING</span>
                               </td>
                               <td>
-                                {item.employee_id === (profile as any)?.id ? (
-                                  <span
-                                    className="status-badge-pending"
-                                    style={{
-                                      background: "#fef3c7",
-                                      color: "#92400e",
-                                      borderColor: "#fde68a",
-                                      fontSize: "11px",
-                                      padding: "4px 8px",
-                                      display: "inline-block",
-                                    }}
-                                    data-testid={`self-approval-blocked-${item.id}`}
-                                  >
-                                    Self-Request (Cannot Self-Approve)
-                                  </span>
+                                {item.employee_id === (profile as any)?.id && !isSelfApprovalAuthorized ? (
+                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <span
+                                      className="status-badge-pending"
+                                      style={{
+                                        background: "#fef3c7",
+                                        color: "#92400e",
+                                        borderColor: "#fde68a",
+                                        fontSize: "11px",
+                                        padding: "4px 8px",
+                                        display: "inline-block",
+                                      }}
+                                      data-testid={`self-approval-blocked-${item.id}`}
+                                    >
+                                      Self-Request (Cannot Self-Approve)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="hrms-btn-reject"
+                                      disabled={actionLoading}
+                                      onClick={() => handleCancelRegularization(item.id)}
+                                      data-testid={`cancel-reg-btn-${item.id}`}
+                                      title="Cancel your own pending regularization request"
+                                    >
+                                      <span>Cancel Request</span>
+                                    </button>
+                                  </div>
                                 ) : (
                                   <div className="hrms-approval-actions">
                                     <button
@@ -3205,7 +3381,11 @@ export function AttendancePage() {
                               <td>
                                 <span
                                   className={
-                                    item.status === "APPROVED" ? "status-badge-approved" : "status-badge-rejected"
+                                    item.status === "APPROVED"
+                                      ? "status-badge-approved"
+                                      : item.status === "CANCELLED"
+                                      ? "hrms-badge hrms-badge-neutral"
+                                      : "status-badge-rejected"
                                   }
                                 >
                                   {item.status}
@@ -3758,8 +3938,8 @@ export function AttendancePage() {
           </div>
         )}
 
-        {/* Settings Tab (Preserved from Day 1 Foundation) */}
-        {activeTab === "settings" && (
+        {/* Settings Tab (strictly gated by canConfigureAttendance) */}
+        {activeTab === "settings" && canConfigureAttendance && (
           <div className="hrms-tab-content">
             <div className="hrms-subtabs-nav">
               <button

@@ -61,6 +61,10 @@ export interface TokenPair {
   session_id?: string | null;
   /** "central": ERP_Main knows this session (switching ERPs works). "local": this ERP only (fallback). */
   session_mode?: "central" | "local" | null;
+  /** Direct sign-in only: single-use code to bind this browser to the central session (no password re-check). */
+  central_exchange_code?: string | null;
+  /** The email ERP_Main holds the central session under. */
+  central_email?: string | null;
 }
 
 export interface Profile {
@@ -75,6 +79,11 @@ export interface Profile {
   phone?: string | null;
   roles?: string[];
   permissions?: string[];
+  hrms_effective_modules?: string[];
+  hrms_assigned_location_ids?: string[];
+  hrms_is_manager?: boolean;
+  hrms_has_assigned_site_visits?: boolean;
+  crm_is_active_salesperson?: boolean;
   must_change_password?: boolean;
   [key: string]: unknown;
 }

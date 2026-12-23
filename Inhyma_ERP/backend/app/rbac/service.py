@@ -5,12 +5,13 @@ Business logic for role & permission management: creating/updating/deleting
 roles, individual user permissions, and resolving a user's multi-source
 permissions.
 
-Exactly two system roles exist and are protected from deletion, renaming,
-and re-creation under a different meaning: ``super_admin`` (shown to users
-as "Admin" -- reserved for the single bootstrap admin account only, see
-``app.users.service.UserService.assign_role``) and ``user`` (the default
-role every other new account gets). Everything else is a regular,
-fully-editable custom role.
+Three system roles exist and are protected from deletion, renaming, and
+re-creation under a different meaning: ``super_admin`` (shown to users as
+"Admin" -- reserved for the single bootstrap admin account only, see
+``app.users.service.UserService.assign_role``), ``user`` (the default role
+every other new account gets), and ``technician`` (shown to users as
+"Technician" -- field-service technician department; admins assign users to
+it). Everything else is a regular, fully-editable custom role/department.
 """
 
 from __future__ import annotations
@@ -20,9 +21,15 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 
 from app.cache.base import CacheBackend
-from app.core.exceptions import ConflictException, ForbiddenException, NotFoundException
+from app.core.exceptions import (
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+    ValidationException,
+)
 from app.rbac.models import Permission, Role, UserPermission
 from app.rbac.repository import (
+    DEPRECATED_PERMISSION_CODES,
     PermissionRepository,
     RoleRepository,
     UserPermissionRepository,
@@ -31,8 +38,11 @@ from app.rbac.repository import (
 
 # Role names that are reserved for the system and can never be created,
 # renamed to, or deleted through the admin API -- "super_admin" (shown to
-# users as "Admin", reserved for the bootstrap admin account only) and
-# "user" (the default role auto-assigned to every new account).
+# users as "Admin", reserved for the bootstrap admin account only),
+# "user" (the default role auto-assigned to every new account), and
+# "technician" (shown to users as "Technician", the fixed system
+# department whose members appear in Technician dropdowns, Gatepasses,
+# and Technician Wallet).
 #
 # "admin" is ALSO reserved even though it isn't a real system role name --
 # a previous version of this app used to seed a duplicate "admin" role
@@ -41,7 +51,7 @@ from app.rbac.repository import (
 # similar rows ("admin" and "Admin") in the Roles & Permissions list. The
 # comparison below is case-insensitive, so "Admin", "ADMIN", etc. are
 # blocked too.
-RESERVED_ROLE_NAMES = {"super_admin", "user", "admin"}
+RESERVED_ROLE_NAMES = {"super_admin", "user", "admin", "technician"}
 
 
 class RBACService:
@@ -110,12 +120,60 @@ class RBACService:
         links = await self.user_role_repository.list_for_user(user_id)
         return [link.role for link in links]
 
+    async def list_active_technician_users(self) -> list[dict[str, str | None]]:
+        """List active non-deleted users belonging to the system ``technician`` department."""
+        from sqlalchemy import func, select
+        from app.rbac.models import UserRole
+        from app.users.models import User, UserStatus
+
+        stmt = (
+            select(User)
+            .join(UserRole, UserRole.user_id == User.id)
+            .join(Role, Role.id == UserRole.role_id)
+            .where(
+                User.deleted_at.is_(None),
+                User.is_active.is_(True),
+                User.status == UserStatus.ACTIVE,
+                Role.deleted_at.is_(None),
+                func.lower(Role.name) == "technician",
+            )
+            .order_by(func.coalesce(User.display_name, User.first_name, User.username))
+        )
+        users = (await self.role_repository.session.scalars(stmt)).all()
+        seen_ids: set[uuid.UUID] = set()
+        result: list[dict[str, str | None]] = []
+        for user in users:
+            if user.id in seen_ids:
+                continue
+            seen_ids.add(user.id)
+            name = (user.display_name or user.full_name or user.username or "").strip()
+            result.append(
+                {
+                    "id": str(user.id),
+                    "name": name,
+                    "mobile": user.phone,
+                    "city": user.city,
+                }
+            )
+        return result
+
     async def get_permission_codes_for_role(self, role_id: uuid.UUID) -> list[str]:
-        """List the permission codes granted to a single role."""
+        """List the active (non-deprecated) permission codes granted to a single role."""
         role = await self.role_repository.get_with_permissions(role_id)
         if role is None:
             raise NotFoundException(self.role_not_found_message)
-        return sorted(link.permission.code for link in role.permission_links)
+        return sorted(
+            link.permission.code
+            for link in role.permission_links
+            if link.permission.code not in DEPRECATED_PERMISSION_CODES
+        )
+
+    @staticmethod
+    def _assert_permission_not_deprecated(permission_code: str) -> None:
+        if permission_code in DEPRECATED_PERMISSION_CODES:
+            raise ValidationException(
+                f"Permission {permission_code!r} is obsolete and can no longer be granted."
+            )
 
     # --- Role management ------------------------------------------------------------
     async def create_role(
@@ -126,6 +184,7 @@ class RBACService:
         permission_codes: list[str],
         code: str | None = None,
         parent_department_id: uuid.UUID | None = None,
+        actor_user_id: uuid.UUID | None = None,
     ) -> Role:
         """
         Create a new role/department and grant it the given permission codes, by code.
@@ -154,10 +213,13 @@ class RBACService:
         # behind with only some of its intended permissions granted.
         resolved_permissions: list[Permission] = []
         for perm_code in permission_codes:
+            self._assert_permission_not_deprecated(perm_code)
             permission = await self.permission_repository.get_by_code(perm_code)
             if permission is None:
                 raise NotFoundException(f"Unknown permission code: {perm_code!r}.")
             resolved_permissions.append(permission)
+
+        await self._assert_actor_can_grant_codes(actor_user_id, {p.code for p in resolved_permissions})
 
         try:
             role = await self.role_repository.create(
@@ -334,6 +396,24 @@ class RBACService:
             if reassign_to_role_id == role_id:
                 raise ConflictException("Cannot reassign users to the role being deleted.")
             target_role = await self.get_role_or_raise(reassign_to_role_id)
+            if (target_role.name or "").strip().lower() in ("super_admin", "admin"):
+                raise ForbiddenException(
+                    "Users cannot be reassigned to 'super_admin' or legacy 'admin' during role deletion."
+                )
+            if reassigned_by is not None:
+                actor_roles = await self.list_roles_for_user(reassigned_by)
+                if not any(r.name == "super_admin" for r in actor_roles):
+                    actor_perms = await self.role_repository.get_permission_codes_for_user(reassigned_by)
+                    target_with_perms = await self.role_repository.get_with_permissions(target_role.id)
+                    target_codes = {
+                        link.permission.code
+                        for link in (target_with_perms.permission_links if target_with_perms else [])
+                        if link.permission is not None
+                    }
+                    if target_codes - actor_perms:
+                        raise ForbiddenException(
+                            "Privilege escalation denied: cannot reassign users to a role with permissions you do not hold."
+                        )
 
             for link in assignments:
                 # Skip a user who (unusually) already holds the target role
@@ -353,29 +433,79 @@ class RBACService:
         await self.invalidate_user_permissions_cache()
         return reassigned_count
 
+    async def _assert_actor_can_grant_codes(
+        self,
+        actor_user_id: uuid.UUID | None,
+        permission_codes: set[str],
+    ) -> None:
+        """Prevent privilege escalation: non-super-admins may only grant permissions they themselves hold."""
+        if actor_user_id is None or not permission_codes:
+            return
+        actor_roles = await self.list_roles_for_user(actor_user_id)
+        if any(r.name == "super_admin" for r in actor_roles):
+            return
+        actor_perms = await self.role_repository.get_permission_codes_for_user(actor_user_id)
+        if "*" in actor_perms:
+            return
+        missing = {c for c in permission_codes if c not in actor_perms or f"deny:{c}" in actor_perms}
+        if missing:
+            raise ForbiddenException(
+                "Privilege escalation denied: you cannot grant permissions you do not hold."
+            )
+
     # --- Role Permission grants ------------------------------------------------------
     async def grant_permission(self, role_id: uuid.UUID, permission_id: uuid.UUID, *, actor_user_id: uuid.UUID | None = None) -> None:
         """Grant a permission to a role, if not already granted."""
         role = await self.get_role_or_raise(role_id)
-        if role.name == "super_admin" and actor_user_id:
+        if (role.name or "").strip().lower() in ("super_admin", "admin") and actor_user_id:
             roles = await self.list_roles_for_user(actor_user_id)
             if not any(r.name == "super_admin" for r in roles):
-                raise ForbiddenException("Only Super Administrators can modify Super Administrator permissions.")
+                raise ForbiddenException("Only Super Administrators can modify administrative role permissions.")
         permission = await self.get_permission_or_raise(permission_id)
+        self._assert_permission_not_deprecated(permission.code)
+        await self._assert_actor_can_grant_codes(actor_user_id, {permission.code})
         await self.role_repository.add_permission(role, permission)
         await self.invalidate_user_permissions_cache()
 
     async def revoke_permission(self, role_id: uuid.UUID, permission_id: uuid.UUID, *, actor_user_id: uuid.UUID | None = None) -> None:
         """Revoke a permission from a role."""
         role = await self.get_role_or_raise(role_id)
-        if role.name == "super_admin" and actor_user_id:
+        if (role.name or "").strip().lower() in ("super_admin", "admin") and actor_user_id:
             roles = await self.list_roles_for_user(actor_user_id)
             if not any(r.name == "super_admin" for r in roles):
-                raise ForbiddenException("Only Super Administrators can modify Super Administrator permissions.")
+                raise ForbiddenException("Only Super Administrators can modify administrative role permissions.")
         removed = await self.role_repository.remove_permission(role, permission_id)
         if not removed:
             raise NotFoundException("The role does not have that permission.")
         await self.invalidate_user_permissions_cache()
+
+    async def set_role_permissions_bulk(
+        self,
+        role_id: uuid.UUID,
+        permission_ids: list[uuid.UUID],
+        *,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> int:
+        """Atomically replace all permissions granted to a role with the provided permission IDs."""
+        role = await self.get_role_or_raise(role_id)
+        if (role.name or "").strip().lower() in ("super_admin", "admin") and actor_user_id:
+            roles = await self.list_roles_for_user(actor_user_id)
+            if not any(r.name == "super_admin" for r in roles):
+                raise ForbiddenException("Only Super Administrators can modify administrative role permissions.")
+        unique_ids = list(dict.fromkeys(permission_ids))
+        permissions = await self.permission_repository.list_by_ids(unique_ids)
+        found_by_id = {p.id: p for p in permissions}
+        codes_to_grant: set[str] = set()
+        for perm_id in unique_ids:
+            permission = found_by_id.get(perm_id)
+            if permission is None:
+                raise NotFoundException(f"Unknown permission id: {perm_id!r}.")
+            self._assert_permission_not_deprecated(permission.code)
+            codes_to_grant.add(permission.code)
+        await self._assert_actor_can_grant_codes(actor_user_id, codes_to_grant)
+        await self.role_repository.set_permissions_bulk(role, unique_ids)
+        await self.invalidate_user_permissions_cache()
+        return len(unique_ids)
 
     # --- Individual User Permissions ------------------------------------------------
     async def list_user_permissions(self, user_id: uuid.UUID) -> list[UserPermission]:
@@ -384,7 +514,10 @@ class RBACService:
     async def assign_user_permission(
         self, user_id: uuid.UUID, permission_id: uuid.UUID, is_granted: bool = True, granted_by: uuid.UUID | None = None
     ) -> UserPermission:
-        await self.get_permission_or_raise(permission_id)
+        permission = await self.get_permission_or_raise(permission_id)
+        if is_granted:
+            self._assert_permission_not_deprecated(permission.code)
+            await self._assert_actor_can_grant_codes(granted_by, {permission.code})
         link = await self.user_permission_repository.add_permission(user_id, permission_id, is_granted, granted_by)
         await self.invalidate_user_permissions_cache(user_id)
         return link
@@ -402,8 +535,13 @@ class RBACService:
         granted_by: uuid.UUID | None = None,
     ) -> int:
         """Replace all direct permission overrides for a user with the provided list."""
-        for perm_id, _ in overrides:
-            await self.get_permission_or_raise(perm_id)
+        granted_codes: set[str] = set()
+        for perm_id, is_granted in overrides:
+            permission = await self.get_permission_or_raise(perm_id)
+            if is_granted:
+                self._assert_permission_not_deprecated(permission.code)
+                granted_codes.add(permission.code)
+        await self._assert_actor_can_grant_codes(granted_by, granted_codes)
         await self.user_permission_repository.set_user_permissions_bulk(
             user_id, overrides=overrides, granted_by=granted_by
         )
@@ -424,30 +562,53 @@ class RBACService:
         target_id: uuid.UUID,
         cloned_by: uuid.UUID | None = None,
     ) -> int:
-        """Clone all permission links from a source entity (role, user) to a target entity."""
-        source_perm_ids: list[uuid.UUID] = []
+        """Clone all active (non-deprecated) permission links from a source entity (role, user) to a target entity."""
+        actor_is_super = False
+        if cloned_by is not None:
+            actor_roles = await self.list_roles_for_user(cloned_by)
+            actor_is_super = any(r.name == "super_admin" for r in actor_roles)
+            if not actor_is_super and target_type == "user" and target_id == cloned_by:
+                raise ForbiddenException("Permission self-modification via cloning is not permitted.")
+
+        source_perms: list[Permission] = []
         if source_type == "role":
             role = await self.role_repository.get_with_permissions(source_id)
             if not role:
                 raise NotFoundException("Source role not found.")
-            source_perm_ids = [link.permission_id for link in role.permission_links]
+            if not actor_is_super and (role.name or "").strip().lower() in ("super_admin", "admin"):
+                raise ForbiddenException("Only Super Administrators can clone from administrative roles.")
+            source_perms = [
+                link.permission
+                for link in role.permission_links
+                if link.permission is not None and link.permission.code not in DEPRECATED_PERMISSION_CODES
+            ]
         elif source_type == "user":
+            if not actor_is_super:
+                src_roles = await self.list_roles_for_user(source_id)
+                if any((r.name or "").strip().lower() in ("super_admin", "admin") for r in src_roles):
+                    raise ForbiddenException("Only Super Administrators can clone permissions from administrative users.")
             links = await self.user_permission_repository.list_for_user(source_id)
-            source_perm_ids = [link.permission_id for link in links if link.is_granted]
+            source_perms = [
+                link.permission
+                for link in links
+                if link.is_granted and link.permission is not None and link.permission.code not in DEPRECATED_PERMISSION_CODES
+            ]
         else:
             raise ConflictException("Invalid source_type. Expected: 'role' or 'user'.")
+
+        await self._assert_actor_can_grant_codes(cloned_by, {p.code for p in source_perms})
 
         cloned_count = 0
         if target_type == "role":
             role = await self.get_role_or_raise(target_id)
-            for perm_id in source_perm_ids:
-                perm = await self.permission_repository.get_by_id(perm_id)
-                if perm:
-                    await self.role_repository.add_permission(role, perm)
-                    cloned_count += 1
+            if not actor_is_super and (role.name or "").strip().lower() in ("super_admin", "admin"):
+                raise ForbiddenException("Only Super Administrators can modify administrative role permissions.")
+            for perm in source_perms:
+                await self.role_repository.add_permission(role, perm)
+                cloned_count += 1
         elif target_type == "user":
-            for perm_id in source_perm_ids:
-                await self.user_permission_repository.add_permission(target_id, perm_id, is_granted=True, granted_by=cloned_by)
+            for perm in source_perms:
+                await self.user_permission_repository.add_permission(target_id, perm.id, is_granted=True, granted_by=cloned_by)
                 cloned_count += 1
         else:
             raise ConflictException("Invalid target_type. Expected: 'role' or 'user'.")

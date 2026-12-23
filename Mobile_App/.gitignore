@@ -1,0 +1,14 @@
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+# The root .gitignore ignores ENV/ (Python virtualenvs); keep this app's config folder,
+# but only the example files: real local / production settings stay out of git.
+!env/
+env/*.json
+!env/*.example.json
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
+*.iml
+.idea/

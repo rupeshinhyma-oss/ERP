@@ -68,6 +68,54 @@ async def readiness(
     return payload
 
 
+async def _is_authorized_diagnostics_caller(request: Request, db: AsyncSession | None = None) -> bool:
+    """
+    Return True if the request presents a valid service credential OR an Admin/SuperAdmin JWT.
+    Allows anonymous uptime monitors to receive minimal health status while preserving full
+    diagnostics for authorized operators.
+    """
+    import hmac
+
+    from app.core.config import settings
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if not auth_header.startswith("Bearer "):
+        return False
+    token = auth_header[7:].strip()
+    if not token:
+        return False
+
+    token_bytes = token.encode("utf-8")
+    for expected in settings.get_expected_erp_main_credentials():
+        if hmac.compare_digest(token_bytes, expected.encode("utf-8")):
+            return True
+
+    if db is not None:
+        from app.auth.dependencies import get_auth_service
+        from app.cache.dependency import get_cache
+        from app.core.exceptions import UnauthorizedException
+
+        auth_svc = get_auth_service(db=db, cache=get_cache())
+        try:
+            user = await auth_svc.verify_access_token(token)
+        except UnauthorizedException:
+            return False
+        if user.is_super_admin or "organization.manage" in user.permissions or "audit.view" in user.permissions:
+            return True
+    else:
+        from app.auth.security import InvalidTokenError, TokenType, decode_token
+
+        try:
+            claims = decode_token(token, expected_type=TokenType.ACCESS)
+        except InvalidTokenError:
+            return False
+        perms = set(claims.get("perms") or [])
+        if "*" in perms or "organization.manage" in perms or "audit.view" in perms:
+            return True
+
+    return False
+
+
 @router.get("/integration", summary="Cross-ERP integration health probe (Phase 8F)")
 async def integration_health(
     request: Request,
@@ -75,7 +123,7 @@ async def integration_health(
 ) -> dict:
     """
     Integration subsystem health probe (Phase 8F Section 22).
-    A remote peer being unavailable degrades integration health, but does NOT make local ERP dead.
+    Returns minimal status publicly and detailed circuit/queue diagnostics to authorized operators.
     """
     from sqlalchemy import func, select
 
@@ -99,6 +147,12 @@ async def integration_health(
     if has_open_circuit or dead_letters > 10:
         overall_status = "degraded"
 
+    if not await _is_authorized_diagnostics_caller(request, db=db):
+        return build_success_response(
+            data={"status": overall_status, "liveness": "healthy"},
+            request_id=getattr(request.state, "request_id", "-"),
+        )
+
     data = {
         "status": overall_status,
         "liveness": "healthy",
@@ -115,11 +169,15 @@ async def integration_health(
 
 
 @router.get("/federation", summary="Cross-ERP sign-in diagnostics (no secrets)")
-async def federation_health(request: Request) -> dict:
+async def federation_health(
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+) -> dict:
     """
-    Shows whether this ERP can reach ERP_Main for SSO, which URL it uses, and the reason for the latest failure.
-    Probes ERP_Main live (short timeout).  Never returns credentials.
+    Reports SSO readiness minimally to public callers and full live probe diagnostics to authorized operators.
+    Never returns credentials.
     """
+    import asyncio
     import time as _time
 
     import httpx
@@ -127,22 +185,34 @@ async def federation_health(request: Request) -> dict:
     from app.core.config import settings
     from app.federation.erp_main_client import VERIFY_DIAGNOSTICS, _client_for_erp_main, erp_main_api_base_urls
 
-    probes = []
-    for base in erp_main_api_base_urls():
+    problems = settings.federation_config_problems()
+    if not await _is_authorized_diagnostics_caller(request, db=db):
+        return build_success_response(
+            data={
+                "status": "healthy" if not problems else "degraded",
+                "sso_enabled": settings.INHYMA_SSO_ENABLED,
+            },
+            request_id=getattr(request.state, "request_id", "-"),
+        )
+
+    async def _probe_one(base: str) -> dict:
         started = _time.monotonic()
         try:
-            async with _client_for_erp_main(httpx.Timeout(8.0)) as http_client:
+            async with _client_for_erp_main(httpx.Timeout(2.0, connect=1.5)) as http_client:
                 r = await http_client.get(f"{base}/health/live")
-            probes.append({"url": base, "reachable": True, "status": r.status_code, "ms": round((_time.monotonic() - started) * 1000)})
+            return {"url": base, "reachable": True, "status": r.status_code, "ms": round((_time.monotonic() - started) * 1000)}
         except Exception as exc:  # diagnostics only
-            probes.append({"url": base, "reachable": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+            return {"url": base, "reachable": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+    urls = erp_main_api_base_urls()
+    probes = list(await asyncio.gather(*(_probe_one(u) for u in urls))) if urls else []
     data = {
         "environment": str(getattr(settings.ENVIRONMENT, "value", settings.ENVIRONMENT)),
         "erp_key": settings.ERP_KEY,
         "central_verification_required": settings.SSO_HANDOVER_REQUIRE_CENTRAL_VERIFICATION,
         "service_credential_configured": bool(settings.get_expected_erp_main_credentials()),
-        "config_problems": settings.federation_config_problems(),
+        "config_problems": problems,
         "erp_main_probes": probes,
         "last_session_verification": dict(VERIFY_DIAGNOSTICS),
     }
-    return build_success_response(data=data, request_id=request.state.request_id)
+    return build_success_response(data=data, request_id=getattr(request.state, "request_id", "-"))

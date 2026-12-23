@@ -20,6 +20,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { AppShell } from "@/components/AppShell";
 import { Breadcrumb } from "@/components/Breadcrumb";
+import { InlineListSkeleton, TableSkeletonRows } from "@/components/Skeleton";
 import { apiGet, apiPost, apiPut, apiDelete, errorMessage } from "@/lib/api";
 import { useToast } from "@/lib/toast";
 import { auth } from "@/lib/auth";
@@ -99,6 +100,7 @@ export interface CrmPipelineItem {
 export function PipelineSetupPage() {
   const showToast = useToast();
   const canManage = auth.hasPermission("crm.pipelines.manage");
+  const canCreate = canManage || auth.isActiveSalesperson("pipelines");
 
   // Main data states
   const [pipelines, setPipelines] = useState<CrmPipelineItem[]>([]);
@@ -485,12 +487,12 @@ export function PipelineSetupPage() {
         await apiPut(`/api/v1/crm/pipelines/${editingPipeline.id}`, payload);
         showToast(`Pipeline "${trimmedName}" updated successfully.`, "success");
       } else {
-        // Create
+        // Create (only authorized pipeline managers may mark a new pipeline as default or inactive)
         const payload: Record<string, any> = {
           name: trimmedName,
           description: pipelineDesc.trim() || null,
-          is_default: pipelineIsDefault,
-          is_active: pipelineIsActive,
+          is_default: canManage ? pipelineIsDefault : false,
+          is_active: canManage ? pipelineIsActive : true,
           stages: createStages.map((s, idx) => ({
             name: s.name.trim(),
             stage_type: s.stage_type,
@@ -785,7 +787,18 @@ export function PipelineSetupPage() {
 
   return (
     <AppShell activeKey="crm-pipelines">
-      <div className="crm-pipeline-page" style={{ padding: "24px 32px", minHeight: "100vh", background: "#f8fafc" }}>
+      <div
+        className="crm-pipeline-page"
+        style={{
+          padding: "clamp(14px, 3vw, 24px) clamp(12px, 3vw, 32px)",
+          minHeight: "100vh",
+          background: "#f8fafc",
+          width: "100%",
+          maxWidth: "100%",
+          minWidth: 0,
+          boxSizing: "border-box",
+        }}
+      >
         {/* Breadcrumb Trail */}
         <Breadcrumb trail={["CRM", "Pipeline Setup"]} />
 
@@ -855,7 +868,7 @@ export function PipelineSetupPage() {
               Refresh
             </button>
 
-            {canManage && (
+            {canCreate && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -893,9 +906,10 @@ export function PipelineSetupPage() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(200px, 100%), 1fr))",
             gap: "16px",
             marginBottom: "24px",
+            minWidth: 0,
           }}
         >
           <div
@@ -981,7 +995,7 @@ export function PipelineSetupPage() {
         <div
           style={{
             background: "#ffffff",
-            padding: "16px 20px",
+            padding: "14px 16px",
             borderRadius: "12px",
             border: "1px solid #e2e8f0",
             marginBottom: "16px",
@@ -990,9 +1004,12 @@ export function PipelineSetupPage() {
             alignItems: "center",
             flexWrap: "wrap",
             gap: "12px",
+            minWidth: 0,
+            maxWidth: "100%",
+            boxSizing: "border-box",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: 1, minWidth: "260px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flex: "1 1 180px", minWidth: 0, width: "100%", maxWidth: "100%" }}>
             <input
               type="text"
               placeholder="Search pipelines by name or description..."
@@ -1001,16 +1018,18 @@ export function PipelineSetupPage() {
               style={{
                 width: "100%",
                 maxWidth: "360px",
-                padding: "8px 14px",
+                minWidth: 0,
+                padding: "8px 12px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
                 fontSize: "13.5px",
                 outline: "none",
+                boxSizing: "border-box",
               }}
             />
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "13px", fontWeight: 600, color: "#64748b" }}>Status:</span>
             {(["all", "active", "inactive"] as const).map((filter) => (
               <button
@@ -1043,9 +1062,22 @@ export function PipelineSetupPage() {
             border: "1px solid #e2e8f0",
             overflow: "hidden",
             boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+            width: "100%",
+            maxWidth: "100%",
+            minWidth: 0,
+            boxSizing: "border-box",
           }}
         >
-          <div style={{ overflowX: "auto" }}>
+          <div
+            className="table-scroll"
+            style={{
+              overflowX: "auto",
+              width: "100%",
+              maxWidth: "100%",
+              maxHeight: "none",
+              WebkitOverflowScrolling: "touch",
+            }}
+          >
             <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "13.5px" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
@@ -1060,11 +1092,7 @@ export function PipelineSetupPage() {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr>
-                    <td colSpan={7} style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
-                      Loading pipelines...
-                    </td>
-                  </tr>
+                  <TableSkeletonRows colCount={7} rowCount={6} cellPadding="14px 18px" />
                 ) : filteredPipelines.length === 0 ? (
                   <tr>
                     <td colSpan={7} style={{ padding: "48px 20px", textAlign: "center" }}>
@@ -1176,7 +1204,7 @@ export function PipelineSetupPage() {
                             }}
                           >
                             <IconSliders style={{ width: "13px", height: "13px" }} />
-                            Manage Stages
+                            {canManage ? "Manage Stages" : "View Stages"}
                           </button>
 
                           {canManage && !pipe.is_default && pipe.is_active && (
@@ -1380,59 +1408,63 @@ export function PipelineSetupPage() {
                 />
               </div>
 
-              {/* 4. Default Pipeline checkbox (compact row) */}
-              <div style={{ marginBottom: "12px" }}>
-                <label
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                    fontSize: "13.5px",
-                    fontWeight: 600,
-                    color: "#1e293b",
-                    userSelect: "none",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={pipelineIsDefault}
-                    onChange={(e) => setPipelineIsDefault(e.target.checked)}
-                    style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
-                  />
-                  <span>Default Pipeline</span>
-                </label>
-                <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
-                  Routes unassigned new leads directly into this pipeline.
+              {/* 4. Default Pipeline checkbox (Pipeline Managers only — cannot override existing default) */}
+              {canManage && (
+                <div style={{ marginBottom: "12px" }}>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      cursor: "pointer",
+                      fontSize: "13.5px",
+                      fontWeight: 600,
+                      color: "#1e293b",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pipelineIsDefault}
+                      onChange={(e) => setPipelineIsDefault(e.target.checked)}
+                      style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
+                    />
+                    <span>Default Pipeline</span>
+                  </label>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
+                    Routes unassigned new leads directly into this pipeline.
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 5. Active Pipeline checkbox (compact row) */}
-              <div style={{ marginBottom: "20px" }}>
-                <label
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                    fontSize: "13.5px",
-                    fontWeight: 600,
-                    color: "#1e293b",
-                    userSelect: "none",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={pipelineIsActive}
-                    onChange={(e) => setPipelineIsActive(e.target.checked)}
-                    style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
-                  />
-                  <span>Active Pipeline</span>
-                </label>
-                <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
-                  Inactive pipelines cannot accept new leads.
+              {/* 5. Active Pipeline checkbox (Pipeline Managers only) */}
+              {canManage && (
+                <div style={{ marginBottom: "20px" }}>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      cursor: "pointer",
+                      fontSize: "13.5px",
+                      fontWeight: 600,
+                      color: "#1e293b",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pipelineIsActive}
+                      onChange={(e) => setPipelineIsActive(e.target.checked)}
+                      style={{ width: "16px", height: "16px", cursor: "pointer", accentColor: "#2563eb" }}
+                    />
+                    <span>Active Pipeline</span>
+                  </label>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginLeft: "24px", marginTop: "2px" }}>
+                    Inactive pipelines cannot accept new leads.
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* 6. Stage Setup section (Create mode only) */}
               {!editingPipeline && (
@@ -2151,9 +2183,7 @@ export function PipelineSetupPage() {
             )}
 
             {stageLoading ? (
-              <div style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
-                Loading pipeline stages...
-              </div>
+              <InlineListSkeleton count={4} compact />
             ) : !activePipelineDetail?.stages || activePipelineDetail.stages.length === 0 ? (
               <div
                 style={{

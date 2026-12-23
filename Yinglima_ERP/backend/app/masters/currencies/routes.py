@@ -28,7 +28,7 @@ from app.events.dispatcher import EventDispatcher
 from app.masters.currencies.dependencies import get_currency_service
 from app.masters.currencies.schemas import CurrencyRead, CurrencyCreate, CurrencyUpdate, ImportSummaryRead
 from app.masters.currencies.service import CurrencyService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission, require_permission
 
 router = APIRouter(prefix="/masters/currencies", tags=["Masters - Currencies"])
 
@@ -120,7 +120,7 @@ async def list_currencys(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CurrencyService = Depends(get_currency_service),
-    _current_user: CurrentUser = Depends(require_permission("currency.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("currency.view", "payment_mode.view", "payment_mode.create", "payment_mode.update", "inquiry.view", "inquiry.create", "inquiry.update", "local_purchase.view", "local_purchase.create", "local_purchase.update", "sale_process.view", "sale_process.create", "sale_process.update", "finance_report.view", "vat_return.view")),
 ) -> dict:
     """List currencys, with search/sort/filter/pagination."""
     currencys, total = await service.list_paginated(query)
@@ -175,8 +175,11 @@ async def import_currencys(
 
 
 @router.get("/rates", summary="Get active currency exchange rates")
-async def get_currency_rates_endpoint(request: Request) -> dict:
-    """Fetch all active currency conversion rates against USD."""
+async def get_currency_rates_endpoint(
+    request: Request,
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Fetch all active currency conversion rates against USD (authenticated)."""
     from app.common.currency import get_active_rates
     rates = await get_active_rates()
     return build_success_response(data={"base": "USD", "rates": rates}, request_id=request.state.request_id)
@@ -185,7 +188,7 @@ async def get_currency_rates_endpoint(request: Request) -> dict:
 @router.post("/rates/sync", summary="Synchronize currency rates from Frankfurter/ECB API")
 async def sync_currency_rates_endpoint(
     request: Request,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_any_permission("currency.update", "currency.manage")),
 ) -> dict:
     """Trigger an immediate live sync of exchange rates."""
     from app.common.currency import sync_currency_rates_to_db

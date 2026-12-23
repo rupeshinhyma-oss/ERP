@@ -53,18 +53,21 @@ export function ErpDetail() {
     return () => window.removeEventListener("focus", handleFocus);
   }, [id]);
 
+  const erpKey = erp ? (erp.erp_key || erp.key || "") : "";
+  const erpDisplayName = erp ? (erp.name || erp.display_name || erpKey || "ERP") : "ERP";
+
   return (
     <AppShell
       activeKey="erps"
-      pageTitle={erp ? `${erp.name} Details` : "ERP Details"}
+      pageTitle={erp ? `${erpDisplayName} Details` : "ERP Details"}
       actions={
         erp && (
           <div style={{ display: "flex", gap: "8px" }}>
-            <Link to="/erps" className="btn btn-secondary btn-sm">
+            <Link to="/erps/registry" className="btn btn-secondary btn-sm">
               ← Back to Registry
             </Link>
             <a
-              href={resolveErpTargetUrl(erp.erp_key, erp.base_url) || erp.base_url}
+              href={resolveErpTargetUrl(erpKey, erp.base_url) || erp.base_url}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn-primary btn-sm"
@@ -93,12 +96,12 @@ export function ErpDetail() {
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
                   <h2 style={{ margin: 0, fontSize: "20px", fontWeight: 800, color: "var(--color-text)" }}>
-                    {erp.name}
+                    {erpDisplayName}
                   </h2>
                   <StatusBadge status={erp.status} />
                 </div>
                 <div style={{ marginTop: "4px", fontSize: "13px", color: "var(--color-muted)" }}>
-                  Key: <code style={{ color: "var(--color-primary)" }}>{erp.erp_key}</code> · Version: v{erp.version}
+                  Key: <code style={{ color: "var(--color-primary)" }}>{erpKey || "—"}</code> · Version: v{erp.version}
                 </div>
               </div>
 
@@ -142,8 +145,8 @@ export function ErpDetail() {
                 <div style={{ display: "flex", flexDirection: "column", gap: "12px", fontSize: "13px" }}>
                   <div>
                     <span style={{ color: "var(--color-muted)", display: "block", fontSize: "11px" }}>BASE URL</span>
-                    <a href={resolveErpTargetUrl(erp.erp_key, erp.base_url) || erp.base_url} target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace" }}>
-                      {resolveErpTargetUrl(erp.erp_key, erp.base_url) || erp.base_url}
+                    <a href={resolveErpTargetUrl(erpKey, erp.base_url) || erp.base_url} target="_blank" rel="noopener noreferrer" style={{ fontFamily: "monospace" }}>
+                      {resolveErpTargetUrl(erpKey, erp.base_url) || erp.base_url}
                     </a>
                   </div>
                   <div>

@@ -12,7 +12,8 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -25,6 +26,50 @@ from app.rbac.models import (
     RolePermission,
     UserPermission,
     UserRole,
+)
+
+# Obsolete / orphan permission codes retained non-destructively in existing databases
+# (no destructive deletion/migration), but excluded from permission catalogs,
+# effective-permission resolution, UI override panels, and new grants.
+DEPRECATED_PERMISSION_CODES: frozenset[str] = frozenset(
+    {
+        "user.create",
+        "position.update",
+        "position.delete",
+        "roles_permissions.bulk_action",
+        "reporting.view",
+        "reporting.manage",
+        "report.view",
+        "task.organization_view",
+        "discount_payment.action.view",
+        "inquiry.view",
+        "inquiry.create",
+        "inquiry.update",
+        "inquiry.delete",
+        "inquiry.approve",
+        "quotation.create",
+        "quotation.approve",
+        "quotation.delete",
+        # Retired legacy planning & technician codes (exact 1:1 sync with frontend permissionLabels.ts)
+        "technician_operations.create",
+        "planning.view",
+        "planning.sheet.manage",
+        "planning.column.manage",
+        "planning.row.manage",
+        "planning.cell.edit",
+        "planning.textyn.edit",
+        "planning.approvaldate.edit",
+        "planning.colorstatusred.edit",
+        "planning.colorstatusgreen.edit",
+        "planning.create",
+        "planning.update",
+        "planning.delete",
+        "planning.manage",
+        "planning.export",
+        "planning.import",
+        "planning.bulk_action",
+        "planning.action",
+    }
 )
 
 
@@ -41,11 +86,36 @@ class PermissionRepository(BaseRepository[Permission]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def list_all(self) -> list[Permission]:
-        """Return every permission, ordered by module then code."""
-        stmt = select(Permission).order_by(Permission.module, Permission.code)
+    async def list_by_ids(self, permission_ids: list[uuid.UUID]) -> list[Permission]:
+        """Fetch permissions matching the provided IDs in a single query."""
+        if not permission_ids:
+            return []
+        stmt = select(Permission).where(Permission.id.in_(permission_ids))
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_all(self) -> list[Permission]:
+        """Return every active (non-deprecated) permission, ordered by module then code."""
+        stmt = (
+            select(Permission)
+            .where(Permission.code.notin_(DEPRECATED_PERMISSION_CODES))
+            .order_by(Permission.module, Permission.code)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+
+async def _serialize_writers(session: AsyncSession, key: str) -> None:
+    """
+    Make concurrent writers of the same permission set take turns.
+
+    Takes a transaction-scoped Postgres advisory lock named ``key``: a second request for the same role/user waits here
+    until the first one commits, then runs on top of its result. Without it, two overlapping "replace all permissions"
+    requests both insert the same rows and one fails with a unique-constraint error (HTTP 500). Different roles/users
+    never block each other. No-op on non-Postgres databases (SQLite in tests), where writers are already serialised.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
 
 
 class RoleRepository(BaseRepository[Role]):
@@ -275,13 +345,15 @@ class RoleRepository(BaseRepository[Role]):
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == user_id,
-                Role.name.in_(["super_admin", "admin"]),
+                Role.name == "super_admin",
                 Role.deleted_at.is_(None),
                 assignment_in_effect,
             )
         )
         if (await self.session.execute(stmt_super_admin)).scalars().first() is not None:
-            all_perms_stmt = select(Permission.code)
+            all_perms_stmt = select(Permission.code).where(
+                Permission.code.notin_(DEPRECATED_PERMISSION_CODES)
+            )
             res = await self.session.execute(all_perms_stmt)
             perms = set(res.scalars().all())
             perms.add("*")
@@ -293,7 +365,12 @@ class RoleRepository(BaseRepository[Role]):
             .join(RolePermission, RolePermission.permission_id == Permission.id)
             .join(UserRole, UserRole.role_id == RolePermission.role_id)
             .join(Role, Role.id == RolePermission.role_id)
-            .where(UserRole.user_id == user_id, Role.deleted_at.is_(None), assignment_in_effect)
+            .where(
+                UserRole.user_id == user_id,
+                Role.deleted_at.is_(None),
+                assignment_in_effect,
+                Permission.code.notin_(DEPRECATED_PERMISSION_CODES),
+            )
             .distinct()
         )
         role_perms = set((await self.session.execute(stmt_roles)).scalars().all())
@@ -302,15 +379,48 @@ class RoleRepository(BaseRepository[Role]):
         stmt_user_perms = (
             select(Permission.code, UserPermission.is_granted)
             .join(UserPermission, UserPermission.permission_id == Permission.id)
-            .where(UserPermission.user_id == user_id)
+            .where(
+                UserPermission.user_id == user_id,
+                Permission.code.notin_(DEPRECATED_PERMISSION_CODES),
+            )
         )
         user_perm_rows = (await self.session.execute(stmt_user_perms)).all()
 
         user_grants = {code for code, is_granted in user_perm_rows if is_granted}
         user_denies = {code for code, is_granted in user_perm_rows if not is_granted}
 
-        # Combine: (Role Permissions + User Grants) - User Denies
-        effective = (role_perms | user_grants) - user_denies
+        # 4. Baseline Enterprise Tasks permissions for standard active employees
+        #    (RBAC-BUG-001: every non-read-only employee can view own tasks, create tasks,
+        #    assign cross-department, and escalate — NEVER task.delete or task.manage;
+        #    always overridden by explicit DENY and never applied to read-only roles).
+        active_role_names_stmt = (
+            select(Role.name)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == user_id,
+                Role.deleted_at.is_(None),
+                assignment_in_effect,
+            )
+        )
+        active_role_names = {
+            (r or "").strip().lower()
+            for r in (await self.session.execute(active_role_names_stmt)).scalars().all()
+        }
+        is_readonly_role = any(
+            r in ("read_only", "readonly", "viewer", "auditor", "hrms_viewer")
+            for r in active_role_names
+        )
+        baseline_employee_perms: set[str] = set()
+        if not is_readonly_role:
+            baseline_employee_perms = {
+                "task.view",
+                "task.create",
+                "task.assign",
+                "task.escalate",
+            }
+
+        # Combine: (Role Permissions + Baseline Employee Task Perms + User Grants) - User Denies
+        effective = (role_perms | baseline_employee_perms | user_grants) - user_denies
         for d in user_denies:
             effective.add(f"deny:{d}")
         return effective
@@ -343,8 +453,10 @@ class RoleRepository(BaseRepository[Role]):
             .join(UserRole, UserRole.role_id == Role.id)
             .where(UserRole.user_id == user_id, Role.deleted_at.is_(None), assignment_in_effect)
         )
+        from app.core.config import settings as app_settings
+
         system_roles = list((await self.session.execute(stmt_user_roles)).scalars().all())
-        is_super_admin = "super_admin" in system_roles or "admin" in system_roles or user.username == "admin"
+        is_super_admin = "super_admin" in system_roles or user.username == app_settings.BOOTSTRAP_ADMIN_USERNAME
 
         # System Role permissions mapping (code -> list of role names)
         stmt_roles_with_names = (
@@ -352,7 +464,12 @@ class RoleRepository(BaseRepository[Role]):
             .join(RolePermission, RolePermission.permission_id == Permission.id)
             .join(UserRole, UserRole.role_id == RolePermission.role_id)
             .join(Role, Role.id == UserRole.role_id)
-            .where(UserRole.user_id == user_id, Role.deleted_at.is_(None), assignment_in_effect)
+            .where(
+                UserRole.user_id == user_id,
+                Role.deleted_at.is_(None),
+                assignment_in_effect,
+                Permission.code.notin_(DEPRECATED_PERMISSION_CODES),
+            )
         )
         role_name_map: dict[str, list[str]] = {}
         for code, rname in (await self.session.execute(stmt_roles_with_names)).all():
@@ -369,18 +486,26 @@ class RoleRepository(BaseRepository[Role]):
         stmt_user_perms = (
             select(Permission.code, UserPermission.is_granted)
             .join(UserPermission, UserPermission.permission_id == Permission.id)
-            .where(UserPermission.user_id == user_id)
+            .where(
+                UserPermission.user_id == user_id,
+                Permission.code.notin_(DEPRECATED_PERMISSION_CODES),
+            )
         )
         user_perm_rows = (await self.session.execute(stmt_user_perms)).all()
 
         user_grants_set = {code for code, is_granted in user_perm_rows if is_granted}
         user_denies_set = {code for code, is_granted in user_perm_rows if not is_granted}
 
-        effective_set = await self.get_permission_codes_for_user(user_id)
+        effective_raw = await self.get_permission_codes_for_user(user_id)
+        # Never expose internal synthetic deny:/block: markers as active granted permissions
+        # or misclassify them as "System Role" entries; explicit denies live in user_denies.
+        effective_granted = {
+            c for c in effective_raw if not str(c).startswith(("deny:", "block:", "!", "-"))
+        }
 
-        # Build detailed permission sources list
+        # Build detailed permission sources list (active granted permissions only)
         permission_sources = []
-        for code in sorted(list(effective_set)):
+        for code in sorted(list(effective_granted)):
             source = "System Role"
             override_type = "None"
             roles_granting = role_name_map.get(code, [])
@@ -414,12 +539,12 @@ class RoleRepository(BaseRepository[Role]):
             "role_permissions": sorted(list(role_perms_set)),
             "user_grants": sorted(list(user_grants_set)),
             "user_denies": sorted(list(user_denies_set)),
-            "effective_permissions": sorted(list(effective_set)),
+            "effective_permissions": sorted(list(effective_granted)),
             "permission_sources": permission_sources,
         }
 
     async def add_permission(self, role: Role, permission: Permission) -> RolePermission:
-        """Grant a permission to a role, if not already granted."""
+        """Grant a permission to a role, if not already granted (concurrency-safe)."""
         stmt = select(RolePermission).where(
             RolePermission.role_id == role.id, RolePermission.permission_id == permission.id
         )
@@ -427,9 +552,16 @@ class RoleRepository(BaseRepository[Role]):
         if existing is not None:
             return existing
         link = RolePermission(role_id=role.id, permission_id=permission.id)
-        self.session.add(link)
-        await self.session.flush()
-        return link
+        try:
+            async with self.session.begin_nested():
+                self.session.add(link)
+                await self.session.flush()
+            return link
+        except IntegrityError:
+            existing = (await self.session.execute(stmt)).scalar_one_or_none()
+            if existing is not None:
+                return existing
+            raise
 
     async def remove_permission(self, role: Role, permission_id: uuid.UUID) -> bool:
         """Revoke a permission from a role. Returns True if a link was removed."""
@@ -442,6 +574,28 @@ class RoleRepository(BaseRepository[Role]):
         await self.session.delete(link)
         await self.session.flush()
         return True
+
+    async def set_permissions_bulk(self, role: Role, permission_ids: list[uuid.UUID]) -> None:
+        """Replace all direct permission links for a role with the provided permission IDs."""
+        await _serialize_writers(self.session, f"role_permissions:{role.id}")
+        wanted = list(dict.fromkeys(permission_ids))
+        existing_rows = await self.session.execute(
+            select(RolePermission.permission_id).where(RolePermission.role_id == role.id)
+        )
+        existing = set(existing_rows.scalars().all())
+        # Only touch what actually changed (a toggle changes one row, not the whole set).
+        to_remove = existing - set(wanted)
+        if to_remove:
+            await self.session.execute(
+                delete(RolePermission).where(
+                    RolePermission.role_id == role.id, RolePermission.permission_id.in_(to_remove)
+                )
+            )
+        for perm_id in wanted:
+            if perm_id not in existing:
+                self.session.add(RolePermission(role_id=role.id, permission_id=perm_id))
+        await self.session.flush()
+        self.session.expire(role, ["permission_links"])
 
 
 class UserRoleRepository(BaseRepository[UserRole]):
@@ -457,15 +611,39 @@ class UserRoleRepository(BaseRepository[UserRole]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def list_for_user(self, user_id: uuid.UUID) -> list[UserRole]:
-        """List every role assignment for a user, with the role eagerly loaded."""
-        stmt = select(UserRole).where(UserRole.user_id == user_id).options(selectinload(UserRole.role))
+    async def list_for_user(self, user_id: uuid.UUID, *, active_only: bool = True) -> list[UserRole]:
+        """
+        List role assignments for a user, with the role eagerly loaded.
+
+        By default (``active_only=True``), enforces that the assignment is ACTIVE,
+        within its effective date window, and points to a non-deleted role so
+        inactive or expired assignments can never confer access or display as active.
+        """
+        stmt = select(UserRole).where(UserRole.user_id == user_id)
+        if active_only:
+            today = date.today()
+            stmt = (
+                stmt.join(Role, Role.id == UserRole.role_id)
+                .where(
+                    Role.deleted_at.is_(None),
+                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                    or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                )
+            )
+        stmt = stmt.options(selectinload(UserRole.role))
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
     async def list_for_role(self, role_id: uuid.UUID) -> list[UserRole]:
         """List every assignment for a role, with the user eagerly loaded."""
         stmt = select(UserRole).where(UserRole.role_id == role_id).options(selectinload(UserRole.user))
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_user_ids_for_role(self, role_id: uuid.UUID) -> list[uuid.UUID]:
+        """Return only user IDs assigned to a role without loading full User rows."""
+        stmt = select(UserRole.user_id).where(UserRole.role_id == role_id)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
@@ -479,7 +657,11 @@ class UserPermissionRepository(BaseRepository[UserPermission]):
     async def list_for_user(self, user_id: uuid.UUID) -> list[UserPermission]:
         stmt = (
             select(UserPermission)
-            .where(UserPermission.user_id == user_id)
+            .join(Permission, UserPermission.permission_id == Permission.id)
+            .where(
+                UserPermission.user_id == user_id,
+                Permission.code.notin_(DEPRECATED_PERMISSION_CODES),
+            )
             .options(selectinload(UserPermission.permission))
         )
         result = await self.session.execute(stmt)
@@ -501,9 +683,19 @@ class UserPermissionRepository(BaseRepository[UserPermission]):
         link = UserPermission(
             user_id=user_id, permission_id=permission_id, is_granted=is_granted, granted_by=granted_by
         )
-        self.session.add(link)
-        await self.session.flush()
-        return link
+        try:
+            async with self.session.begin_nested():
+                self.session.add(link)
+                await self.session.flush()
+            return link
+        except IntegrityError:
+            existing = (await self.session.execute(stmt)).scalar_one_or_none()
+            if existing is not None:
+                existing.is_granted = is_granted
+                existing.granted_by = granted_by
+                await self.session.flush()
+                return existing
+            raise
 
     async def remove_permission(self, user_id: uuid.UUID, permission_id: uuid.UUID) -> bool:
         stmt = select(UserPermission).where(
@@ -524,6 +716,7 @@ class UserPermissionRepository(BaseRepository[UserPermission]):
         granted_by: uuid.UUID | None = None,
     ) -> None:
         """Replace all direct permission overrides for a user with the provided list."""
+        await _serialize_writers(self.session, f"user_permissions:{user_id}")
         stmt_del = delete(UserPermission).where(UserPermission.user_id == user_id)
         await self.session.execute(stmt_del)
         for perm_id, is_granted in overrides:

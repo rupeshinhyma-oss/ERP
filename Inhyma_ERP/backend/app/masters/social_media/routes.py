@@ -29,7 +29,7 @@ from app.masters.social_media.schemas import (
     SocialMediaUpdate,
 )
 from app.masters.social_media.service import SocialMediaService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/social-media", tags=["Masters - Social Media"])
 
@@ -91,7 +91,7 @@ async def create_social_media(
     payload: SocialMediaCreate,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.create")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.create", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -124,7 +124,7 @@ async def list_social_media(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: SocialMediaService = Depends(get_social_media_service),
-    _current_user: CurrentUser = Depends(require_permission("socialmedia.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("socialmedia.view", "socialmedia.manage")),
 ) -> dict:
     """List social media platforms, with search/sort/filter/pagination."""
     items, total = await service.list_paginated(query)
@@ -138,7 +138,7 @@ async def export_social_media(
     request: Request,
     format: str = "csv",
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.export")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.export", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every social media entry as a CSV or XLSX file."""
@@ -168,7 +168,7 @@ async def import_social_media(
     request: Request,
     file: UploadFile = File(...),
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.import")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.import", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import social media platforms from an uploaded CSV or XLSX file."""
@@ -213,7 +213,7 @@ async def get_social_media(
     social_media_id: uuid.UUID,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    _current_user: CurrentUser = Depends(require_permission("socialmedia.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("socialmedia.view", "socialmedia.update", "socialmedia.manage")),
 ) -> dict:
     """Fetch a social media entry by its UUID."""
     item = await service.get_by_id_or_raise(social_media_id)
@@ -227,7 +227,7 @@ async def update_social_media(
     payload: SocialMediaUpdate,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.update")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.update", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -261,7 +261,7 @@ async def activate_social_media(
     social_media_id: uuid.UUID,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.update")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.update", "socialmedia.bulk_action", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -294,7 +294,7 @@ async def deactivate_social_media(
     social_media_id: uuid.UUID,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.update")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.update", "socialmedia.bulk_action", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -326,7 +326,7 @@ async def delete_social_media(
     social_media_id: uuid.UUID,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.delete", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -357,7 +357,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.bulk_action", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of social media IDs."""
@@ -390,7 +390,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: SocialMediaService = Depends(get_social_media_service),
-    current_user: CurrentUser = Depends(require_permission("socialmedia.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("socialmedia.delete", "socialmedia.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of social media IDs."""

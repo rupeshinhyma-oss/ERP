@@ -18,13 +18,23 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from fastapi import HTTPException, status
+from sqlalchemy import update
+
+from app.core.config import settings
 from app.core.exceptions import ConflictException, ForbiddenException, UnauthorizedException
 from app.global_audit.models import AuditActorType, AuditEventType
 from app.global_audit.service import GlobalAuditService
+from app.global_auth.rate_limit import RateLimiter
 from app.platform_auth.models import PlatformAdmin, PlatformAdminRole
 from app.platform_auth.repository import PlatformAdminRepository
 from app.platform_auth.schemas import PlatformAdminCreate
-from app.platform_auth.security import create_platform_access_token, hash_password, verify_password
+from app.platform_auth.security import create_platform_access_token, hash_password, needs_rehash, verify_password
+
+_platform_admin_login_limiter = RateLimiter(
+    max_attempts=settings.GLOBAL_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=settings.GLOBAL_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+)
 
 
 class PlatformAuthService:
@@ -78,23 +88,33 @@ class PlatformAuthService:
 
     async def _authenticate(self, *, email: str, password: str) -> PlatformAdmin:
         """Check the credentials (identical error for unknown admin and wrong password) and return the admin."""
-        admin = await self.repository.get_by_email(email)
+        rate_key = f"platform_admin:{(email or '').strip().lower()}"
+        if not _platform_admin_login_limiter.check_and_record(rate_key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts. Please wait and try again.",
+            )
+        admin = await self.repository.get_by_identifier(email)
         if admin is None or not admin.is_active or not verify_password(password, admin.password_hash):
             await self.audit.record(
                 event_type=AuditEventType.PLATFORM_ADMIN_LOGIN_FAILED,
                 actor_type=AuditActorType.HUMAN_ADMIN,
                 actor_label=email,
             )
-            # Explicitly commit here: the exception raised immediately
-            # below would otherwise make `get_db_session()`'s dependency
-            # roll back this whole request's session on the way out,
-            # silently discarding the audit entry just written above.
-            # Discovered as a real, pre-existing bug during Phase 4
-            # (the identical pattern in app.global_auth.service.login
-            # surfaced it first) -- failed platform-admin logins were
-            # never actually reaching the audit log before this fix.
             await self.repository.db.commit()
-            raise UnauthorizedException("Invalid email or password.")
+            raise UnauthorizedException("Invalid email, phone number, or password.")
+        _platform_admin_login_limiter.reset(rate_key)
+        # BUG-001: Safe conditional Argon2id upgrade on successful legacy login.
+        stored_hash = admin.password_hash
+        if stored_hash and needs_rehash(stored_hash):
+            upgraded_hash = hash_password(password)
+            rehash_result = await self.repository.db.execute(
+                update(PlatformAdmin)
+                .where(PlatformAdmin.id == admin.id, PlatformAdmin.password_hash == stored_hash)
+                .values(password_hash=upgraded_hash)
+            )
+            if (rehash_result.rowcount or 0) > 0:
+                admin.password_hash = upgraded_hash
         return admin
 
     async def create_admin(self, payload: PlatformAdminCreate, *, created_by: PlatformAdmin) -> PlatformAdmin:
@@ -125,10 +145,13 @@ class PlatformAuthService:
         existing = await self.repository.get_by_email(payload.email)
         if existing is not None:
             raise ConflictException(f"A platform admin with email {payload.email!r} already exists.")
+        if payload.phone and await self.repository.phone_exists(payload.phone):
+            raise ConflictException(f"A platform admin with phone number {payload.phone!r} already exists.")
 
         admin = PlatformAdmin(
             email=payload.email,
             display_name=payload.display_name,
+            phone=payload.phone,
             password_hash=hash_password(payload.password),
             role=payload.role,
         )

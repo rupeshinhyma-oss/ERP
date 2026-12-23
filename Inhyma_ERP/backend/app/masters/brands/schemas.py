@@ -30,6 +30,15 @@ class BrandUpdate(BaseModel):
     status: RecordStatus | None = None
 
 
+class BrandLookupRead(BaseModel):
+    """Lightweight id/name projection, for the permission-free ``/lookup`` endpoint."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+
+
 class BrandRead(BaseModel):
     """A brand, as returned by the API."""
 

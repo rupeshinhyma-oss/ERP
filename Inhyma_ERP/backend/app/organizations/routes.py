@@ -13,7 +13,7 @@ from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
 from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
-from app.common.storage import guess_content_type, save_uploaded_file
+from app.common.storage import delete_stored_file, guess_content_type, save_uploaded_file
 from app.core.config import settings
 from app.core.exceptions import BadRequestException
 from app.core.responses import build_success_response
@@ -58,9 +58,10 @@ async def _record_org_action(
 @router.get("/public", summary="Get public organization branding and ERP identity")
 async def get_public_organization_branding(
     request: Request,
+    include_logo_data: bool = False,
     organization_service: OrganizationService = Depends(get_organization_service),
 ) -> dict:
-    """Public endpoint returning company_name, logo_url, logo_data, and erp_id without requiring authentication."""
+    """Public endpoint returning company_name, logo_url, and erp_id without requiring authentication."""
     try:
         organization = await organization_service.get_or_raise()
         # The logo image stored IN THE DATABASE (logo_data) is the source of truth.  The stored logo_url is only a
@@ -75,7 +76,7 @@ async def get_public_organization_branding(
                 "company_name": organization.company_name,
                 "legal_name": organization.legal_name,
                 "logo_url": logo_url,
-                "logo_data": organization.logo_data,
+                "logo_data": organization.logo_data if include_logo_data else None,
                 "erp_id": settings.ERP_INSTANCE_ID,
             },
             request_id=request.state.request_id,
@@ -106,9 +107,22 @@ async def get_organization_logo_image(
     if organization.logo_data and organization.logo_data.startswith("data:"):
         try:
             header, encoded = organization.logo_data.split(",", 1)
-            mime = header.split(";")[0].replace("data:", "") or "image/png"
+            mime = (header.split(";")[0].replace("data:", "") or "image/png").strip().lower()
+            if mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+                raise HTTPException(status_code=400, detail="Unsupported logo image format.")
             image_bytes = base64.b64decode(encoded)
-            return Response(content=image_bytes, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+            return Response(
+                content=image_bytes,
+                media_type=mime,
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "Vary": "Origin",
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                },
+            )
+        except HTTPException:
+            raise
         except Exception:
             pass
 
@@ -154,8 +168,21 @@ async def create_organization(
     return build_success_response(data=data, request_id=request.state.request_id, message="Resource created successfully.")
 
 
-ALLOWED_LOGO_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif", "svg"}
+ALLOWED_LOGO_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
 MAX_LOGO_SIZE = 5 * 1024 * 1024  # 5 MB
+
+
+def _detect_raster_logo_mime(content: bytes) -> str | None:
+    """Validate raster image magic bytes to prevent SVG/HTML script uploads."""
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 @router.patch("", summary="Update the organization profile")
@@ -201,12 +228,20 @@ async def upload_organization_logo(
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in ALLOWED_LOGO_EXTENSIONS:
         raise BadRequestException(
-            f"Unsupported image format '.{ext}'. Allowed formats: PNG, JPG, JPEG, WEBP, GIF, SVG."
+            f"Unsupported image format '.{ext}'. Allowed formats: PNG, JPG, JPEG, WEBP, GIF."
         )
 
-    mime = file.content_type or guess_content_type(filename)
+    detected_mime = _detect_raster_logo_mime(content)
+    if detected_mime is None:
+        raise BadRequestException(
+            "Uploaded logo file is not a valid raster image (PNG, JPEG, WEBP, or GIF)."
+        )
+    mime = detected_mime
     b64_content = base64.b64encode(content).decode("ascii")
     data_uri = f"data:{mime};base64,{b64_content}"
+
+    existing_org = await organization_service.get_or_raise()
+    old_logo_url = existing_org.logo_url
 
     public_url, _ = await save_uploaded_file(
         content=content,
@@ -217,6 +252,15 @@ async def upload_organization_logo(
     )
 
     organization = await organization_service.update(logo_url=public_url, logo_data=data_uri)
+    if old_logo_url and old_logo_url != public_url and not old_logo_url.startswith("/api/v1/organizations/logo"):
+        try:
+            await delete_stored_file(
+                old_logo_url,
+                allowed_buckets={"public-assets"},
+                allowed_local_subfolders={"branding"},
+            )
+        except Exception:
+            pass
     org_data = OrganizationRead.model_validate(organization).model_dump(mode="json")
 
     await _record_org_action(
@@ -248,7 +292,19 @@ async def delete_organization_logo(
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Remove company / ERP logo. Restricted to Super Administrators."""
+    existing_org = await organization_service.get_or_raise()
+    old_logo_url = existing_org.logo_url
+
     organization = await organization_service.update(logo_url=None, logo_data=None)
+    if old_logo_url and not old_logo_url.startswith("/api/v1/organizations/logo"):
+        try:
+            await delete_stored_file(
+                old_logo_url,
+                allowed_buckets={"public-assets"},
+                allowed_local_subfolders={"branding"},
+            )
+        except Exception:
+            pass
     org_data = OrganizationRead.model_validate(organization).model_dump(mode="json")
 
     await _record_org_action(

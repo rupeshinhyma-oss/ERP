@@ -28,7 +28,7 @@ from app.masters.warehouses.schemas import (
     WarehouseUpdate,
 )
 from app.masters.warehouses.service import WarehouseService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/warehouses", tags=["Masters - Warehouses"])
 
@@ -110,7 +110,7 @@ async def create_warehouse(
     payload: WarehouseCreate,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.create")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.create", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -143,7 +143,7 @@ async def list_warehouses(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: WarehouseService = Depends(get_warehouse_service),
-    _current_user: CurrentUser = Depends(require_permission("warehouse.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("warehouse.view", "warehouse.manage")),
 ) -> dict:
     """List warehouses, with search/sort/filter/pagination."""
     items, total = await service.list_paginated(query)
@@ -157,7 +157,7 @@ async def export_warehouses(
     request: Request,
     format: str = "csv",
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.export")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.export", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every warehouse entry as a CSV or XLSX file."""
@@ -187,7 +187,7 @@ async def import_warehouses(
     request: Request,
     file: UploadFile = File(...),
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.import")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.import", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import warehouses from an uploaded CSV or XLSX file."""
@@ -234,7 +234,7 @@ async def get_warehouse(
     warehouse_id: uuid.UUID,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    _current_user: CurrentUser = Depends(require_permission("warehouse.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("warehouse.view", "warehouse.update", "warehouse.manage")),
 ) -> dict:
     """Fetch a warehouse entry by its UUID."""
     item = await service.get_by_id_or_raise(warehouse_id)
@@ -248,7 +248,7 @@ async def update_warehouse(
     payload: WarehouseUpdate,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.update")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.update", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -282,7 +282,7 @@ async def activate_warehouse(
     warehouse_id: uuid.UUID,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.update")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.update", "warehouse.bulk_action", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -315,7 +315,7 @@ async def deactivate_warehouse(
     warehouse_id: uuid.UUID,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.update")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.update", "warehouse.bulk_action", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -347,7 +347,7 @@ async def delete_warehouse(
     warehouse_id: uuid.UUID,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.delete", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -378,7 +378,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.bulk_action", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of warehouse IDs."""
@@ -411,7 +411,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: WarehouseService = Depends(get_warehouse_service),
-    current_user: CurrentUser = Depends(require_permission("warehouse.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("warehouse.delete", "warehouse.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of warehouse IDs."""

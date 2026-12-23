@@ -8,14 +8,14 @@ vi.mock("@/components/AppShell", () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => <div data-testid="app-shell">{children}</div>,
 }));
 
-// The signed-in user is controlled per test
-const auth = vi.hoisted(() => ({ isSuperAdmin: false }));
+// The signed-in user (and the permissions they hold) is controlled per test
+const auth = vi.hoisted(() => ({ isSuperAdmin: false, perms: new Set<string>() }));
 vi.mock("@/lib/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/hooks")>()),
   useAuth: () => ({
     profile: { username: "marketing", full_name: "Marketing User" },
     isSuperAdmin: auth.isSuperAdmin,
-    hasPermission: () => false,
+    hasPermission: (code: string) => auth.perms.has(code),
   }),
 }));
 
@@ -91,6 +91,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   auth.isSuperAdmin = false;
+  auth.perms = new Set(["importpurchase.view", "importpurchase.manage"]);
   server = JSON.parse(JSON.stringify(INITIAL));
   (apiGet as any).mockImplementation(fakeApiGet);
   (apiPost as any).mockImplementation(async (url: string, body: any) => {
@@ -251,13 +252,15 @@ describe("ImportPurchasePage row actions follow the database rules and the user'
     fireEvent.click(screen.getByTestId(`btn-action-${id}`));
   };
 
-  it("pending: Edit, Confirm and Delete are open to everyone", async () => {
+  it("pending: Edit, Confirm and Delete are open to permitted non-admin users", async () => {
+    auth.perms = new Set(["importpurchase.view", "importpurchase.pending.view", "importpurchase.update", "importpurchase.confirm", "importpurchase.receive", "importpurchase.delete", "importpurchase.download"]);
     await open("ip-1");
     for (const a of ["edit", "confirm", "delete"]) expect(screen.getByTestId(`action-${a}-ip-1`)).toBeTruthy();
     expect(screen.queryByTestId("action-download-ip-1")).toBeNull();
   });
 
   it("confirmed: a normal user can only move it to Received and download; Edit and Delete are admin-only", async () => {
+    auth.perms = new Set(["importpurchase.view", "importpurchase.confirmed.view", "importpurchase.update", "importpurchase.confirm", "importpurchase.receive", "importpurchase.delete", "importpurchase.download"]);
     await open("ip-2");
     expect(screen.getByTestId("action-confirm-ip-2").textContent).toContain("Receive");
     expect(screen.getByTestId("action-download-ip-2")).toBeTruthy();
@@ -272,6 +275,7 @@ describe("ImportPurchasePage row actions follow the database rules and the user'
   });
 
   it("received: Close is admin-only, and nobody can delete it", async () => {
+    auth.perms = new Set(["importpurchase.view", "importpurchase.received.view", "importpurchase.update", "importpurchase.receive"]);
     await open("ip-3");
     expect(screen.queryByTestId("action-confirm-ip-3")).toBeNull();             // closing is an admin step
     expect(screen.getByTestId("action-edit-ip-3")).toBeTruthy();

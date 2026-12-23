@@ -63,15 +63,29 @@ class UserRepository(BaseRepository[User]):
         may be any of the three. Automatically excludes soft-deleted users
         via ``_base_select()`` so soft-deleted accounts cannot log in.
         """
+        from app.users.phone import looks_like_phone, normalize_phone, pick_unique_phone_match
+
+        clean = (identifier or "").strip()
+        if not clean:
+            return None
+        clean_phone = normalize_phone(clean) or clean
         stmt = self._base_select().where(
             or_(
-                User.username == identifier,
-                User.email == identifier,
-                User.phone == identifier,
+                User.username == clean,
+                User.email == clean,
+                User.phone == clean_phone,
             )
         )
         result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        user = result.scalar_one_or_none()
+        if user is not None:
+            return user
+        if looks_like_phone(clean):
+            phone_rows = (
+                await self.session.execute(self._base_select().where(User.phone.is_not(None)))
+            ).scalars().all()
+            return pick_unique_phone_match(phone_rows, clean, lambda u: u.phone)
+        return None
 
     async def get_by_username_or_email(self, identifier: str) -> User | None:
         """
@@ -113,11 +127,16 @@ class UserRepository(BaseRepository[User]):
 
     async def phone_exists(self, phone: str, *, exclude_user_id: uuid.UUID | None = None) -> bool:
         """Return True if phone number is taken by any user other than exclude_user_id."""
-        stmt = select(User.id).where(User.phone == phone)
+        from app.users.phone import normalize_phone, phones_equal
+
+        clean = normalize_phone(phone)
+        if not clean:
+            return False
+        stmt = select(User).where(User.phone.is_not(None), User.deleted_at.is_(None))
         if exclude_user_id is not None:
             stmt = stmt.where(User.id != exclude_user_id)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none() is not None
+        rows = (await self.session.execute(stmt)).scalars().all()
+        return any(phones_equal(row.phone, clean) for row in rows)
 
     async def employee_code_exists(self, employee_code: str, *, exclude_user_id: uuid.UUID | None = None) -> bool:
         """Return True if employee_code is linked to any user other than exclude_user_id."""

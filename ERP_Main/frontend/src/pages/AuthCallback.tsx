@@ -110,12 +110,9 @@ export function AuthCallback() {
                 animation: "spin 0.8s linear infinite",
               }}
             />
-            <h3 style={{ fontSize: "18px", fontWeight: 700, color: "#1e293b", margin: "0 0 6px" }}>
-              Verifying Authentication
+            <h3 style={{ fontSize: "16px", fontWeight: 600, color: "#64748b", margin: 0 }}>
+              ERP loading
             </h3>
-            <p style={{ fontSize: "13px", color: "#64748b", margin: 0 }}>
-              Completing secure single sign-on handoff...
-            </p>
           </div>
         )}
 

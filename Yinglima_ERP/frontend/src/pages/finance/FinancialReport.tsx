@@ -10,7 +10,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
+import { ItemPopoverCell, TextPopoverCell } from "@/components/ItemPopoverCell";
+import { SearchableDropdown, type DropdownOption } from "@/components/SearchableDropdown";
+import { DetailSkeleton } from "@/components/Skeleton";
 import { apiDelete, apiGet, apiPatch, apiPost, downloadExport, errorMessage } from "@/lib/api";
+import { Auth } from "@/lib/auth";
 import { useConfirm } from "@/lib/confirm";
 import { useToast } from "@/lib/toast";
 import type {
@@ -25,7 +29,7 @@ import type {
 
 type ActiveSection = "local_purchase" | "sale_order";
 
-const PAYMENT_MODES = [
+const DEFAULT_PAYMENT_MODES = [
   "RMB A/C",
   "USD Transaction A/C",
   "USD Capital A/C",
@@ -54,12 +58,42 @@ const BL_STATUS_OPTIONS = [
   "Surrendered",
 ];
 
+function normalizeCurrencyCode(code?: string | null, fallback = "USD"): string {
+  const c = (code || "").trim().toUpperCase();
+  if (!c) return fallback;
+  if (c === "CNY" || c === "RMB" || c === "¥" || c === "CN¥") return "RMB";
+  if (c === "USD" || c === "US$" || c === "$") return "USD";
+  return c;
+}
+
+function currencySymbol(code?: string | null, fallback = "¥"): string {
+  const c = normalizeCurrencyCode(code, "");
+  if (c === "RMB") return "¥";
+  if (c === "USD") return "$";
+  if (c === "EUR") return "€";
+  if (c === "INR") return "₹";
+  return c || fallback;
+}
+
 function fmtMoney(val: number | null | undefined, symbol = "¥"): string {
-  const num = Number(val ?? 0);
+  if (val === null || val === undefined || Number.isNaN(Number(val))) {
+    return "—";
+  }
+  const num = Number(val);
   return `${symbol} ${num.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function fmtMixedBreakdown(
+  breakdown: Record<string, { total_amount: number; paid_amount: number; balance_amount: number }> | undefined,
+  field: "total_amount" | "paid_amount" | "balance_amount"
+): string {
+  if (!breakdown) return "Mixed";
+  const entries = Object.entries(breakdown);
+  if (entries.length === 0) return "—";
+  return entries.map(([curr, b]) => fmtMoney(b[field], currencySymbol(curr))).join(" + ");
 }
 
 function fmtDate(d?: string | null): string {
@@ -74,7 +108,8 @@ function fmtDate(d?: string | null): string {
 let cachedFinanceReport: FinanceReportResponse | null = null;
 
 function recomputeFinanceReportKpis(rep: FinanceReportResponse): FinanceReportResponse {
-  const rate = rep.usd_to_rmb_rate > 0 ? rep.usd_to_rmb_rate : 7.2;
+  const rawRate = rep.usd_to_rmb_rate;
+  const rate = rawRate && Number.isFinite(rawRate) && rawRate > 0 ? rawRate : null;
   const lps = rep.local_purchases || [];
   const sos = rep.sale_orders || [];
 
@@ -82,9 +117,132 @@ function recomputeFinanceReportKpis(rep: FinanceReportResponse): FinanceReportRe
   const lpPaid = Number(lps.reduce((s, r) => s + (r.paid_amount || 0), 0).toFixed(2));
   const lpBal = Number(lps.reduce((s, r) => s + (r.balance_amount || 0), 0).toFixed(2));
 
-  const soTotal = Number(sos.reduce((s, r) => s + (r.total_amount || 0), 0).toFixed(2));
-  const soPaid = Number(sos.reduce((s, r) => s + (r.paid_amount || 0), 0).toFixed(2));
-  const soBal = Number(sos.reduce((s, r) => s + (r.balance_amount || 0), 0).toFixed(2));
+  // BUG-006: Respect each SaleOrder's actual currency; never label RMB as USD or multiply RMB by usd_to_rmb.
+  const breakdown: Record<string, { records: number; total_amount: number; paid_amount: number; balance_amount: number }> = {};
+  for (const r of sos) {
+    const curr = normalizeCurrencyCode(r.currency, "USD");
+    const b = (breakdown[curr] ||= { records: 0, total_amount: 0, paid_amount: 0, balance_amount: 0 });
+    b.records += 1;
+    b.total_amount = Number((b.total_amount + (r.total_amount || 0)).toFixed(2));
+    b.paid_amount = Number((b.paid_amount + (r.paid_amount || 0)).toFixed(2));
+    b.balance_amount = Number((b.balance_amount + (r.balance_amount || 0)).toFixed(2));
+  }
+  const soCurrencies = Object.keys(breakdown);
+  let soKpi: FinanceReportResponse["sale_order_kpi"];
+
+  if (sos.length === 0) {
+    soKpi = {
+      ...rep.sale_order_kpi,
+      total_records: 0,
+      pending_records: 0,
+      cleared_records: 0,
+      currency: "USD",
+      total_amount: 0,
+      paid_amount: 0,
+      balance_amount: 0,
+      secondary_currency: "RMB",
+      total_amount_secondary: rate ? 0 : null,
+      paid_amount_secondary: rate ? 0 : null,
+      balance_amount_secondary: rate ? 0 : null,
+      is_mixed_currency: false,
+      conversion_unavailable: !rate,
+      currency_breakdown: {},
+    };
+  } else if (soCurrencies.length === 1) {
+    const nativeCurr = soCurrencies[0];
+    const b = breakdown[nativeCurr];
+    let secCurr: string | null = nativeCurr === "RMB" ? "USD" : nativeCurr === "USD" ? "RMB" : null;
+    let secTotal = 0;
+    let secPaid = 0;
+    let secBal = 0;
+    let canConvert = secCurr !== null;
+    if (canConvert) {
+      for (const r of sos) {
+        const effRate = r.usd_exchange_rate && r.usd_exchange_rate > 0 ? r.usd_exchange_rate : rate;
+        if (!effRate) {
+          canConvert = false;
+          break;
+        }
+        if (nativeCurr === "RMB") {
+          secTotal += (r.total_amount || 0) / effRate;
+          secPaid += (r.paid_amount || 0) / effRate;
+          secBal += (r.balance_amount || 0) / effRate;
+        } else {
+          secTotal += (r.total_amount || 0) * effRate;
+          secPaid += (r.paid_amount || 0) * effRate;
+          secBal += (r.balance_amount || 0) * effRate;
+        }
+      }
+    }
+    soKpi = {
+      ...rep.sale_order_kpi,
+      total_records: sos.length,
+      pending_records: sos.filter((r) => r.stage === "pending").length,
+      cleared_records: sos.filter((r) => r.stage === "cleared").length,
+      currency: nativeCurr,
+      total_amount: b.total_amount,
+      paid_amount: b.paid_amount,
+      balance_amount: b.balance_amount,
+      secondary_currency: secCurr,
+      total_amount_secondary: canConvert ? Number(secTotal.toFixed(2)) : null,
+      paid_amount_secondary: canConvert ? Number(secPaid.toFixed(2)) : null,
+      balance_amount_secondary: canConvert ? Number(secBal.toFixed(2)) : null,
+      is_mixed_currency: false,
+      conversion_unavailable: !canConvert,
+      currency_breakdown: breakdown,
+    };
+  } else {
+    const onlyUsdRmb = soCurrencies.every((c) => c === "USD" || c === "RMB");
+    let canConvert = onlyUsdRmb;
+    let usdTotal = 0;
+    let usdPaid = 0;
+    let usdBal = 0;
+    let rmbTotal = 0;
+    let rmbPaid = 0;
+    let rmbBal = 0;
+    if (canConvert) {
+      for (const r of sos) {
+        const curr = normalizeCurrencyCode(r.currency, "USD");
+        const effRate = r.usd_exchange_rate && r.usd_exchange_rate > 0 ? r.usd_exchange_rate : rate;
+        if (!effRate) {
+          canConvert = false;
+          break;
+        }
+        if (curr === "USD") {
+          usdTotal += r.total_amount || 0;
+          usdPaid += r.paid_amount || 0;
+          usdBal += r.balance_amount || 0;
+          rmbTotal += (r.total_amount || 0) * effRate;
+          rmbPaid += (r.paid_amount || 0) * effRate;
+          rmbBal += (r.balance_amount || 0) * effRate;
+        } else {
+          rmbTotal += r.total_amount || 0;
+          rmbPaid += r.paid_amount || 0;
+          rmbBal += r.balance_amount || 0;
+          usdTotal += (r.total_amount || 0) / effRate;
+          usdPaid += (r.paid_amount || 0) / effRate;
+          usdBal += (r.balance_amount || 0) / effRate;
+        }
+      }
+    }
+    soKpi = {
+      ...rep.sale_order_kpi,
+      total_records: sos.length,
+      pending_records: sos.filter((r) => r.stage === "pending").length,
+      cleared_records: sos.filter((r) => r.stage === "cleared").length,
+      currency: canConvert ? "USD" : "MIXED",
+      total_amount: canConvert ? Number(usdTotal.toFixed(2)) : null,
+      paid_amount: canConvert ? Number(usdPaid.toFixed(2)) : null,
+      balance_amount: canConvert ? Number(usdBal.toFixed(2)) : null,
+      secondary_currency: canConvert ? "RMB" : null,
+      total_amount_secondary: canConvert ? Number(rmbTotal.toFixed(2)) : null,
+      paid_amount_secondary: canConvert ? Number(rmbPaid.toFixed(2)) : null,
+      balance_amount_secondary: canConvert ? Number(rmbBal.toFixed(2)) : null,
+      is_mixed_currency: true,
+      conversion_unavailable: !canConvert,
+      currency_breakdown: breakdown,
+    };
+  }
 
   const agTotal = Number(sos.reduce((s, r) => s + (r.agent_inv_amount || 0), 0).toFixed(2));
   const agPaid = Number(
@@ -105,22 +263,12 @@ function recomputeFinanceReportKpis(rep: FinanceReportResponse): FinanceReportRe
       total_amount: lpTotal,
       paid_amount: lpPaid,
       balance_amount: lpBal,
-      total_amount_secondary: Number((lpTotal / rate).toFixed(2)),
-      paid_amount_secondary: Number((lpPaid / rate).toFixed(2)),
-      balance_amount_secondary: Number((lpBal / rate).toFixed(2)),
+      total_amount_secondary: rate ? Number((lpTotal / rate).toFixed(2)) : null,
+      paid_amount_secondary: rate ? Number((lpPaid / rate).toFixed(2)) : null,
+      balance_amount_secondary: rate ? Number((lpBal / rate).toFixed(2)) : null,
+      conversion_unavailable: !rate,
     },
-    sale_order_kpi: {
-      ...rep.sale_order_kpi,
-      total_records: sos.length,
-      pending_records: sos.filter((r) => r.stage === "pending").length,
-      cleared_records: sos.filter((r) => r.stage === "cleared").length,
-      total_amount: soTotal,
-      paid_amount: soPaid,
-      balance_amount: soBal,
-      total_amount_secondary: Number((soTotal * rate).toFixed(2)),
-      paid_amount_secondary: Number((soPaid * rate).toFixed(2)),
-      balance_amount_secondary: Number((soBal * rate).toFixed(2)),
-    },
+    sale_order_kpi: soKpi,
     agent_freight_kpi: {
       ...rep.agent_freight_kpi,
       total_records: sos.filter((r) => (r.agent_inv_amount || 0) > 0 || r.agent_name).length,
@@ -133,9 +281,10 @@ function recomputeFinanceReportKpis(rep: FinanceReportResponse): FinanceReportRe
       total_amount: agTotal,
       paid_amount: agPaid,
       balance_amount: agBal,
-      total_amount_secondary: Number((agTotal / rate).toFixed(2)),
-      paid_amount_secondary: Number((agPaid / rate).toFixed(2)),
-      balance_amount_secondary: Number((agBal / rate).toFixed(2)),
+      total_amount_secondary: rate ? Number((agTotal / rate).toFixed(2)) : null,
+      paid_amount_secondary: rate ? Number((agPaid / rate).toFixed(2)) : null,
+      balance_amount_secondary: rate ? Number((agBal / rate).toFixed(2)) : null,
+      conversion_unavailable: !rate,
     },
   };
   cachedFinanceReport = updated;
@@ -147,6 +296,12 @@ export function FinancialReportPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const toast = useToast();
   const confirm = useConfirm();
+
+  // Granular Action Permissions for Financial Report
+  const canCreatePayment = Auth.hasPermission("finance_report.create");
+  const canUpdateMeta = Auth.hasPermission("finance_report.update");
+  const canDeletePayment = Auth.hasPermission("finance_report.delete");
+  const canExportReport = Auth.hasPermission("finance_report.export");
 
   // Active Section ("local_purchase" | "sale_order") & Stage ("pending" | "cleared" | "all")
   const initialSection = (searchParams.get("section") as ActiveSection) || "local_purchase";
@@ -168,6 +323,11 @@ export function FinancialReportPage() {
   const [dateTo, setDateTo] = useState("");
   const [pageSize, setPageSize] = useState<number>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const partyLookupCacheRef = useRef<{
+    suppliers: Array<{ company_name?: string; brand_description?: string; supplier_type?: string }>;
+    buyers: Array<{ company_name?: string; name?: string }>;
+  } | null>(null);
+  const consignmentLookupCacheRef = useRef<string[] | null>(null);
 
   // Data state (initialized from module-level cache for 0ms instant paint)
   const [report, setReport] = useState<FinanceReportResponse | null>(cachedFinanceReport);
@@ -187,6 +347,7 @@ export function FinancialReportPage() {
   const [payDate, setPayDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [payCurrency, setPayCurrency] = useState<string>("RMB");
   const [payMode, setPayMode] = useState<string>("RMB A/C");
+  const [paymentModes, setPaymentModes] = useState<string[]>(DEFAULT_PAYMENT_MODES);
   const [payBankCharges, setPayBankCharges] = useState<string>("0");
   const [payRefNo, setPayRefNo] = useState<string>("");
   const [payNextDueDate, setPayNextDueDate] = useState<string>("");
@@ -253,6 +414,26 @@ export function FinancialReportPage() {
     void fetchReport({ silent: Boolean(cachedFinanceReport) });
   }, [fetchReport]);
 
+  // Fetch active Payment Modes / Bank Accounts from Masters
+  useEffect(() => {
+    let cancelled = false;
+    apiGet<Array<{ name: string; status?: string }>>("/masters/payment-modes?status=active&page_size=200")
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res.data) ? res.data : [];
+        const names = list.map((m) => (m.name || "").trim()).filter(Boolean);
+        if (names.length > 0) {
+          setPaymentModes(names);
+        }
+      })
+      .catch(() => {
+        /* fallback to DEFAULT_PAYMENT_MODES */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Sync URL query params for section/stage
   const handleSectionChange = (sec: ActiveSection) => {
     setActiveSection(sec);
@@ -281,6 +462,139 @@ export function FinancialReportPage() {
     setDateTo("");
     setCurrentPage(1);
   };
+
+  const fetchPartyOptions = useCallback(
+    async (term: string): Promise<DropdownOption[]> => {
+      if (!partyLookupCacheRef.current) {
+        try {
+          const [supRes, buyRes] = await Promise.all([
+            apiGet<any>("/suppliers/lookup"),
+            apiGet<any>("/buyers?page_size=200"),
+          ]);
+          const suppliers = Array.isArray(supRes.data)
+            ? supRes.data
+            : supRes.data?.items || supRes.data?.data || [];
+          const buyers = Array.isArray(buyRes.data)
+            ? buyRes.data
+            : buyRes.data?.items || buyRes.data?.data || [];
+          partyLookupCacheRef.current = { suppliers, buyers };
+        } catch {
+          partyLookupCacheRef.current = { suppliers: [], buyers: [] };
+        }
+      }
+
+      const { suppliers, buyers } = partyLookupCacheRef.current;
+      const q = term.trim().toLowerCase();
+
+      const seenSuppliers = new Set<string>();
+      const supplierOptions: DropdownOption[] = [];
+      for (const s of suppliers) {
+        const name = (s.company_name || "").trim();
+        if (!name || seenSuppliers.has(name.toLowerCase())) continue;
+        seenSuppliers.add(name.toLowerCase());
+        const brand = (s.brand_description || "").trim();
+        const stype = (s.supplier_type || "").trim();
+        const sublabel = brand && brand.toLowerCase() !== name.toLowerCase() ? brand : stype || undefined;
+        if (
+          !q ||
+          name.toLowerCase().includes(q) ||
+          brand.toLowerCase().includes(q) ||
+          stype.toLowerCase().includes(q)
+        ) {
+          supplierOptions.push({
+            value: name,
+            label: name,
+            sublabel,
+            group: "Suppliers",
+          });
+        }
+      }
+      for (const lp of report?.local_purchases ?? []) {
+        const name = (lp.supplier_name || "").trim();
+        if (!name || seenSuppliers.has(name.toLowerCase())) continue;
+        seenSuppliers.add(name.toLowerCase());
+        if (!q || name.toLowerCase().includes(q)) {
+          supplierOptions.push({
+            value: name,
+            label: name,
+            group: "Suppliers",
+          });
+        }
+      }
+      supplierOptions.sort((a, b) => a.label.localeCompare(b.label));
+
+      const seenBuyers = new Set<string>();
+      const buyerOptions: DropdownOption[] = [];
+      for (const b of buyers) {
+        const name = (b.company_name || b.name || "").trim();
+        if (!name || seenBuyers.has(name.toLowerCase())) continue;
+        seenBuyers.add(name.toLowerCase());
+        if (!q || name.toLowerCase().includes(q)) {
+          buyerOptions.push({
+            value: name,
+            label: name,
+            group: "Buyers",
+          });
+        }
+      }
+      for (const so of report?.sale_orders ?? []) {
+        const name = (so.buyer_name || "").trim();
+        if (!name || seenBuyers.has(name.toLowerCase())) continue;
+        seenBuyers.add(name.toLowerCase());
+        if (!q || name.toLowerCase().includes(q)) {
+          buyerOptions.push({
+            value: name,
+            label: name,
+            group: "Buyers",
+          });
+        }
+      }
+      buyerOptions.sort((a, b) => a.label.localeCompare(b.label));
+
+      return [...supplierOptions, ...buyerOptions];
+    },
+    [report?.local_purchases, report?.sale_orders]
+  );
+
+  const fetchConsignmentOptions = useCallback(
+    async (term: string): Promise<DropdownOption[]> => {
+      if (!consignmentLookupCacheRef.current) {
+        try {
+          const res = await apiGet<any>("/inquiries/consignment-codes");
+          const items = Array.isArray(res.data) ? res.data : res.data?.items || res.data?.data || [];
+          consignmentLookupCacheRef.current = items
+            .map((c: any) => (typeof c === "string" ? c : c?.code || "").trim())
+            .filter(Boolean);
+        } catch {
+          consignmentLookupCacheRef.current = [];
+        }
+      }
+
+      const seen = new Set<string>();
+      const allCodes: string[] = [];
+      const addCode = (raw?: string | null) => {
+        const code = (raw || "").trim();
+        if (!code) return;
+        const key = code.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        allCodes.push(code);
+      };
+
+      for (const c of consignmentLookupCacheRef.current ?? []) addCode(c);
+      for (const lp of report?.local_purchases ?? []) addCode(lp.consignment_code);
+      for (const so of report?.sale_orders ?? []) addCode(so.consignment_code);
+
+      allCodes.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+
+      const q = term.trim().toLowerCase();
+      return (q ? allCodes.filter((c) => c.toLowerCase().includes(q)) : allCodes).map((code) => ({
+        value: code,
+        label: code,
+      }));
+    },
+    [report?.local_purchases, report?.sale_orders]
+  );
 
   // Client-side search & stage filtering for instant response
   const filteredLocalPurchases = useMemo(() => {
@@ -420,7 +734,7 @@ export function FinancialReportPage() {
     setPaymentModalTarget(null);
     setReport((prev) => {
       if (!prev) return prev;
-      const rate = prev.usd_to_rmb_rate > 0 ? prev.usd_to_rmb_rate : 7.2;
+      const rate = prev.usd_to_rmb_rate && prev.usd_to_rmb_rate > 0 ? prev.usd_to_rmb_rate : null;
       const updateRow = <T extends LocalPurchaseFinanceRow | SaleOrderFinanceRow>(r: T): T => {
         if (r.source_id !== target.source_id) return r;
         const newPayments = [tempPayment, ...(r.payments || [])];
@@ -441,7 +755,7 @@ export function FinancialReportPage() {
           due_date: payNextDueDate || r.due_date,
           payment_terms: payTermsInput.trim() || r.payment_terms,
         };
-        if (r.source_type === "local_purchase") {
+        if (r.source_type === "local_purchase" && rate) {
           updatedRow.paid_amount_usd = Number((newPaid / rate).toFixed(2));
           updatedRow.balance_amount_usd = Number((newBal / rate).toFixed(2));
         }
@@ -530,7 +844,7 @@ export function FinancialReportPage() {
     });
     setReport((prev) => {
       if (!prev) return prev;
-      const rate = prev.usd_to_rmb_rate > 0 ? prev.usd_to_rmb_rate : 7.2;
+      const rate = prev.usd_to_rmb_rate && prev.usd_to_rmb_rate > 0 ? prev.usd_to_rmb_rate : null;
       const updateRow = <T extends LocalPurchaseFinanceRow | SaleOrderFinanceRow>(r: T): T => {
         if (r.source_id !== payment.source_id) return r;
         const newPayments = (r.payments || []).filter((p) => p.id !== payment.id);
@@ -548,7 +862,7 @@ export function FinancialReportPage() {
           payments_count: newPayments.length,
           payments: newPayments,
         };
-        if (r.source_type === "local_purchase") {
+        if (r.source_type === "local_purchase" && rate) {
           updatedRow.paid_amount_usd = Number((newPaid / rate).toFixed(2));
           updatedRow.balance_amount_usd = Number((newBal / rate).toFixed(2));
         }
@@ -747,9 +1061,9 @@ export function FinancialReportPage() {
                   fontWeight: 600,
                   color: "#334155",
                 }}
-                title="Live USD to RMB conversion rate used for dual-currency equivalents"
+                title="Live spot USD→RMB rate (used for Local Purchases & Agent Freight). Sale Orders use each order's locked FX rate when set."
               >
-                1 USD = ¥{report.usd_to_rmb_rate.toFixed(2)} RMB
+                Spot FX: 1 USD = ¥{report.usd_to_rmb_rate.toFixed(2)} RMB
               </span>
             ) : null}
 
@@ -774,27 +1088,29 @@ export function FinancialReportPage() {
               <span>▼</span> Filter
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleExportExcel()}
-              disabled={exporting}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "8px 16px",
-                borderRadius: 6,
-                border: "1px solid #d97706",
-                background: "#f59e0b",
-                color: "#ffffff",
-                fontSize: 13,
-                fontWeight: 600,
-                cursor: exporting ? "not-allowed" : "pointer",
-                opacity: exporting ? 0.7 : 1,
-              }}
-            >
-              <span>⬇</span> {exporting ? "Exporting..." : "Export"}
-            </button>
+            {canExportReport && (
+              <button
+                type="button"
+                onClick={() => void handleExportExcel()}
+                disabled={exporting}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "8px 16px",
+                  borderRadius: 6,
+                  border: "1px solid #d97706",
+                  background: "#f59e0b",
+                  color: "#ffffff",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: exporting ? "not-allowed" : "pointer",
+                  opacity: exporting ? 0.7 : 1,
+                }}
+              >
+                <span>⬇</span> {exporting ? "Exporting..." : "Export"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -851,12 +1167,15 @@ export function FinancialReportPage() {
                 >
                   Party (Supplier / Buyer)
                 </label>
-                <input
-                  type="text"
-                  value={partyFilter}
-                  onChange={(e) => setPartyFilter(e.target.value)}
-                  placeholder="Filter by supplier or buyer..."
-                  style={{
+                <SearchableDropdown
+                  value={partyFilter || null}
+                  onChange={(val) => {
+                    setPartyFilter(val ?? "");
+                    setCurrentPage(1);
+                  }}
+                  placeholder="Select or search supplier / buyer..."
+                  fetchOptions={fetchPartyOptions}
+                  inputStyle={{
                     width: "100%",
                     padding: "7px 10px",
                     borderRadius: 6,
@@ -871,12 +1190,15 @@ export function FinancialReportPage() {
                 >
                   Consignment Code
                 </label>
-                <input
-                  type="text"
-                  value={consignmentFilter}
-                  onChange={(e) => setConsignmentFilter(e.target.value)}
-                  placeholder="e.g. MUM 48, EXP 34..."
-                  style={{
+                <SearchableDropdown
+                  value={consignmentFilter || null}
+                  onChange={(val) => {
+                    setConsignmentFilter(val ?? "");
+                    setCurrentPage(1);
+                  }}
+                  placeholder="Select or search consignment (e.g. MUM 48)..."
+                  fetchOptions={fetchConsignmentOptions}
+                  inputStyle={{
                     width: "100%",
                     padding: "7px 10px",
                     borderRadius: 6,
@@ -1048,13 +1370,18 @@ export function FinancialReportPage() {
               SALES PROCESS — ALL
             </div>
             <div style={{ fontSize: 17, fontWeight: 700, color: "#0f172a", marginTop: 4 }}>
-              {fmtMoney(soKpi?.total_amount, "$")}{" "}
+              {soKpi?.currency === "MIXED" || soKpi?.total_amount == null
+                ? fmtMixedBreakdown(soKpi?.currency_breakdown, "total_amount")
+                : fmtMoney(soKpi.total_amount, currencySymbol(soKpi.currency, "$"))}{" "}
               <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>
                 ({soKpi?.total_records ?? 0})
               </span>
             </div>
             <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
-              Eqv: {fmtMoney(soKpi?.total_amount_secondary, "¥")}
+              Eqv:{" "}
+              {soKpi?.conversion_unavailable || soKpi?.total_amount_secondary == null
+                ? "Rate unavailable"
+                : fmtMoney(soKpi.total_amount_secondary, currencySymbol(soKpi.secondary_currency, "¥"))}
             </div>
           </div>
 
@@ -1080,10 +1407,15 @@ export function FinancialReportPage() {
               SALES PROCESS — RECEIVED
             </div>
             <div style={{ fontSize: 17, fontWeight: 700, color: "#16a34a", marginTop: 4 }}>
-              {fmtMoney(soKpi?.paid_amount, "$")}
+              {soKpi?.currency === "MIXED" || soKpi?.paid_amount == null
+                ? fmtMixedBreakdown(soKpi?.currency_breakdown, "paid_amount")
+                : fmtMoney(soKpi.paid_amount, currencySymbol(soKpi.currency, "$"))}
             </div>
             <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
-              Cleared: {soKpi?.cleared_records ?? 0} | Eqv: {fmtMoney(soKpi?.paid_amount_secondary, "¥")}
+              Cleared: {soKpi?.cleared_records ?? 0} | Eqv:{" "}
+              {soKpi?.conversion_unavailable || soKpi?.paid_amount_secondary == null
+                ? "Rate unavailable"
+                : fmtMoney(soKpi.paid_amount_secondary, currencySymbol(soKpi.secondary_currency, "¥"))}
             </div>
           </div>
 
@@ -1109,10 +1441,15 @@ export function FinancialReportPage() {
               SALES PROCESS — BALANCE
             </div>
             <div style={{ fontSize: 17, fontWeight: 700, color: "#dc2626", marginTop: 4 }}>
-              {fmtMoney(soKpi?.balance_amount, "$")}
+              {soKpi?.currency === "MIXED" || soKpi?.balance_amount == null
+                ? fmtMixedBreakdown(soKpi?.currency_breakdown, "balance_amount")
+                : fmtMoney(soKpi.balance_amount, currencySymbol(soKpi.currency, "$"))}
             </div>
             <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
-              Pending: {soKpi?.pending_records ?? 0} | Eqv: {fmtMoney(soKpi?.balance_amount_secondary, "¥")}
+              Pending: {soKpi?.pending_records ?? 0} | Eqv:{" "}
+              {soKpi?.conversion_unavailable || soKpi?.balance_amount_secondary == null
+                ? "Rate unavailable"
+                : fmtMoney(soKpi.balance_amount_secondary, currencySymbol(soKpi.secondary_currency, "¥"))}
             </div>
           </div>
         </div>
@@ -1360,8 +1697,8 @@ export function FinancialReportPage() {
 
           {/* Table Content */}
           {loading ? (
-            <div style={{ padding: "48px 20px", textAlign: "center", color: "#64748b", fontSize: 14 }}>
-              Loading Financial Report...
+            <div style={{ padding: "20px" }}>
+              <DetailSkeleton stripCount={4} rows={6} />
             </div>
           ) : activeSection === "local_purchase" ? (
             /* ============================================================
@@ -1463,21 +1800,55 @@ export function FinancialReportPage() {
                           </td>
 
                           {/* Items & Qty */}
-                          <td style={{ ...tdStyle, maxWidth: 210 }}>
-                            <div
-                              style={{
-                                fontSize: 12,
-                                color: "#334155",
-                                whiteSpace: "nowrap",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                              }}
-                              title={row.items_summary}
-                            >
-                              {row.items_summary || "—"}
+                          <td style={{ ...tdStyle, maxWidth: 230 }}>
+                            <div>
+                              {(() => {
+                                const itemsList =
+                                  row.items_list && row.items_list.length > 0
+                                    ? row.items_list
+                                    : row.items_summary
+                                    ? row.items_summary
+                                        .replace(/\s*\(\+\d+\s+more\)$/i, "")
+                                        .split(",")
+                                        .map((s) => s.trim())
+                                        .filter(Boolean)
+                                    : [];
+
+                                if (itemsList.length === 0) {
+                                  return <span style={{ color: "#94a3b8", fontSize: 12 }}>—</span>;
+                                }
+
+                                if (itemsList.length === 1) {
+                                  const cleanSingle = itemsList[0].replace(/\s*—\s*Qty:\s*[^\s]+$/i, "");
+                                  return (
+                                    <TextPopoverCell
+                                      text={cleanSingle}
+                                      maxLen={20}
+                                      title={`Product (${row.invoice_no})`}
+                                      icon="📦"
+                                      maxWidth="150px"
+                                    />
+                                  );
+                                }
+
+                                const firstClean = itemsList[0].replace(/\s*—\s*Qty:\s*[^\s]+$/i, "");
+                                const displayItems = [firstClean, ...itemsList.slice(1)];
+                                return (
+                                  <ItemPopoverCell
+                                    items={displayItems}
+                                    popoverItems={itemsList}
+                                    icon="📦"
+                                    itemIcon="📦"
+                                    title={`📍 Products (${row.invoice_no})`}
+                                    badgeIcon="📍"
+                                    maxWidth="135px"
+                                  />
+                                );
+                              })()}
                             </div>
                             <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
-                              Qty: <strong>{row.total_quantity}</strong> ({row.items_count} items)
+                              Qty: <strong>{row.total_quantity}</strong> ({row.items_count}{" "}
+                              {row.items_count === 1 ? "item" : "items"})
                             </div>
                           </td>
 
@@ -1501,7 +1872,7 @@ export function FinancialReportPage() {
                               >
                                 ⬇ View Bill
                               </a>
-                            ) : (
+                            ) : canUpdateMeta ? (
                               <button
                                 type="button"
                                 onClick={() => openEditMetaModal(row)}
@@ -1518,6 +1889,8 @@ export function FinancialReportPage() {
                               >
                                 + Add
                               </button>
+                            ) : (
+                              <span style={{ color: "#94a3b8", fontSize: 12 }}>—</span>
                             )}
                           </td>
 
@@ -1526,14 +1899,16 @@ export function FinancialReportPage() {
                             <div style={{ fontWeight: 500, color: "#1e293b" }}>
                               {row.payment_terms || "—"}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => openEditMetaModal(row)}
-                              style={inlineEditBtnStyle}
-                              title="Edit Payment Terms & Schedule"
-                            >
-                              ✎
-                            </button>
+                            {canUpdateMeta && (
+                              <button
+                                type="button"
+                                onClick={() => openEditMetaModal(row)}
+                                style={inlineEditBtnStyle}
+                                title="Edit Payment Terms & Schedule"
+                              >
+                                ✎
+                              </button>
+                            )}
                           </td>
 
                           {/* Expected Dispatch */}
@@ -1636,13 +2011,15 @@ export function FinancialReportPage() {
                             </button>
                             {openMenuRowId === menuKey && (
                               <div ref={menuRef} style={dropdownMenuStyle}>
-                                <button
-                                  type="button"
-                                  onClick={() => openAddPaymentModal(row)}
-                                  style={dropdownItemStyle}
-                                >
-                                  <span>💳</span> Add Payment
-                                </button>
+                                {canCreatePayment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAddPaymentModal(row)}
+                                    style={dropdownItemStyle}
+                                  >
+                                    <span>💳</span> Add Payment
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openHistoryModal(row)}
@@ -1650,13 +2027,15 @@ export function FinancialReportPage() {
                                 >
                                   <span>📜</span> Payment History ({row.payments_count})
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditMetaModal(row)}
-                                  style={dropdownItemStyle}
-                                >
-                                  <span>✏️</span> Edit Schedule / Terms
-                                </button>
+                                {canUpdateMeta && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditMetaModal(row)}
+                                    style={dropdownItemStyle}
+                                  >
+                                    <span>✏️</span> Edit Schedule / Terms
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => navigate(`/purchase/local/${row.source_id}/edit`)}
@@ -1800,19 +2179,21 @@ export function FinancialReportPage() {
                             <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 2 }}>
                               TT Date: {fmtDate(row.tt_received_date)}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => openEditMetaModal(row)}
-                              style={inlineEditBtnStyle}
-                              title="Edit Payment Terms & TT Date"
-                            >
-                              ✎
-                            </button>
+                            {canUpdateMeta && (
+                              <button
+                                type="button"
+                                onClick={() => openEditMetaModal(row)}
+                                style={inlineEditBtnStyle}
+                                title="Edit Payment Terms & TT Date"
+                              >
+                                ✎
+                              </button>
+                            )}
                           </td>
 
                           {/* Total Amount */}
                           <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700, color: "#0f172a" }}>
-                            <div>{fmtMoney(row.total_amount, "$")}</div>
+                            <div>{fmtMoney(row.total_amount, currencySymbol(row.currency, "$"))}</div>
                             {row.ocean_freight_usd > 0 && (
                               <div style={{ fontSize: 11, fontWeight: 500, color: "#64748b" }}>
                                 Freight: {fmtMoney(row.ocean_freight_usd, "$")}
@@ -1823,7 +2204,7 @@ export function FinancialReportPage() {
                           {/* Received Payment */}
                           <td style={{ ...tdStyle, textAlign: "right" }}>
                             <div style={{ fontWeight: 700, color: "#16a34a" }}>
-                              {fmtMoney(row.paid_amount, "$")}
+                              {fmtMoney(row.paid_amount, currencySymbol(row.currency, "$"))}
                             </div>
                             {row.payments_count > 0 && (
                               <button
@@ -1852,7 +2233,7 @@ export function FinancialReportPage() {
                                 color: row.balance_amount > 0 ? "#dc2626" : "#16a34a",
                               }}
                             >
-                              {fmtMoney(row.balance_amount, "$")}
+                              {fmtMoney(row.balance_amount, currencySymbol(row.currency, "$"))}
                             </div>
                           </td>
 
@@ -1957,13 +2338,15 @@ export function FinancialReportPage() {
                             </button>
                             {openMenuRowId === menuKey && (
                               <div ref={menuRef} style={dropdownMenuStyle}>
-                                <button
-                                  type="button"
-                                  onClick={() => openAddPaymentModal(row)}
-                                  style={dropdownItemStyle}
-                                >
-                                  <span>💳</span> Add Payment
-                                </button>
+                                {canCreatePayment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAddPaymentModal(row)}
+                                    style={dropdownItemStyle}
+                                  >
+                                    <span>💳</span> Add Payment
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openHistoryModal(row)}
@@ -1971,13 +2354,15 @@ export function FinancialReportPage() {
                                 >
                                   <span>📜</span> Payment History ({row.payments_count})
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditMetaModal(row)}
-                                  style={dropdownItemStyle}
-                                >
-                                  <span>✏️</span> Edit BL &amp; Agent Bill
-                                </button>
+                                {canUpdateMeta && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditMetaModal(row)}
+                                    style={dropdownItemStyle}
+                                  >
+                                    <span>✏️</span> Edit BL &amp; Agent Bill
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => navigate(`/sale/process/${row.source_id}/edit`)}
@@ -2103,7 +2488,10 @@ export function FinancialReportPage() {
                   <div style={{ fontSize: 15, fontWeight: 700, color: "#0f172a", marginTop: 2 }}>
                     {fmtMoney(
                       paymentModalTarget.total_amount,
-                      paymentModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      currencySymbol(
+                        paymentModalTarget.currency,
+                        paymentModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      )
                     )}
                   </div>
                 </div>
@@ -2112,7 +2500,10 @@ export function FinancialReportPage() {
                   <div style={{ fontSize: 15, fontWeight: 700, color: "#16a34a", marginTop: 2 }}>
                     {fmtMoney(
                       paymentModalTarget.paid_amount,
-                      paymentModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      currencySymbol(
+                        paymentModalTarget.currency,
+                        paymentModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      )
                     )}
                   </div>
                 </div>
@@ -2121,7 +2512,10 @@ export function FinancialReportPage() {
                   <div style={{ fontSize: 15, fontWeight: 700, color: "#dc2626", marginTop: 2 }}>
                     {fmtMoney(
                       paymentModalTarget.balance_amount,
-                      paymentModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      currencySymbol(
+                        paymentModalTarget.currency,
+                        paymentModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      )
                     )}
                   </div>
                 </div>
@@ -2188,7 +2582,7 @@ export function FinancialReportPage() {
                     onChange={(e) => setPayMode(e.target.value)}
                     style={inputStyle}
                   >
-                    {PAYMENT_MODES.map((m) => (
+                    {paymentModes.map((m) => (
                       <option key={m} value={m}>
                         {m}
                       </option>
@@ -2318,35 +2712,46 @@ export function FinancialReportPage() {
                   <strong>
                     {fmtMoney(
                       historyModalTarget.total_amount,
-                      historyModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      currencySymbol(
+                        historyModalTarget.currency,
+                        historyModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      )
                     )}
                   </strong>{" "}
                   | Paid:{" "}
                   <strong style={{ color: "#16a34a" }}>
                     {fmtMoney(
                       historyModalTarget.paid_amount,
-                      historyModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      currencySymbol(
+                        historyModalTarget.currency,
+                        historyModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      )
                     )}
                   </strong>{" "}
                   | Balance:{" "}
                   <strong style={{ color: "#dc2626" }}>
                     {fmtMoney(
                       historyModalTarget.balance_amount,
-                      historyModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      currencySymbol(
+                        historyModalTarget.currency,
+                        historyModalTarget.source_type === "local_purchase" ? "¥" : "$"
+                      )
                     )}
                   </strong>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = historyModalTarget;
-                    setHistoryModalTarget(null);
-                    openAddPaymentModal(target);
-                  }}
-                  style={primaryBtnStyle}
-                >
-                  + Add Payment
-                </button>
+                {canCreatePayment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = historyModalTarget;
+                      setHistoryModalTarget(null);
+                      openAddPaymentModal(target);
+                    }}
+                    style={primaryBtnStyle}
+                  >
+                    + Add Payment
+                  </button>
+                )}
               </div>
 
               {historyModalTarget.payments.length === 0 ? (
@@ -2364,7 +2769,7 @@ export function FinancialReportPage() {
                         <th style={thStyle}>Mode / Account</th>
                         <th style={thStyle}>Reference / TT No.</th>
                         <th style={thStyle}>Remarks</th>
-                        <th style={{ ...thStyle, textAlign: "center" }}>Action</th>
+                        {canDeletePayment && <th style={{ ...thStyle, textAlign: "center" }}>Action</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -2380,25 +2785,27 @@ export function FinancialReportPage() {
                           <td style={tdStyle}>{p.payment_mode || "—"}</td>
                           <td style={tdStyle}>{p.reference_no || "—"}</td>
                           <td style={tdStyle}>{p.remarks || "—"}</td>
-                          <td style={{ ...tdStyle, textAlign: "center" }}>
-                            <button
-                              type="button"
-                              disabled={deletingPaymentId === p.id}
-                              onClick={() => void handleDeletePayment(p)}
-                              style={{
-                                padding: "3px 8px",
-                                borderRadius: 4,
-                                border: "1px solid #fecaca",
-                                background: "#fef2f2",
-                                color: "#dc2626",
-                                fontSize: 11.5,
-                                fontWeight: 600,
-                                cursor: "pointer",
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </td>
+                          {canDeletePayment && (
+                            <td style={{ ...tdStyle, textAlign: "center" }}>
+                              <button
+                                type="button"
+                                disabled={deletingPaymentId === p.id}
+                                onClick={() => void handleDeletePayment(p)}
+                                style={{
+                                  padding: "3px 8px",
+                                  borderRadius: 4,
+                                  border: "1px solid #fecaca",
+                                  background: "#fef2f2",
+                                  color: "#dc2626",
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Delete
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>

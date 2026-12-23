@@ -15,18 +15,24 @@ Core business logic for Employee Attendance:
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import io
+import logging
 import math
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Optional
 
-from sqlalchemy import func, select
+logger = logging.getLogger(__name__)
+
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.hrms.notifications import (
+    notify_regularization_cancelled,
     notify_regularization_decision,
     notify_regularization_requested,
 )
@@ -53,6 +59,7 @@ from app.hrms.schemas import (
     PunchInRequest,
     PunchOutRequest,
     RegularizationApprovalAction,
+    RegularizationCancelAction,
     RegularizationCreate,
     RegularizationRead,
     RegularizationRejectAction,
@@ -99,6 +106,7 @@ def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> fl
         math.sin(delta_phi / 2.0) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2.0) ** 2
     )
+    a = min(1.0, max(0.0, a))
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return R * c
 
@@ -385,10 +393,10 @@ class HrmsAttendanceService:
                 HrmsLocation.deleted_at.is_(None),
                 HrmsLocation.is_active.is_(True),
             )
-            .order_by(HrmsEmployeeLocation.is_primary.desc())
+            .order_by(HrmsEmployeeLocation.is_primary.desc(), HrmsLocation.name.asc())
         )
         res = await self.db.execute(mapping_query)
-        loc = res.scalar_one_or_none()
+        loc = res.scalars().first()
         if loc:
             return loc
 
@@ -400,7 +408,7 @@ class HrmsAttendanceService:
                 HrmsLocation.is_active.is_(True),
             )
         )
-        loc = loc_res.scalar_one_or_none()
+        loc = loc_res.scalars().first()
         if loc:
             return loc
 
@@ -430,6 +438,7 @@ class HrmsAttendanceService:
         - If employee has no assigned locations in DB, falls back to default assigned office (e.g. Thane Office)
           as the primary and only permitted location.
         - all_permitted_offices includes the primary office and all additional assigned active offices.
+        - Duplicate location mappings are deduplicated deterministically.
         """
         rows = None
         try:
@@ -446,18 +455,33 @@ class HrmsAttendanceService:
             res = await self.db.execute(mapping_query)
             if hasattr(res, "all"):
                 rows = res.all()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Error fetching permitted locations for user %s: %s", user_id, exc)
             rows = None
 
-        if rows and isinstance(rows, (list, tuple)) and len(rows) > 0:
+        if rows:
             primary_office = None
             permitted_offices = []
+            seen_ids = set()
             for item in rows:
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    loc, is_prim = item[0], item[1]
+                if hasattr(item, "__getitem__") and len(item) >= 2:
+                    loc, is_prim = item[0], bool(item[1])
+                elif hasattr(item, "HrmsLocation"):
+                    loc = getattr(item, "HrmsLocation")
+                    is_prim = bool(getattr(item, "is_primary", False))
                 else:
                     loc, is_prim = item, False
-                if loc is not None and getattr(loc, "latitude", None) is not None and getattr(loc, "longitude", None) is not None:
+
+                if (
+                    loc is not None
+                    and getattr(loc, "id", None) is not None
+                    and loc.id not in seen_ids
+                    and getattr(loc, "latitude", None) is not None
+                    and getattr(loc, "longitude", None) is not None
+                    and getattr(loc, "is_active", True)
+                    and getattr(loc, "deleted_at", None) is None
+                ):
+                    seen_ids.add(loc.id)
                     permitted_offices.append(loc)
                     if is_prim and primary_office is None:
                         primary_office = loc
@@ -673,7 +697,16 @@ class HrmsAttendanceService:
         office = validating_office
         distance = validating_distance
 
-        # 3. Duplicate punch check
+        # 3. Serialize concurrent punch-in for same employee & date on PostgreSQL (HRMS-BUG-19)
+        if isinstance(self.db, AsyncSession):
+            bind = self.db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                await self.db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": f"hrms_punch_in:{user_id}:{today.isoformat()}"},
+                )
+
+        # Duplicate punch check
         existing = await self.get_today_attendance(user_id, today)
         if existing and existing.punch_in:
             raise BadRequestException("Already punched in for today.")
@@ -773,8 +806,12 @@ class HrmsAttendanceService:
             )
             self.db.add(record)
 
-        await self.db.commit()
-        await self.db.refresh(record)
+        try:
+            await self.db.commit()
+            await self.db.refresh(record)
+        except IntegrityError:
+            await self.db.rollback()
+            raise BadRequestException("Already punched in for today.")
 
         office_read = AssignedOfficeRead(
             id=office.id,
@@ -893,16 +930,43 @@ class HrmsAttendanceService:
         working_mins = max(0, int(working_seconds / 60))
         record.working_minutes = working_mins
 
-        # 4. Check Early Exit against shift_end_time (e.g. 19:00 = 1140 mins)
-        end_h, end_m = map(int, policy.shift_end_time.split(":"))
-        shift_end_mins = end_h * 60 + end_m
-        current_mins = local_dt.hour * 60 + local_dt.minute
-
+        # 4. Check Early Exit against policy shift_end_time & early_exit_buffer_minutes (HRMS-BUG-24)
         early_exit_mins = 0
-        if current_mins < shift_end_mins:
-            early_exit_mins = shift_end_mins - current_mins
-            record.early_exit_minutes = early_exit_mins
-            record.is_irregular = True
+        enable_early = getattr(policy, "enable_early_exit", True)
+        if enable_early is not False:
+            raw_buf = getattr(policy, "early_exit_buffer_minutes", 0)
+            buffer_mins = max(0, int(raw_buf)) if isinstance(raw_buf, (int, float)) else 0
+            raw_end = getattr(policy, "shift_end_time", None)
+            end_str = raw_end if isinstance(raw_end, str) and ":" in raw_end else "19:00"
+            end_h, end_m = map(int, end_str.split(":")[:2])
+            shift_end_mins = end_h * 60 + end_m
+
+            raw_start = getattr(policy, "shift_start_time", None)
+            start_str = raw_start if isinstance(raw_start, str) and ":" in raw_start else "10:30"
+            start_h, start_m = map(int, start_str.split(":")[:2])
+            shift_start_mins = start_h * 60 + start_m
+            required_shift_mins = max(0, shift_end_mins - shift_start_mins)
+            current_mins = local_dt.hour * 60 + local_dt.minute
+
+            is_flexible = getattr(policy, "flexible_shift", False) is True
+            if is_flexible and required_shift_mins > 0:
+                shortfall = required_shift_mins - working_mins
+                if shortfall > buffer_mins:
+                    early_exit_mins = shortfall
+            else:
+                # Inclusive boundary: leaving at (shift_end - buffer) or later is within grace buffer
+                cutoff_mins = shift_end_mins - buffer_mins
+                if current_mins < cutoff_mins:
+                    early_exit_mins = shift_end_mins - current_mins
+
+            mark_early = getattr(policy, "mark_early_exit", True)
+            if early_exit_mins > 0 and mark_early is not False:
+                record.early_exit_minutes = early_exit_mins
+                record.is_irregular = True
+            else:
+                record.early_exit_minutes = 0
+        else:
+            record.early_exit_minutes = 0
 
         out_acc_val = round(payload.accuracy, 2) if payload.accuracy is not None else None
         record.punch_out = local_dt
@@ -1009,7 +1073,7 @@ class HrmsAttendanceService:
 
         # 3. Approved leave requests for employee in month (Priority 3)
         leaves_res = await self.db.execute(
-            select(HrmsLeaveRequest, HrmsLeaveType.name).join(
+            select(HrmsLeaveRequest, HrmsLeaveType.name, HrmsLeaveType.is_paid).join(
                 HrmsLeaveType, HrmsLeaveType.id == HrmsLeaveRequest.leave_type_id
             ).where(
                 HrmsLeaveRequest.employee_id == user_id,
@@ -1019,12 +1083,13 @@ class HrmsAttendanceService:
             )
         )
         leaves = leaves_res.all()
-        leave_map: dict[date, str] = {}
-        for req, lt_name in leaves:
+        leave_map: dict[date, tuple[str, bool, float]] = {}
+        for req, lt_name, lt_is_paid in leaves:
+            day_weight = 0.5 if (req.from_date == req.to_date and abs(float(req.number_of_days or 1.0) - 0.5) < 1e-6) else 1.0
             cur = max(req.from_date, start_date)
             req_end = min(req.to_date, end_date)
             while cur <= req_end:
-                leave_map[cur] = lt_name
+                leave_map[cur] = (lt_name, bool(lt_is_paid), day_weight)
                 cur += timedelta(days=1)
 
         # 4. Attendance records for this employee in month
@@ -1083,14 +1148,17 @@ class HrmsAttendanceService:
                 )
             # Priority 2: Approved Leave
             elif is_leave:
-                lt_name = leave_map[cur_date]
+                lt_name, lt_is_paid, lv_weight = leave_map[cur_date]
+                display_lt = f"{lt_name} (Half Day)" if lv_weight == 0.5 else lt_name
                 days_list.append(
                     CalendarDayRead(
                         date=cur_date.isoformat(),
                         day_number=d_num,
                         day_name=day_names[weekday_idx],
-                        status="LEAVE",
-                        leave_type_name=lt_name,
+                        status="HALF_DAY" if (lv_weight == 0.5 and rec and rec.punch_in) else "LEAVE",
+                        leave_type_name=display_lt,
+                        is_paid_leave=lt_is_paid,
+                        leave_days=lv_weight,
                         punch_in=format_time_ist(rec.punch_in) if rec else None,
                         punch_out=format_time_ist(rec.punch_out) if rec else None,
                         working_minutes=rec.working_minutes if rec else None,
@@ -1252,12 +1320,15 @@ class HrmsAttendanceService:
 
         # Block regularization on approved leave dates
         leave_res = await self.db.execute(
-            select(HrmsLeaveRequest).where(
+            select(HrmsLeaveRequest)
+            .where(
                 HrmsLeaveRequest.employee_id == user_id,
                 HrmsLeaveRequest.approval_status == "APPROVED",
                 HrmsLeaveRequest.from_date <= req_date,
                 HrmsLeaveRequest.to_date >= req_date,
             )
+            .order_by(HrmsLeaveRequest.created_at.desc(), HrmsLeaveRequest.id.desc())
+            .limit(1)
         )
         if leave_res.scalar_one_or_none():
             raise BadRequestException("Attendance cannot be regularized for approved leave days.")
@@ -1307,10 +1378,15 @@ class HrmsAttendanceService:
             await self.db.flush()
 
         # 2. Query or create persistent regularization request
-        reg_query = select(HrmsAttendanceRegularization).where(
-            HrmsAttendanceRegularization.employee_id == user_id,
-            HrmsAttendanceRegularization.attendance_date == req_date,
-            HrmsAttendanceRegularization.status == "PENDING",
+        reg_query = (
+            select(HrmsAttendanceRegularization)
+            .where(
+                HrmsAttendanceRegularization.employee_id == user_id,
+                HrmsAttendanceRegularization.attendance_date == req_date,
+                HrmsAttendanceRegularization.status == "PENDING",
+            )
+            .order_by(HrmsAttendanceRegularization.created_at.desc(), HrmsAttendanceRegularization.id.desc())
+            .limit(1)
         )
         reg_res = await self.db.execute(reg_query)
         existing_reg = reg_res.scalar_one_or_none()
@@ -1358,6 +1434,7 @@ class HrmsAttendanceService:
                 attendance_date=reg_req.attendance_date.isoformat(),
                 reason=reg_req.reason,
                 actor_id=user_id,
+                request_id=reg_req.id,
             )
         await self.db.commit()
         await self.db.refresh(reg_req)
@@ -1475,18 +1552,151 @@ class HrmsAttendanceService:
             )
         return output
 
+    async def _resolve_hrms_context_for_user(self, user_id: uuid.UUID):
+        """Build an authoritative HrmsUserContext from PostgreSQL RBAC tables for direct service calls."""
+        from app.hrms.rbac import HrmsUserContext
+        from app.rbac.models import Permission, Role, RoleAssignmentStatus, UserPermission, UserRole
+        from app.rbac.repository import RoleRepository
+
+        user = await self.db.get(User, user_id)
+        if not user or user.deleted_at is not None or not user.is_active:
+            raise ForbiddenException("Reviewer account is inactive or not found.")
+
+        roles_stmt = (
+            select(Role.name)
+            .join(UserRole, UserRole.role_id == Role.id)
+            .where(
+                UserRole.user_id == user.id,
+                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                Role.deleted_at.is_(None),
+            )
+        )
+        roles = list((await self.db.execute(roles_stmt)).scalars().all())
+        perms = set(await RoleRepository(self.db).get_permission_codes_for_user(user.id))
+
+        # Ensure explicit user-level denies are honored even when super_admin role grants '*'
+        deny_rows = (
+            await self.db.execute(
+                select(Permission.code)
+                .join(UserPermission, UserPermission.permission_id == Permission.id)
+                .where(UserPermission.user_id == user.id, UserPermission.is_granted.is_(False))
+            )
+        ).scalars().all()
+        for code in deny_rows:
+            perms.discard(code)
+            perms.add(f"deny:{code}")
+
+        is_super_admin = bool(getattr(user, "is_super_admin", False) or "super_admin" in roles)
+        is_admin = bool(
+            is_super_admin
+            or "*" in perms
+            or "admin" in perms
+            or "super_admin" in roles
+            or "admin" in roles
+        )
+        is_hr = bool(
+            is_admin
+            or "HR" in roles
+            or any(r.upper() == "HR" or r.lower() == "human_resources" for r in roles)
+            or "hrms.manage" in perms
+        )
+
+        dept = None
+        for r in roles:
+            if r.lower() not in ("user", "super_admin", "admin", "department_manager", "employee"):
+                dept = r
+                break
+        if not dept:
+            dept = getattr(user, "department", None) or "General"
+
+        managed_ids: set[uuid.UUID] = {user.id}
+        reports_stmt = select(User.id).where(User.manager_id == user.id, User.deleted_at.is_(None))
+        for uid in (await self.db.execute(reports_stmt)).scalars().all():
+            managed_ids.add(uid)
+
+        is_manager = bool(
+            "department_manager" in roles
+            or any("manager" in r.lower() for r in roles)
+            or len(managed_ids) > 1
+        )
+        if is_manager and dept and dept.lower() != "general":
+            dept_roles_stmt = select(Role.id).where(func.lower(Role.name) == dept.lower(), Role.deleted_at.is_(None))
+            dept_role_ids = list((await self.db.execute(dept_roles_stmt)).scalars().all())
+            if dept_role_ids:
+                dept_users_stmt = select(UserRole.user_id).where(
+                    UserRole.role_id.in_(dept_role_ids),
+                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                )
+                for uid in (await self.db.execute(dept_users_stmt)).scalars().all():
+                    managed_ids.add(uid)
+
+        return HrmsUserContext(
+            user_id=user.id,
+            username=user.username or "",
+            email=user.email or "",
+            display_name=getattr(user, "full_name", None) or user.display_name or "",
+            is_super_admin=is_super_admin,
+            is_admin=is_admin,
+            is_hr=is_hr,
+            is_manager=is_manager,
+            department=dept,
+            roles=roles,
+            permissions=perms,
+            managed_employee_ids=managed_ids,
+        )
+
+    async def _enforce_regularization_reviewer_auth(
+        self,
+        reviewer_id: uuid.UUID,
+        target_employee_id: uuid.UUID,
+        action_label: str,
+        ctx=None,
+    ) -> None:
+        from app.hrms.rbac import verify_approval_authorization
+
+        if ctx is not None:
+            if ctx.user_id != reviewer_id:
+                raise ForbiddenException("Reviewer identity does not match authenticated context.")
+            resolved_ctx = ctx
+        else:
+            resolved_ctx = await self._resolve_hrms_context_for_user(reviewer_id)
+
+        await verify_approval_authorization(
+            db=self.db,
+            ctx=resolved_ctx,
+            target_employee_id=target_employee_id,
+            module_name="attendance",
+            action_label=action_label,
+        )
+
     async def approve_regularization(
         self,
         request_id: uuid.UUID,
         reviewer_id: uuid.UUID,
         payload: Optional[RegularizationApprovalAction] = None,
+        ctx=None,
     ) -> RegularizationRead:
         res = await self.db.execute(
-            select(HrmsAttendanceRegularization).where(HrmsAttendanceRegularization.id == request_id)
+            select(HrmsAttendanceRegularization)
+            .where(HrmsAttendanceRegularization.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         reg_req = res.scalar_one_or_none()
         if not reg_req:
             raise NotFoundException(f"Regularization request {request_id} not found.")
+
+        if reg_req.status != "PENDING":
+            raise BadRequestException(
+                f"Regularization request is already {reg_req.status.lower()} and cannot be reviewed again."
+            )
+
+        await self._enforce_regularization_reviewer_auth(
+            reviewer_id=reviewer_id,
+            target_employee_id=reg_req.employee_id,
+            action_label="approve",
+            ctx=ctx,
+        )
 
         now_ist = datetime.now(IST)
         action = (payload.action if payload else "APPROVE") or "APPROVE"
@@ -1564,28 +1774,34 @@ class HrmsAttendanceService:
                     self.db.add(bal)
                     await self.db.flush()
 
-                new_avail = round(bal.allocated + bal.adjusted - (bal.consumed + 1.0), 2)
-                if lt and not getattr(lt, "allow_negative_balance", False) and new_avail < 0:
-                    raise BadRequestException(
-                        f"Adjust leave failed: insufficient {lt.name} balance (available: {bal.available}). Cannot deduct 1 day."
-                    )
-
-                prev_available = bal.available
-                bal.consumed = round(bal.consumed + 1.0, 2)
-                bal.available = round(bal.allocated + bal.adjusted - bal.consumed, 2)
-
-                # Create linked approved HrmsLeaveRequest
+                # Deterministically inspect only active APPROVED leave records covering this date
+                # (ignoring historical CANCELLED / REJECTED requests so MultipleResultsFound cannot occur
+                # and unrelated historical requests are never selected).
                 existing_req = (
                     await self.db.execute(
-                        select(HrmsLeaveRequest).where(
+                        select(HrmsLeaveRequest)
+                        .where(
                             HrmsLeaveRequest.employee_id == reg_req.employee_id,
+                            HrmsLeaveRequest.approval_status == "APPROVED",
                             HrmsLeaveRequest.from_date <= reg_req.attendance_date,
                             HrmsLeaveRequest.to_date >= reg_req.attendance_date,
                         )
+                        .order_by(HrmsLeaveRequest.created_at.desc(), HrmsLeaveRequest.id.desc())
+                        .limit(1)
                     )
                 ).scalar_one_or_none()
 
                 if not existing_req:
+                    new_avail = round(bal.allocated + bal.adjusted - (bal.consumed + 1.0), 2)
+                    if lt and not getattr(lt, "allow_negative_balance", False) and new_avail < 0:
+                        raise BadRequestException(
+                            f"Adjust leave failed: insufficient {lt.name} balance (available: {bal.available}). Cannot deduct 1 day."
+                        )
+
+                    prev_available = bal.available
+                    bal.consumed = round(bal.consumed + 1.0, 2)
+                    bal.available = round(bal.allocated + bal.adjusted - bal.consumed, 2)
+
                     leave_req = HrmsLeaveRequest(
                         employee_id=reg_req.employee_id,
                         leave_type_id=target_lt_id,
@@ -1602,20 +1818,20 @@ class HrmsAttendanceService:
                     )
                     self.db.add(leave_req)
 
-                audit = HrmsLeaveAdjustment(
-                    employee_id=reg_req.employee_id,
-                    leave_type_id=target_lt_id,
-                    adjustment_type="LEAVE_APPROVED",
-                    amount=-1.0,
-                    previous_balance=prev_available,
-                    new_balance=bal.available,
-                    reason=f"Attendance Regularization #{reg_req.id} adjusted against leave",
-                    remarks=manager_remarks,
-                    source="REGULARIZATION",
-                    effective_date=reg_req.attendance_date,
-                    adjusted_by=reviewer_id,
-                )
-                self.db.add(audit)
+                    audit = HrmsLeaveAdjustment(
+                        employee_id=reg_req.employee_id,
+                        leave_type_id=target_lt_id,
+                        adjustment_type="LEAVE_APPROVED",
+                        amount=-1.0,
+                        previous_balance=prev_available,
+                        new_balance=bal.available,
+                        reason=f"Attendance Regularization #{reg_req.id} adjusted against leave",
+                        remarks=manager_remarks,
+                        source="REGULARIZATION",
+                        effective_date=reg_req.attendance_date,
+                        adjusted_by=reviewer_id,
+                    )
+                    self.db.add(audit)
 
         if att_rec:
             att_rec.regularization_status = "APPROVED"
@@ -1639,13 +1855,17 @@ class HrmsAttendanceService:
             att_rec.early_exit_minutes = 0
 
         await self.db.flush()
-        await notify_regularization_decision(
-            self.db,
-            employee_id=reg_req.employee_id,
-            decision="APPROVED",
-            attendance_date=reg_req.attendance_date.isoformat(),
-            actor_id=reviewer_id,
-        )
+        try:
+            await notify_regularization_decision(
+                self.db,
+                employee_id=reg_req.employee_id,
+                decision="APPROVED",
+                attendance_date=reg_req.attendance_date.isoformat(),
+                actor_id=reviewer_id,
+                request_id=reg_req.id,
+            )
+        except Exception as exc:
+            logger.warning("Failed to dispatch regularization approval notification: %s", exc)
         await self.db.commit()
         await self.db.refresh(reg_req)
 
@@ -1693,13 +1913,29 @@ class HrmsAttendanceService:
         request_id: uuid.UUID,
         reviewer_id: uuid.UUID,
         payload: Optional[RegularizationRejectAction] = None,
+        ctx=None,
     ) -> RegularizationRead:
         res = await self.db.execute(
-            select(HrmsAttendanceRegularization).where(HrmsAttendanceRegularization.id == request_id)
+            select(HrmsAttendanceRegularization)
+            .where(HrmsAttendanceRegularization.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         reg_req = res.scalar_one_or_none()
         if not reg_req:
             raise NotFoundException(f"Regularization request {request_id} not found.")
+
+        if reg_req.status != "PENDING":
+            raise BadRequestException(
+                f"Regularization request is already {reg_req.status.lower()} and cannot be reviewed again."
+            )
+
+        await self._enforce_regularization_reviewer_auth(
+            reviewer_id=reviewer_id,
+            target_employee_id=reg_req.employee_id,
+            action_label="reject",
+            ctx=ctx,
+        )
 
         now_ist = datetime.now(IST)
         action = (payload.action if payload else "REJECT_LOP") or "REJECT_LOP"
@@ -1738,13 +1974,17 @@ class HrmsAttendanceService:
             att_rec.regularization_note = f"Rejected ({action}): {manager_remarks}"
 
         await self.db.flush()
-        await notify_regularization_decision(
-            self.db,
-            employee_id=reg_req.employee_id,
-            decision="REJECTED",
-            attendance_date=reg_req.attendance_date.isoformat(),
-            actor_id=reviewer_id,
-        )
+        try:
+            await notify_regularization_decision(
+                self.db,
+                employee_id=reg_req.employee_id,
+                decision="REJECTED",
+                attendance_date=reg_req.attendance_date.isoformat(),
+                actor_id=reviewer_id,
+                request_id=reg_req.id,
+            )
+        except Exception as exc:
+            logger.warning("Failed to dispatch regularization rejection notification: %s", exc)
         await self.db.commit()
         await self.db.refresh(reg_req)
 
@@ -1754,6 +1994,144 @@ class HrmsAttendanceService:
         users_map = {u.id: u for u in users_res.scalars().all()}
         emp = users_map.get(reg_req.employee_id)
         rev = users_map.get(reviewer_id)
+
+        punch_in_str = reg_req.punch_in_time or format_time_ist(att_rec.punch_in if att_rec else None)
+        punch_out_str = reg_req.punch_out_time or format_time_ist(att_rec.punch_out if att_rec else None)
+        hours_str = reg_req.total_hours
+        if not hours_str and att_rec and att_rec.working_minutes:
+            hours_str = f"{att_rec.working_minutes // 60}h {att_rec.working_minutes % 60:02d}m"
+
+        return RegularizationRead(
+            id=reg_req.id,
+            employee_id=reg_req.employee_id,
+            employee_name=(emp.display_name or f"{emp.first_name or ''} {emp.last_name or ''}".strip() or emp.username or "Employee") if emp else "Employee",
+            employee_email=emp.email if emp else None,
+            attendance_record_id=reg_req.attendance_record_id,
+            attendance_date=reg_req.attendance_date.isoformat(),
+            request_type=reg_req.request_type,
+            reason=reg_req.reason,
+            notes=reg_req.notes,
+            punch_in_time=reg_req.punch_in_time,
+            punch_out_time=reg_req.punch_out_time,
+            total_hours=hours_str,
+            punch_in=punch_in_str,
+            punch_out=punch_out_str,
+            status=reg_req.status,
+            regularization_status=reg_req.status,
+            regularization_reason=reg_req.reason,
+            submitted_at=reg_req.submitted_at,
+            reviewed_at=reg_req.reviewed_at,
+            reviewed_by=reg_req.reviewed_by,
+            reviewed_by_name=(rev.display_name or f"{rev.first_name or ''} {rev.last_name or ''}".strip() or rev.username) if rev else None,
+            manager_remarks=reg_req.manager_remarks,
+            action_taken=reg_req.action_taken,
+        )
+
+    async def cancel_regularization(
+        self,
+        request_id: uuid.UUID,
+        actor_id: uuid.UUID,
+        payload: Optional[RegularizationCancelAction] = None,
+        ctx=None,
+    ) -> RegularizationRead:
+        """
+        Cancel a PENDING attendance regularization request without deleting audit history.
+        - Serialized with FOR UPDATE + populate_existing=True against concurrent approve/reject.
+        - Permitted only for requester, Admin, HR, or authorized manager of the requester.
+        - Terminal states (APPROVED, REJECTED, CANCELLED) cannot be cancelled.
+        - Restores linked HrmsAttendance.regularization_status from PENDING back to NONE.
+        """
+        res = await self.db.execute(
+            select(HrmsAttendanceRegularization)
+            .where(HrmsAttendanceRegularization.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        reg_req = res.scalar_one_or_none()
+        if not reg_req:
+            raise NotFoundException(f"Regularization request {request_id} not found.")
+
+        resolved_ctx = ctx if ctx is not None else await self._resolve_hrms_context_for_user(actor_id)
+        if resolved_ctx.user_id != actor_id:
+            raise ForbiddenException("Actor identity does not match authenticated context.")
+
+        is_owner = reg_req.employee_id == actor_id
+        is_authorized_actor = (
+            is_owner
+            or resolved_ctx.is_admin
+            or resolved_ctx.is_hr
+            or (resolved_ctx.is_manager and reg_req.employee_id in resolved_ctx.managed_employee_ids)
+        )
+        if not is_authorized_actor:
+            raise ForbiddenException(
+                "Permission denied. Only the requester, their manager, HR, or an Administrator can cancel this regularization request."
+            )
+
+        if reg_req.status != "PENDING":
+            raise BadRequestException(
+                f"Cannot cancel regularization request with status '{reg_req.status}'. Only PENDING requests can be cancelled."
+            )
+
+        now_ist = datetime.now(IST)
+        cancel_reason = (
+            payload.reason.strip()
+            if payload and payload.reason and payload.reason.strip()
+            else ("Cancelled by requester" if is_owner else "Cancelled by authorized reviewer")
+        )
+
+        reg_req.status = "CANCELLED"
+        reg_req.reviewed_at = now_ist
+        reg_req.reviewed_by = actor_id
+        reg_req.action_taken = "CANCELLED"
+        reg_req.manager_remarks = cancel_reason
+
+        # Restore linked attendance record if it is still referencing this PENDING request
+        att_rec = None
+        if reg_req.attendance_record_id:
+            att_res = await self.db.execute(
+                select(HrmsAttendance)
+                .where(HrmsAttendance.id == reg_req.attendance_record_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            att_rec = att_res.scalar_one_or_none()
+        if not att_rec:
+            att_res = await self.db.execute(
+                select(HrmsAttendance)
+                .where(
+                    HrmsAttendance.employee_id == reg_req.employee_id,
+                    HrmsAttendance.attendance_date == reg_req.attendance_date,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            att_rec = att_res.scalar_one_or_none()
+
+        if att_rec and att_rec.regularization_status == "PENDING":
+            att_rec.regularization_status = "NONE"
+            att_rec.regularization_note = f"Cancelled: {cancel_reason}"
+
+        await self.db.flush()
+        try:
+            await notify_regularization_cancelled(
+                self.db,
+                employee_id=reg_req.employee_id,
+                attendance_date=reg_req.attendance_date.isoformat(),
+                actor_id=actor_id,
+                request_id=reg_req.id,
+                reason=cancel_reason,
+            )
+        except Exception as exc:
+            logger.warning("Failed to dispatch regularization cancellation notification: %s", exc)
+        await self.db.commit()
+        await self.db.refresh(reg_req)
+
+        users_res = await self.db.execute(
+            select(User).where(User.id.in_([reg_req.employee_id, actor_id]))
+        )
+        users_map = {u.id: u for u in users_res.scalars().all()}
+        emp = users_map.get(reg_req.employee_id)
+        rev = users_map.get(actor_id)
 
         punch_in_str = reg_req.punch_in_time or format_time_ist(att_rec.punch_in if att_rec else None)
         punch_out_str = reg_req.punch_out_time or format_time_ist(att_rec.punch_out if att_rec else None)
@@ -1822,26 +2200,47 @@ class HrmsAttendanceService:
         employee_id: uuid.UUID,
         latitude: float,
         longitude: float,
-        accuracy: float = 10.0,
+        accuracy: Optional[float] = 10.0,
+        gps_timestamp: Optional[datetime] = None,
     ) -> GeofenceCheckResponse:
         """
         Evaluate employee's current GPS position against their assigned office geofence.
-        Manages the return timer upon exit and persists geofence violation events upon timer expiry.
-        Cancels the active exit timer if the employee returns inside the perimeter before expiry.
+        Validates coordinate finiteness/bounds, rejects (0,0) & invalid accuracy/freshness,
+        serializes concurrent heartbeats via PostgreSQL advisory lock to prevent duplicate
+        open violation rows, handles poor-accuracy GPS drift without false exits,
+        manages return timers, and resolves events upon return inside perimeter.
         """
+        # 1. Strict GPS coordinate, accuracy, and optional freshness validation (HRMS-BUG-13)
+        if not math.isfinite(latitude) or not math.isfinite(longitude):
+            raise BadRequestException("Invalid GPS coordinates: latitude and longitude must be finite numbers.")
+        if not (-90.0 <= latitude <= 90.0) or not (-180.0 <= longitude <= 180.0):
+            raise BadRequestException("Invalid GPS coordinates: latitude must be within [-90, 90] and longitude within [-180, 180].")
+        if abs(latitude) < 1e-6 and abs(longitude) < 1e-6:
+            raise BadRequestException("Invalid GPS coordinates: (0, 0) coordinates are not permitted.")
+        if accuracy is not None and (not math.isfinite(accuracy) or accuracy < 0.0):
+            raise BadRequestException("Invalid GPS accuracy value: must be a finite, non-negative number.")
+
+        now = datetime.now(timezone.utc)
+        if gps_timestamp is not None:
+            validate_gps_freshness(gps_timestamp, server_now_utc=now)
+
         from app.hrms.service import HrmsSetupService
         setup_svc = HrmsSetupService(self.db)
         settings = await setup_svc.get_effective_tracking_settings(employee_id)
 
         primary_office, permitted_offices = await self.get_permitted_locations(employee_id)
+        if not permitted_offices:
+            raise BadRequestException("No active office locations are assigned for geofence verification.")
 
         validating_office = None
         validating_distance = None
-        closest_office = primary_office
+        closest_office = primary_office or permitted_offices[0]
         closest_distance = float("inf")
 
         for off in permitted_offices:
             dist = haversine_distance(latitude, longitude, off.latitude, off.longitude)
+            if not math.isfinite(dist):
+                continue
             allowed_r = float(off.radius_meters or 150.0)
             if dist <= allowed_r:
                 validating_office = off
@@ -1851,13 +2250,16 @@ class HrmsAttendanceService:
                 closest_distance = dist
                 closest_office = off
 
+        if not math.isfinite(closest_distance) and validating_distance is None:
+            raise BadRequestException("Unable to compute finite geofence distance for assigned offices.")
+
         is_inside_geofence = (validating_office is not None)
         office = validating_office if is_inside_geofence else closest_office
         distance = validating_distance if is_inside_geofence else closest_distance
         allowed_radius = float(office.radius_meters or 150.0)
 
         max_acc = float(settings.max_gps_accuracy_meters or 50.0)
-        # If accuracy is unreliable, do not trigger new exit or return
+        # If accuracy is unreliable, do not trigger a false exit or false return
         if accuracy is not None and accuracy > max_acc:
             stmt = (
                 select(HrmsGeofenceViolation)
@@ -1871,7 +2273,6 @@ class HrmsAttendanceService:
             )
             incident = (await self.db.execute(stmt)).scalar_one_or_none()
             if incident:
-                now = datetime.now(timezone.utc)
                 rem_secs = None
                 if incident.expiry_time and incident.expiry_time > now:
                     rem_secs = max(0, int((incident.expiry_time - now).total_seconds()))
@@ -1888,8 +2289,8 @@ class HrmsAttendanceService:
                     incident_id=incident.id,
                 )
             return GeofenceCheckResponse(
-                is_inside=True,
-                status="INSIDE",
+                is_inside=is_inside_geofence,
+                status="POOR_ACCURACY",
                 distance_meters=round(distance, 1),
                 boundary_radius_meters=allowed_radius,
                 office_name=office.name,
@@ -1900,9 +2301,16 @@ class HrmsAttendanceService:
                 incident_id=None,
             )
 
-        now = datetime.now(timezone.utc)
+        # Serialize concurrent geofence heartbeats per employee on PostgreSQL (HRMS-BUG-20)
+        if isinstance(self.db, AsyncSession):
+            bind = self.db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                await self.db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": f"hrms_geofence:{employee_id}"},
+                )
 
-        # Fetch active exit incident
+        # Fetch active exit incident (locked)
         stmt = (
             select(HrmsGeofenceViolation)
             .where(
@@ -1912,6 +2320,8 @@ class HrmsAttendanceService:
             )
             .order_by(HrmsGeofenceViolation.exit_time.desc())
             .limit(1)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         incident = (await self.db.execute(stmt)).scalar_one_or_none()
 
@@ -2045,6 +2455,8 @@ class HrmsAttendanceService:
         branch: Optional[str] = None,
         employee_id: Optional[uuid.UUID] = None,
         search: Optional[str] = None,
+        page: Optional[int] = None,
+        page_size: Optional[int] = None,
     ) -> dict:
         """
         Retrieves monthly attendance calendar matrix for all authorized employees.
@@ -2138,6 +2550,20 @@ class HrmsAttendanceService:
                 if s_term in f"{u.display_name or ''} {u.first_name or ''} {u.last_name or ''} {u.username or ''} {u.employee_code or ''}".lower()
             ]
 
+        total_filtered_employees = len(users)
+        pagination_meta: dict | None = None
+        if page is not None or page_size is not None:
+            eff_page = max(1, int(page or 1))
+            eff_size = max(1, min(500, int(page_size or 50)))
+            start_idx = (eff_page - 1) * eff_size
+            users = users[start_idx : start_idx + eff_size]
+            pagination_meta = {
+                "page": eff_page,
+                "page_size": eff_size,
+                "total_employees": total_filtered_employees,
+                "total_pages": max(1, math.ceil(total_filtered_employees / eff_size)),
+            }
+
         filtered_uids = [u.id for u in users]
 
         # 4. Batch query holidays in month
@@ -2150,7 +2576,7 @@ class HrmsAttendanceService:
         all_holidays = list((await self.db.execute(hol_stmt)).scalars().all())
 
         # 5. Batch query approved leaves in month
-        emp_leave_map: dict[uuid.UUID, dict[date, tuple[HrmsLeaveRequest, HrmsLeaveType]]] = {}
+        emp_leave_map: dict[uuid.UUID, dict[date, tuple[str, bool, bool]]] = {}
         if filtered_uids:
             leaves_stmt = (
                 select(HrmsLeaveRequest, HrmsLeaveType)
@@ -2166,14 +2592,24 @@ class HrmsAttendanceService:
             for req, lt in all_leaves:
                 cur = max(req.from_date, start_date)
                 req_end = min(req.to_date, end_date)
-                if req.employee_id not in emp_leave_map:
-                    emp_leave_map[req.employee_id] = {}
+                is_half_leave = (
+                    req.from_date == req.to_date
+                    and abs(float(req.number_of_days or 1.0) - 0.5) < 1e-6
+                )
+                lt_name = (
+                    f"{lt.name} (Half Day)"
+                    if (lt and is_half_leave)
+                    else (lt.name if lt else "Leave")
+                )
+                lt_is_paid = bool(getattr(lt, "is_paid", True)) if lt else True
+                entry = (lt_name, lt_is_paid, is_half_leave)
+                lmap = emp_leave_map.setdefault(req.employee_id, {})
                 while cur <= req_end:
-                    emp_leave_map[req.employee_id][cur] = (req, lt)
+                    lmap[cur] = entry
                     cur += timedelta(days=1)
 
         # 6. Batch query attendance records in month
-        emp_att_map: dict[tuple[uuid.UUID, date], HrmsAttendance] = {}
+        emp_att_by_uid: dict[uuid.UUID, dict[date, tuple]] = {}
         if filtered_uids:
             att_stmt = select(HrmsAttendance).where(
                 HrmsAttendance.employee_id.in_(filtered_uids),
@@ -2182,219 +2618,276 @@ class HrmsAttendanceService:
             )
             all_attendance = list((await self.db.execute(att_stmt)).scalars().all())
             for a in all_attendance:
-                emp_att_map[(a.employee_id, a.attendance_date)] = a
+                emp_att_by_uid.setdefault(a.employee_id, {})[a.attendance_date] = (
+                    str(a.id),
+                    a.working_minutes or 0,
+                    a.punch_in,
+                    a.punch_out,
+                    a.late_minutes or 0,
+                    a.early_exit_minutes or 0,
+                    a.is_irregular,
+                    a.regularization_status or "NONE",
+                    a.regularization_reason,
+                    a.regularization_note,
+                    (a.status or "PRESENT").upper(),
+                )
 
-        # 7. Evaluate attendance and build calendar matrix for each employee
-        employees_data = []
+        # 7. Snapshot lightweight plain-Python rows and build calendar matrix off the event loop
+        user_snapshots = [
+            (
+                u.id,
+                str(u.id),
+                branch_map.get(u.id) or "Thane",
+                dept_map.get(u.id) or getattr(u, "department", None) or "General",
+                u.employee_code or getattr(u, "code", None) or f"EMP-{str(u.id)[:6].upper()}",
+                getattr(u, "display_name", None)
+                or f"{u.first_name or ''} {u.last_name or ''}".strip()
+                or u.username
+                or "Employee",
+                getattr(u, "date_of_joining", None),
+            )
+            for u in users
+        ]
+        holiday_snapshots = [
+            (
+                h.holiday_date,
+                h.name or "Holiday",
+                (h.branch_applicability or "All Branches").lower(),
+                (getattr(h, "department_scope", None) or "All Departments").lower(),
+            )
+            for h in all_holidays
+        ]
+        date_meta = [
+            (d, d.day, day_names[d.weekday()], d.strftime("%A") in weekly_off_days, d.isoformat())
+            for d in date_list
+        ]
+        shift_hours_str = f"{shift_start} - {shift_end}"
 
-        for u in users:
-            emp_branch = branch_map.get(u.id) or "Thane"
-            emp_dept = dept_map.get(u.id) or getattr(u, "department", None) or "General"
-            emp_code = u.employee_code or getattr(u, "code", None) or f"EMP-{str(u.id)[:6].upper()}"
-            first = u.first_name or ""
-            last = u.last_name or ""
-            emp_name = getattr(u, "display_name", None) or f"{first} {last}".strip() or u.username or "Employee"
-            doj = getattr(u, "date_of_joining", None)
+        def _assemble_calendar_matrix() -> list[dict]:
+            result_employees: list[dict] = []
+            for uid, uid_str, emp_branch, emp_dept, emp_code, emp_name, doj in user_snapshots:
+                emp_branch_l = emp_branch.lower()
+                emp_dept_l = emp_dept.lower()
+                emp_hol_map: dict[date, str] = {}
+                for h_date, h_name_val, b_app, d_app in holiday_snapshots:
+                    if ("all" in b_app or emp_branch_l in b_app) and ("all" in d_app or emp_dept_l in d_app):
+                        emp_hol_map[h_date] = h_name_val
 
-            # Holiday resolution for this employee
-            emp_hol_map: dict[date, HrmsHoliday] = {}
-            for h in all_holidays:
-                b_app = (h.branch_applicability or "All Branches").lower()
-                d_app = (getattr(h, "department_scope", None) or "All Departments").lower()
-                if ("all" in b_app or emp_branch.lower() in b_app) and ("all" in d_app or emp_dept.lower() in d_app):
-                    emp_hol_map[h.holiday_date] = h
+                leaves_for_emp = emp_leave_map.get(uid)
+                att_for_emp = emp_att_by_uid.get(uid)
+                has_records = bool(att_for_emp) or bool(leaves_for_emp)
 
-            leaves_for_emp = emp_leave_map.get(u.id, {})
-            has_records = any((u.id, d) in emp_att_map for d in date_list) or len(leaves_for_emp) > 0
+                days: list[dict] = []
+                present_days = 0.0
+                absent_days = 0.0
+                half_days = 0.0
+                paid_leave_days = 0.0
+                unpaid_leave_days = 0.0
+                holiday_days = 0
+                weekend_days = 0
+                working_days_count = 0
+                total_working_mins = 0
 
-            days = []
-            present_days = 0.0
-            absent_days = 0.0
-            half_days = 0.0
-            paid_leave_days = 0.0
-            unpaid_leave_days = 0.0
-            holiday_days = 0
-            weekend_days = 0
-            working_days_count = 0
-            total_working_mins = 0
+                for d, day_num, day_name, is_weekend, d_iso in date_meta:
+                    h_match = emp_hol_map.get(d)
+                    is_holiday = h_match is not None
+                    leave_info = leaves_for_emp.get(d) if leaves_for_emp else None
+                    att_rec = att_for_emp.get(d) if att_for_emp else None
 
-            for d in date_list:
-                day_num = d.day
-                weekday_idx = d.weekday()
-                day_name = day_names[weekday_idx]
-                day_full_name = d.strftime("%A")
-                is_weekend = day_full_name in weekly_off_days
-                is_holiday = d in emp_hol_map
-                holiday_obj = emp_hol_map.get(d)
-                leave_info = leaves_for_emp.get(d)
-                att_rec = emp_att_map.get((u.id, d))
-
-                if is_weekend:
-                    weekend_days += 1
-                elif is_holiday:
-                    holiday_days += 1
-                else:
-                    working_days_count += 1
-
-                # Prioritized daily status evaluation
-                status_code = "-"
-                status_label = "-"
-                punch_in_str = None
-                punch_out_str = None
-                wm: Optional[int] = None
-                late_m = 0
-                early_m = 0
-                is_irreg = False
-                reg_status = "NONE"
-                reg_reason = None
-                reg_note = None
-                h_name = None
-                l_name = None
-                is_lop = False
-                att_id = None
-
-                if att_rec:
-                    att_id = str(att_rec.id)
-                    wm = att_rec.working_minutes or 0
-                    total_working_mins += wm
-                    late_m = att_rec.late_minutes or 0
-                    early_m = att_rec.early_exit_minutes or 0
-                    is_irreg = att_rec.is_irregular
-                    reg_status = att_rec.regularization_status or "NONE"
-                    reg_reason = att_rec.regularization_reason
-                    reg_note = att_rec.regularization_note
-
-                    punch_in_str = format_time_ist(att_rec.punch_in)
-                    punch_out_str = format_time_ist(att_rec.punch_out)
-
-                    raw_st = (att_rec.status or "PRESENT").upper()
-                    if d == today and att_rec.punch_in and not att_rec.punch_out and raw_st == "PRESENT":
-                        raw_st = "IN_PROGRESS"
-
-                    if raw_st in ("PRESENT", "LATE", "IN_PROGRESS") or reg_status == "APPROVED":
-                        status_code = "PRESENT" if raw_st != "LATE" else "LATE"
-                        status_label = "Present" if raw_st != "LATE" else "Late"
-                        if raw_st == "IN_PROGRESS":
-                            status_code = "IN_PROGRESS"
-                            status_label = "In Progress"
-                        present_days += 1.0
-                    elif raw_st == "HALF_DAY":
-                        status_code = "HALF_DAY"
-                        status_label = "Half Day"
-                        present_days += 0.5
-                        half_days += 1.0
-                        is_lop = True
-                    elif raw_st == "ABSENT":
-                        status_code = "ABSENT"
-                        status_label = "Absent"
-                        absent_days += 1.0
-                        is_lop = True
-                    elif raw_st in ("MISSING_PUNCH", "OUTSIDE_GEOFENCE"):
-                        status_code = raw_st
-                        status_label = raw_st.replace("_", " ").title()
-                        present_days += 1.0
+                    if is_weekend:
+                        weekend_days += 1
+                    elif is_holiday:
+                        holiday_days += 1
                     else:
-                        status_code = raw_st
-                        status_label = raw_st.replace("_", " ").title()
-                        present_days += 1.0
+                        working_days_count += 1
 
-                elif is_holiday:
-                    status_code = "HOLIDAY"
-                    status_label = "Holiday"
-                    h_name = holiday_obj.name if holiday_obj else "Holiday"
+                    status_code = "-"
+                    status_label = "-"
+                    punch_in_str = None
+                    punch_out_str = None
+                    wm: Optional[int] = None
+                    late_m = 0
+                    early_m = 0
+                    is_irreg = False
+                    reg_status = "NONE"
+                    reg_reason = None
+                    reg_note = None
+                    h_name = None
+                    l_name = None
+                    is_lop = False
+                    att_id = None
 
-                elif leave_info:
-                    req_obj, lt_obj = leave_info
-                    status_code = "LEAVE"
-                    status_label = "On Leave"
-                    l_name = lt_obj.name if lt_obj else "Leave"
-                    if lt_obj and getattr(lt_obj, "is_paid", True):
-                        paid_leave_days += 1.0
+                    if is_holiday:
+                        status_code = "HOLIDAY"
+                        status_label = "Holiday"
+                        h_name = h_match
+
+                    elif leave_info is not None:
+                        lt_name, lt_is_paid, is_half_leave = leave_info
+                        lv_weight = 0.5 if is_half_leave else 1.0
+                        l_name = lt_name
+                        if lt_is_paid:
+                            paid_leave_days += lv_weight
+                        else:
+                            unpaid_leave_days += lv_weight
+                            is_lop = True
+
+                        if is_half_leave and att_rec is not None:
+                            att_id = att_rec[0]
+                            wm = att_rec[1]
+                            total_working_mins += wm
+                            punch_in_str = format_time_ist(att_rec[2])
+                            punch_out_str = format_time_ist(att_rec[3])
+                            present_days += 0.5
+                            half_days += 1.0
+                            status_code = "HALF_DAY"
+                            status_label = "Half Day Leave"
+                        elif is_half_leave:
+                            status_code = "HALF_DAY"
+                            status_label = "Half Day Leave"
+                            half_days += 1.0
+                            if d < today:
+                                absent_days += 0.5
+                                is_lop = True
+                        else:
+                            status_code = "LEAVE"
+                            status_label = "On Leave"
+
+                    elif att_rec is not None:
+                        (
+                            att_id,
+                            wm,
+                            raw_pin,
+                            raw_pout,
+                            late_m,
+                            early_m,
+                            is_irreg,
+                            reg_status,
+                            reg_reason,
+                            reg_note,
+                            raw_st,
+                        ) = att_rec
+                        total_working_mins += wm
+                        punch_in_str = format_time_ist(raw_pin)
+                        punch_out_str = format_time_ist(raw_pout)
+
+                        if d == today and raw_pin and not raw_pout and raw_st == "PRESENT":
+                            raw_st = "IN_PROGRESS"
+
+                        if raw_st in ("PRESENT", "LATE", "IN_PROGRESS") or reg_status == "APPROVED":
+                            status_code = "PRESENT" if raw_st != "LATE" else "LATE"
+                            status_label = "Present" if raw_st != "LATE" else "Late"
+                            if raw_st == "IN_PROGRESS":
+                                status_code = "IN_PROGRESS"
+                                status_label = "In Progress"
+                            present_days += 1.0
+                        elif raw_st == "HALF_DAY":
+                            status_code = "HALF_DAY"
+                            status_label = "Half Day"
+                            present_days += 0.5
+                            half_days += 1.0
+                            is_lop = True
+                        elif raw_st == "ABSENT":
+                            status_code = "ABSENT"
+                            status_label = "Absent"
+                            absent_days += 1.0
+                            is_lop = True
+                        elif raw_st in ("MISSING_PUNCH", "OUTSIDE_GEOFENCE"):
+                            status_code = raw_st
+                            status_label = raw_st.replace("_", " ").title()
+                            present_days += 1.0
+                        else:
+                            status_code = raw_st
+                            status_label = raw_st.replace("_", " ").title()
+                            present_days += 1.0
+
+                    elif is_weekend:
+                        status_code = "WEEKEND"
+                        status_label = "Weekend"
+
                     else:
-                        unpaid_leave_days += 1.0
-                        is_lop = True
+                        if doj and d < doj:
+                            status_code = "NOT_JOINED"
+                            status_label = "Not Joined"
+                        elif d < today and has_records:
+                            status_code = "ABSENT"
+                            status_label = "Absent"
+                            absent_days += 1.0
+                            is_lop = True
+                        elif d == today:
+                            status_code = "NOT_PUNCHED"
+                            status_label = "Not Punched"
+                        else:
+                            status_code = "FUTURE"
+                            status_label = "Future"
 
-                elif is_weekend:
-                    status_code = "WEEKEND"
-                    status_label = "Weekend"
+                    working_hours_str = (
+                        f"{wm // 60}h {wm % 60:02d}m"
+                        if wm and wm > 0
+                        else ("0h 00m" if punch_in_str else "-")
+                    )
 
-                else:
-                    # Missing record
-                    if doj and d < doj:
-                        status_code = "NOT_JOINED"
-                        status_label = "Not Joined"
-                    elif d < today and has_records:
-                        status_code = "ABSENT"
-                        status_label = "Absent"
-                        absent_days += 1.0
-                        is_lop = True
-                    elif d == today:
-                        status_code = "NOT_PUNCHED"
-                        status_label = "Not Punched"
-                    else:
-                        status_code = "FUTURE"
-                        status_label = "Future"
+                    days.append({
+                        "day": day_num,
+                        "day_number": day_num,
+                        "date": d_iso,
+                        "day_name": day_name,
+                        "status": status_code,
+                        "status_label": status_label,
+                        "punch_in": punch_in_str,
+                        "punch_out": punch_out_str,
+                        "working_minutes": wm,
+                        "working_hours": working_hours_str,
+                        "late_minutes": late_m,
+                        "early_exit_minutes": early_m,
+                        "is_irregular": is_irreg,
+                        "regularization_status": reg_status,
+                        "regularization_reason": reg_reason,
+                        "regularization_note": reg_note,
+                        "holiday_name": h_name,
+                        "leave_type_name": l_name,
+                        "is_lop": is_lop,
+                        "attendance_id": att_id,
+                        "shift_name": shift_name,
+                        "shift_hours": shift_hours_str,
+                    })
 
-                working_hours_str = f"{wm // 60}h {wm % 60:02d}m" if wm and wm > 0 else ("0h 00m" if punch_in_str else "-")
+                summary = {
+                    "total_working_days": working_days_count,
+                    "present_days": present_days,
+                    "present": present_days,
+                    "total_present": present_days,
+                    "absent_days": absent_days,
+                    "absent": absent_days,
+                    "total_absent": absent_days,
+                    "half_days": half_days,
+                    "half_day": half_days,
+                    "total_half_day": half_days,
+                    "leave": paid_leave_days + unpaid_leave_days,
+                    "total_leave": paid_leave_days + unpaid_leave_days,
+                    "paid_leave_days": paid_leave_days,
+                    "unpaid_leave_days": unpaid_leave_days,
+                    "holiday_days": holiday_days,
+                    "weekend_days": weekend_days,
+                    "paid_days": present_days + paid_leave_days + holiday_days + weekend_days,
+                    "total_working_minutes": total_working_mins,
+                    "total_working_hours": f"{total_working_mins // 60}h {total_working_mins % 60:02d}m",
+                }
 
-                days.append({
-                    "day": day_num,
-                    "day_number": day_num,
-                    "date": d.isoformat(),
-                    "day_name": day_name,
-                    "status": status_code,
-                    "status_label": status_label,
-                    "punch_in": punch_in_str,
-                    "punch_out": punch_out_str,
-                    "working_minutes": wm,
-                    "working_hours": working_hours_str,
-                    "late_minutes": late_m,
-                    "early_exit_minutes": early_m,
-                    "is_irregular": is_irreg,
-                    "regularization_status": reg_status,
-                    "regularization_reason": reg_reason,
-                    "regularization_note": reg_note,
-                    "holiday_name": h_name,
-                    "leave_type_name": l_name,
-                    "is_lop": is_lop,
-                    "attendance_id": att_id,
-                    "shift_name": shift_name,
-                    "shift_hours": f"{shift_start} - {shift_end}",
+                result_employees.append({
+                    "employee_id": uid_str,
+                    "employee_name": emp_name,
+                    "employee_code": emp_code,
+                    "department": emp_dept,
+                    "branch": emp_branch,
+                    "days": days,
+                    "summary": summary,
                 })
+            return result_employees
 
-            summary = {
-                "total_working_days": working_days_count,
-                "present_days": present_days,
-                "present": present_days,
-                "total_present": present_days,
-                "absent_days": absent_days,
-                "absent": absent_days,
-                "total_absent": absent_days,
-                "half_days": half_days,
-                "half_day": half_days,
-                "total_half_day": half_days,
-                "leave": paid_leave_days + unpaid_leave_days,
-                "total_leave": paid_leave_days + unpaid_leave_days,
-                "paid_leave_days": paid_leave_days,
-                "unpaid_leave_days": unpaid_leave_days,
-                "holiday_days": holiday_days,
-                "weekend_days": weekend_days,
-                "paid_days": present_days + paid_leave_days + holiday_days + weekend_days,
-                "total_working_minutes": total_working_mins,
-                "total_working_hours": f"{total_working_mins // 60}h {total_working_mins % 60:02d}m",
-            }
+        employees_data = await asyncio.to_thread(_assemble_calendar_matrix)
 
-            employees_data.append({
-                "employee_id": str(u.id),
-                "employee_name": emp_name,
-                "employee_code": emp_code,
-                "department": emp_dept,
-                "branch": emp_branch,
-                "days": days,
-                "summary": summary,
-            })
-
-        return {
+        response_payload: dict = {
             "year": year,
             "month": month,
             "month_name": month_name,
@@ -2403,5 +2896,8 @@ class HrmsAttendanceService:
             "branches": all_branches,
             "employees": employees_data,
         }
+        if pagination_meta is not None:
+            response_payload["pagination"] = pagination_meta
+        return response_payload
 
 

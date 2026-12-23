@@ -22,9 +22,9 @@ from app.database.session import get_db_session
 from app.events.dependencies import get_event_dispatcher
 from app.events.dispatcher import EventDispatcher
 from app.masters.taxes.dependencies import get_tax_service
-from app.masters.taxes.schemas import ImportSummaryRead, TaxCreate, TaxRead, TaxUpdate
+from app.masters.taxes.schemas import ImportSummaryRead, TaxCreate, TaxLookupRead, TaxRead, TaxUpdate
 from app.masters.taxes.service import TaxService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/taxes", tags=["Masters - Taxes"])
 
@@ -86,7 +86,7 @@ async def create_tax(
     payload: TaxCreate,
     request: Request,
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.create")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.create", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -119,7 +119,7 @@ async def list_taxes(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: TaxService = Depends(get_tax_service),
-    _current_user: CurrentUser = Depends(require_permission("tax.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("tax.view", "tax.manage")),
 ) -> dict:
     """List taxes, with search/sort/filter/pagination."""
     taxes, total = await service.list_paginated(query)
@@ -128,12 +128,24 @@ async def list_taxes(
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
 
 
+@router.get("/lookup", summary="Lightweight lookup for taxes/HSN (no tax.view required)")
+async def lookup_taxes(
+    request: Request,
+    service: TaxService = Depends(get_tax_service),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Return every active tax/HSN entry for dropdowns without requiring ``tax.view``."""
+    taxes = await service.list_all_cached()
+    data = [TaxLookupRead.model_validate(t).model_dump(mode="json") for t in taxes]
+    return build_success_response(data=data, request_id=request.state.request_id)
+
+
 @router.get("/export", summary="Export taxes to CSV/Excel")
 async def export_taxes(
     request: Request,
     format: str = "csv",
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.export")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.export", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every tax entry as a CSV or XLSX file."""
@@ -159,7 +171,7 @@ async def import_taxes(
     request: Request,
     file: UploadFile = File(...),
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.import")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.import", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import taxes from an uploaded CSV/XLSX file, validating every row."""
@@ -183,7 +195,7 @@ async def get_tax(
     tax_id: uuid.UUID,
     request: Request,
     service: TaxService = Depends(get_tax_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("tax.view", "tax.update", "tax.manage")),
 ) -> dict:
     """Fetch a single tax entry by ID."""
     tax = await service.get_by_id_or_raise(tax_id)
@@ -197,7 +209,7 @@ async def update_tax(
     payload: TaxUpdate,
     request: Request,
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.update")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.update", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -231,7 +243,7 @@ async def activate_tax(
     tax_id: uuid.UUID,
     request: Request,
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.update")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.update", "tax.bulk_action", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -264,7 +276,7 @@ async def deactivate_tax(
     tax_id: uuid.UUID,
     request: Request,
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.update")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.update", "tax.bulk_action", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -296,7 +308,7 @@ async def delete_tax(
     tax_id: uuid.UUID,
     request: Request,
     service: TaxService = Depends(get_tax_service),
-    current_user: CurrentUser = Depends(require_permission("tax.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("tax.delete", "tax.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

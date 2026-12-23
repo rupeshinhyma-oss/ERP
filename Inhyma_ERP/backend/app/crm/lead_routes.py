@@ -18,7 +18,10 @@ from app.auth.service import CurrentUser
 from app.core.exceptions import ForbiddenException
 from app.core.logging import get_logger
 from app.core.responses import build_success_response
-from app.crm.dependencies import get_crm_lead_service
+from app.crm.dependencies import (
+    get_crm_lead_service,
+    require_crm_any_permission as require_any_permission,
+)
 from app.crm.lead_service import CrmLeadService
 from app.crm.schemas import (
     CrmActivityCreate,
@@ -30,8 +33,6 @@ from app.crm.schemas import (
     CrmLeadStageTransitionRequest,
     CrmLeadUpdate,
 )
-from app.rbac.dependencies import require_any_permission
-
 router = APIRouter(tags=["CRM Leads & Assignment Visibility"])
 logger = get_logger(__name__)
 
@@ -50,7 +51,14 @@ async def list_leads(
     page_size: int = Query(default=25, ge=1, le=100, description="Page size"),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -86,7 +94,14 @@ async def get_lead(
     lead_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -110,7 +125,7 @@ async def create_lead(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -156,7 +171,7 @@ async def update_lead(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.update", "crm.leads.create", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -205,6 +220,8 @@ async def list_assignment_history(
             "crm.leads.manage",
             "crm.distribution.view",
             "crm.distribution.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
         )
     ),
 ) -> dict:
@@ -295,7 +312,13 @@ async def create_lead_activity(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -344,7 +367,14 @@ async def list_lead_activities(
     page_size: int = Query(default=50, ge=1, le=100, description="Page size"),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """Retrieve reverse chronological paginated list of activities for a lead."""
@@ -377,7 +407,13 @@ async def schedule_lead_follow_up(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -426,7 +462,14 @@ async def list_lead_follow_ups(
     page_size: int = Query(default=50, ge=1, le=100),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -456,7 +499,13 @@ async def update_follow_up_status(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -509,7 +558,13 @@ async def update_follow_up(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -556,7 +611,13 @@ async def sync_follow_up_task(
     follow_up_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -589,7 +650,14 @@ async def list_follow_ups(
     page_size: int = Query(default=25, ge=1, le=100, description="Page size"),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -632,7 +700,13 @@ async def transition_lead_stage(
     service: CrmLeadService = Depends(get_crm_lead_service),
     audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.update",
+            "crm.leads.create",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -684,7 +758,14 @@ async def get_lead_timeline(
     lead_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -710,7 +791,14 @@ async def list_lead_stage_history(
     lead_id: uuid.UUID,
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -743,7 +831,14 @@ async def get_daily_work_summary(
     ),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission(
+            "crm.leads.view",
+            "crm.leads.create",
+            "crm.leads.update",
+            "crm.leads.manage",
+            allow_active_salesperson=True,
+            salesperson_deny_scope="leads",
+        )
     ),
 ) -> dict:
     """
@@ -773,7 +868,7 @@ async def get_team_oversight(
     ),
     service: CrmLeadService = Depends(get_crm_lead_service),
     current_user: CurrentUser = Depends(
-        require_any_permission("crm.leads.view", "crm.leads.manage")
+        require_any_permission("crm.leads.view", "crm.leads.create", "crm.leads.update", "crm.leads.manage")
     ),
 ) -> dict:
     """
@@ -795,14 +890,52 @@ async def get_team_oversight(
 async def backfill_companies_endpoint(
     request: Request,
     service: CrmLeadService = Depends(get_crm_lead_service),
+    audit_service: AuditService = Depends(get_audit_service),
     current_user: CurrentUser = Depends(require_any_permission("crm.leads.manage")),
 ) -> dict:
     """
     Safely backfill company_id for legacy leads having a single reliable match in companies master.
-    Leaves ambiguous and unmatched legacy rows unmodified and reports them for resolution.
+    Restricted strictly to Administrators because it inspects and updates leads globally across
+    all departments. Leaves ambiguous and unmatched legacy rows unmodified and records an audit log.
     """
+    role_type, _ = await service.get_actor_role_and_scope(current_user)
+    if role_type != "admin":
+        raise ForbiddenException(
+            "Only administrators are authorized to run the global legacy company backfill."
+        )
+
     from app.crm.company_linking import backfill_legacy_lead_companies
     results = await backfill_legacy_lead_companies(service.session)
+
+    await audit_service.record(
+        action=AuditAction.UPDATE,
+        module="crm",
+        user_id=current_user.id,
+        username_snapshot=current_user.username,
+        entity_type="CrmLead",
+        entity_id=None,
+        new_values={
+            "total_examined": results.get("total_examined", 0),
+            "safely_linked": results.get("safely_linked", 0),
+            "ambiguous": results.get("ambiguous", 0),
+            "unmatched": results.get("unmatched", 0),
+        },
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+        request_id=getattr(request.state, "request_id", "-"),
+        http_method=request.method,
+        endpoint=request.url.path,
+        response_status=status.HTTP_200_OK,
+        description=(
+            f"Executed global legacy CRM lead company backfill: "
+            f"examined={results.get('total_examined', 0)}, "
+            f"linked={results.get('safely_linked', 0)}, "
+            f"ambiguous={results.get('ambiguous', 0)}, "
+            f"unmatched={results.get('unmatched', 0)}"
+        ),
+    )
+    request.state.audit_logged = True
+
     return build_success_response(
         data=results,
         request_id=getattr(request.state, "request_id", "-"),

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
+from fastapi.responses import Response
 
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
-from app.auth.dependencies import get_current_user
 from app.auth.service import CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
@@ -23,7 +23,7 @@ from app.org_structure.schemas import (
     PositionRead,
     PositionUpdate,
 )
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/positions", tags=["Organization - Positions"])
 
@@ -47,7 +47,7 @@ async def _record_action(
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a position")
 async def create_position(
     payload: PositionCreate, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.create")),
+    current_user: CurrentUser = Depends(require_any_permission("position.create", "position.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Create a new position/designation."""
@@ -65,7 +65,7 @@ async def create_position(
 async def list_positions(
     request: Request, query: ListQueryParams = Depends(get_list_query_params),
     service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(require_permission("position.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("position.view", "position.manage")),
 ) -> dict:
     """List positions, with search/sort/filter/pagination and employee counts."""
     positions, total = await service.list_paginated(query)
@@ -85,7 +85,9 @@ async def list_all_positions(
     request: Request,
     active_only: bool = Query(default=False),
     service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(require_permission("position.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("position.view", "position.manage", "user.view", "user.action", "user.manage")
+    ),
 ) -> dict:
     """Return every position, optionally restricted to active positions for assignment dropdowns."""
     positions = await service.list_all()
@@ -104,10 +106,71 @@ async def list_all_positions(
     return build_success_response(data=data, request_id=request.state.request_id)
 
 
+@router.get("/export", summary="Export positions to CSV/Excel")
+async def export_positions(
+    request: Request,
+    format: str = "csv",
+    service: PositionService = Depends(get_position_service),
+    current_user: CurrentUser = Depends(require_any_permission("position.export", "position.manage")),
+    audit_service: AuditService = Depends(get_audit_service),
+) -> Response:
+    """Export every position as a CSV or XLSX file."""
+    file_format = format.lower()
+    if file_format not in ("csv", "xlsx"):
+        file_format = "csv"
+    content = await service.export_file(file_format)
+    await _record_action(
+        audit_service=audit_service,
+        request=request,
+        action=AuditAction.EXPORT,
+        actor=current_user,
+        entity_type="Position",
+        entity_id="bulk",
+        description=f"Exported positions as {file_format}.",
+    )
+    media_type = (
+        "text/csv"
+        if file_format == "csv"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    filename = f"positions.{file_format}"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.post("/import", summary="Import positions from CSV/Excel")
+async def import_positions(
+    request: Request,
+    file: UploadFile = File(...),
+    service: PositionService = Depends(get_position_service),
+    current_user: CurrentUser = Depends(require_any_permission("position.import", "position.manage")),
+    audit_service: AuditService = Depends(get_audit_service),
+) -> dict:
+    """Import positions from an uploaded CSV/XLSX file, validating every row."""
+    raw_bytes = await file.read()
+    summary = await service.import_file(file.filename or "import.csv", raw_bytes)
+    await _record_action(
+        audit_service=audit_service,
+        request=request,
+        action=AuditAction.IMPORT,
+        actor=current_user,
+        entity_type="Position",
+        entity_id="bulk",
+        description=f"Imported positions: {summary.created} created, {summary.failed} failed.",
+        new_values=summary.as_dict(),
+    )
+    return build_success_response(data=summary.as_dict(), request_id=request.state.request_id)
+
+
 @router.get("/{position_id}", summary="Get a position")
 async def get_position(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("position.view", "position.action", "position.manage")
+    ),
 ) -> dict:
     """Fetch a single position by ID."""
     position = await service.get_by_id_or_raise(position_id)
@@ -121,7 +184,7 @@ async def get_position(
 async def update_position(
     position_id: uuid.UUID, payload: PositionUpdate, request: Request,
     service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.update")),
+    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Update a position/designation."""
@@ -138,7 +201,7 @@ async def update_position(
 @router.post("/{position_id}/activate", summary="Activate a position")
 async def activate_position(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.update")),
+    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.bulk_action", "position.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Set a position's status to ACTIVE."""
@@ -154,7 +217,7 @@ async def activate_position(
 @router.post("/{position_id}/deactivate", summary="Deactivate a position")
 async def deactivate_position(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.update")),
+    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.bulk_action", "position.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Set a position's status to INACTIVE."""
@@ -170,7 +233,7 @@ async def deactivate_position(
 @router.delete("/{position_id}", summary="Delete a position")
 async def delete_position(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("position.action", "position.bulk_action", "position.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Soft-delete a position. Refuses (409) if any employee currently holds it."""
@@ -185,7 +248,7 @@ async def delete_position(
 @router.get("/{position_id}/holders", summary="List employees currently holding this position")
 async def get_position_holders(
     position_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(require_permission("position.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("position.view", "position.manage")),
 ) -> dict:
     """List every active assignment of employees to this position."""
     assignments = await service.list_position_holders(position_id)
@@ -196,7 +259,9 @@ async def get_position_holders(
 @router.get("/holders-for-user/{user_id}", summary="List position assignments held by a user")
 async def get_user_positions(
     user_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    _current_user: CurrentUser = Depends(require_permission("position.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("position.view", "position.manage", "user.view", "user.action", "user.manage")
+    ),
 ) -> dict:
     """List every position assignment held by this person, for their profile view."""
     assignments = await service.list_employee_positions(user_id)
@@ -207,7 +272,9 @@ async def get_user_positions(
 @router.post("/assignments", status_code=status.HTTP_201_CREATED, summary="Assign an employee to a position")
 async def create_position_assignment(
     payload: PositionAssignmentCreate, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.update")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("position.action", "position.manage", "user.action", "user.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Assign an employee to a position (Part 3). An employee may hold several position assignments at once."""
@@ -225,7 +292,9 @@ async def create_position_assignment(
 @router.delete("/assignments/{assignment_id}", summary="Remove an employee's position assignment")
 async def remove_position_assignment(
     assignment_id: uuid.UUID, request: Request, service: PositionService = Depends(get_position_service),
-    current_user: CurrentUser = Depends(require_permission("position.update")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("position.action", "position.manage", "user.action", "user.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """End an employee's position assignment (marks it INACTIVE; history is preserved)."""

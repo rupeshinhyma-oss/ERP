@@ -17,6 +17,7 @@ import re
 import uuid
 from pathlib import Path
 from typing import Tuple
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -29,10 +30,10 @@ logger = get_logger(__name__)
 # Cache to avoid repeatedly hitting bucket check API
 _VERIFIED_BUCKETS: set[str] = set()
 
-# Whitelist of allowed file extensions
+# Whitelist of allowed file extensions (SVG excluded to prevent stored XSS)
 ALLOWED_EXTENSIONS: set[str] = {
-    # Images
-    "png", "jpg", "jpeg", "webp", "gif", "svg",
+    # Images (raster only)
+    "png", "jpg", "jpeg", "webp", "gif",
     # Documents
     "pdf", "csv", "xlsx", "xls", "doc", "docx", "txt", "xml", "json",
     # Archives (quotation packages, CAD files, supplier drawing bundles)
@@ -41,29 +42,46 @@ ALLOWED_EXTENSIONS: set[str] = {
     "mp4", "webm", "mov",
 }
 
+RASTER_IMAGE_EXTENSIONS: set[str] = {"png", "jpg", "jpeg", "webp", "gif"}
+DOCUMENT_EXTENSIONS: set[str] = {"pdf", "png", "jpg", "jpeg", "webp", "gif", "doc", "docx", "xls", "xlsx", "csv", "txt"}
+
 # Maximum allowed file size: 50MB
 MAX_FILE_SIZE: int = 50 * 1024 * 1024
 
-# Buckets intended for public access; all other buckets default to private/confidential
+# Buckets intended for public access; confidential buckets (purchase-bills, quotations, etc.) default to private
 PUBLIC_BUCKETS: set[str] = {
     "product-images",
     "supplier-media",
     "public-assets",
-    "quotations",
-    "purchase-bills",
-    "yinglima-purchase-bills",
     "yinglima-product-images",
     "yinglima-supplier-media",
-    "yinglima-quotations",
 }
 
 
 def is_bucket_public(bucket: str) -> bool:
-    """Return True if the bucket is configured as public, False if confidential."""
-    b = bucket.lower()
-    if b in PUBLIC_BUCKETS:
-        return True
-    return any(keyword in b for keyword in ("product", "supplier", "media", "asset", "public", "bill", "purchase"))
+    """Return True if the bucket is explicitly configured as public, False if confidential."""
+    return bucket.lower() in PUBLIC_BUCKETS
+
+
+def validate_magic_bytes(filename: str, content: bytes) -> None:
+    """Verify magic bytes match dangerous/executable-prone extensions (images, PDF, Office ZIP/OLE)."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    head = content[:16]
+    lower_head = content[:256].lstrip().lower()
+    if lower_head.startswith((b"<!doctype html", b"<html", b"<script", b"<svg", b"<?xml")) and ext in RASTER_IMAGE_EXTENSIONS | {"pdf"}:
+        raise BadRequestException(f"File content does not match allowed extension '.{ext}'.")
+    if ext == "png" and not head.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise BadRequestException("Invalid PNG image file.")
+    if ext in ("jpg", "jpeg") and not head.startswith(b"\xff\xd8\xff"):
+        raise BadRequestException("Invalid JPEG image file.")
+    if ext == "gif" and not head.startswith((b"GIF87a", b"GIF89a")):
+        raise BadRequestException("Invalid GIF image file.")
+    if ext == "webp" and not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
+        raise BadRequestException("Invalid WEBP image file.")
+    if ext == "pdf" and not head.startswith(b"%PDF-"):
+        raise BadRequestException("Invalid PDF document file.")
+    if ext in ("xlsx", "docx", "zip") and not head.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        raise BadRequestException(f"Invalid '.{ext}' archive/document file.")
 
 
 def validate_file_upload(
@@ -73,7 +91,7 @@ def validate_file_upload(
     max_size: int = MAX_FILE_SIZE,
 ) -> None:
     """
-    Validate uploaded file content and extension against whitelisted formats.
+    Validate uploaded file content, size, extension, and magic bytes against whitelisted formats.
 
     Raises BadRequestException on validation failure.
     """
@@ -88,6 +106,7 @@ def validate_file_upload(
         raise BadRequestException(
             f"File extension '.{ext}' is not permitted. Allowed extensions: {', '.join(sorted(valid_exts))}."
         )
+    validate_magic_bytes(filename, content)
 
 
 def sanitize_filename(filename: str) -> str:
@@ -367,3 +386,66 @@ async def save_uploaded_file(
         raise
 
     return f"{url_prefix}/{unique_filename}", unique_filename
+
+
+async def delete_from_supabase(bucket: str, filename: str) -> bool:
+    """Delete a file object from Supabase Storage."""
+    auth_key = settings.supabase_auth_key
+    if not auth_key:
+        return False
+
+    clean_filename = sanitize_filename(filename)
+    delete_url = f"{settings.supabase_base_url}/storage/v1/object/{bucket}/{clean_filename}"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for base_headers in _get_auth_header_variants(auth_key):
+                if not base_headers:
+                    continue
+                resp = await client.delete(delete_url, headers=base_headers)
+                if resp.status_code in (200, 204, 404):
+                    return True
+    except Exception as exc:
+        logger.warning("Supabase Storage delete failed for %s/%s: %s", bucket, clean_filename, exc)
+    return False
+
+
+async def delete_stored_file(
+    file_url: str,
+    allowed_buckets: set[str] | None = None,
+    allowed_local_subfolders: set[str] | None = None,
+) -> bool:
+    """Safely delete a stored file from local disk or Supabase Storage."""
+    if not file_url or not isinstance(file_url, str):
+        return True
+
+    effective_buckets = allowed_buckets or PUBLIC_BUCKETS
+    effective_subfolders = allowed_local_subfolders or {"products", "suppliers", "branding", "quotations", "purchase-bills"}
+    clean_path = unquote(urlparse(file_url).path)
+
+    if clean_path.startswith("/uploads/") or clean_path.startswith("uploads/"):
+        rel_str = clean_path.lstrip("/")
+        if rel_str.startswith("uploads/"):
+            rel_str = rel_str[len("uploads/"):]
+        parts = rel_str.split("/")
+        if not parts or parts[0] not in effective_subfolders or ".." in rel_str:
+            return False
+        base_dir = Path("uploads").resolve()
+        target = (base_dir / rel_str).resolve()
+        if not str(target).startswith(str(base_dir)):
+            return False
+        if target.is_file():
+            target.unlink(missing_ok=True)
+        return True
+
+    if "/storage/v1/object/" in clean_path:
+        marker = clean_path.split("/storage/v1/object/", 1)[1]
+        for prefix in ("public/", "authenticated/", "sign/"):
+            if marker.startswith(prefix):
+                marker = marker[len(prefix):]
+                break
+        if "/" in marker:
+            bucket, filename = marker.split("/", 1)
+            if bucket in effective_buckets:
+                return await delete_from_supabase(bucket, filename)
+
+    return True

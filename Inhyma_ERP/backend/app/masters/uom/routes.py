@@ -26,9 +26,9 @@ from app.database.session import get_db_session
 from app.events.dependencies import get_event_dispatcher
 from app.events.dispatcher import EventDispatcher
 from app.masters.uom.dependencies import get_uom_service
-from app.masters.uom.schemas import UomRead, UomCreate, UomUpdate, ImportSummaryRead
+from app.masters.uom.schemas import UomLookupRead, UomRead, UomCreate, UomUpdate, ImportSummaryRead
 from app.masters.uom.service import UomService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/uom", tags=["Masters - UoM"])
 
@@ -90,7 +90,7 @@ async def create_uom(
     payload: UomCreate,
     request: Request,
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.create")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.create", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -120,7 +120,7 @@ async def list_uoms(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: UomService = Depends(get_uom_service),
-    _current_user: CurrentUser = Depends(require_permission("uom.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("uom.view", "uom.manage")),
 ) -> dict:
     """List uoms, with search/sort/filter/pagination."""
     uoms, total = await service.list_paginated(query)
@@ -129,12 +129,24 @@ async def list_uoms(
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
 
 
+@router.get("/lookup", summary="Lightweight id/name lookup for UOMs (no uom.view required)")
+async def lookup_uoms(
+    request: Request,
+    service: UomService = Depends(get_uom_service),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Return every active UOM as ``{id, name, short_name}`` pairs."""
+    uoms = await service.list_all_cached()
+    data = [UomLookupRead.model_validate(u).model_dump(mode="json") for u in uoms]
+    return build_success_response(data=data, request_id=request.state.request_id)
+
+
 @router.get("/export", summary="Export uoms to CSV/Excel")
 async def export_uoms(
     request: Request,
     format: str = "csv",
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.export")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.export", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every uom as a CSV or XLSX file."""
@@ -157,7 +169,7 @@ async def import_uoms(
     request: Request,
     file: UploadFile = File(...),
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.import")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.import", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import uoms from an uploaded CSV/XLSX file, validating every row."""
@@ -178,7 +190,7 @@ async def get_uom(
     uom_id: uuid.UUID,
     request: Request,
     service: UomService = Depends(get_uom_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("uom.view", "uom.update", "uom.manage")),
 ) -> dict:
     """Fetch a single uom by ID (authenticated lookup)."""
     uom = await service.get_by_id_or_raise(uom_id)
@@ -192,7 +204,7 @@ async def update_uom(
     payload: UomUpdate,
     request: Request,
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.update")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.update", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -220,7 +232,7 @@ async def activate_uom(
     uom_id: uuid.UUID,
     request: Request,
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.update")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.update", "uom.bulk_action", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -247,7 +259,7 @@ async def deactivate_uom(
     uom_id: uuid.UUID,
     request: Request,
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.update")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.update", "uom.bulk_action", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -273,7 +285,7 @@ async def delete_uom(
     uom_id: uuid.UUID,
     request: Request,
     service: UomService = Depends(get_uom_service),
-    current_user: CurrentUser = Depends(require_permission("uom.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("uom.delete", "uom.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

@@ -37,6 +37,7 @@ from app.database.base import Base
 import app.users.models  # noqa: F401,E402
 import app.rbac.models  # noqa: F401,E402
 import app.auth.models  # noqa: F401,E402
+import app.mobile.models  # noqa: F401,E402 - Flutter mobile app devices
 import app.org_structure.models  # noqa: F401,E402 - Organization/Employee/IAM upgrade
 import app.queue.models  # noqa: F401,E402 - was missing; autogenerate couldn't see queue_jobs
 import app.audit.models  # noqa: F401,E402
@@ -53,6 +54,7 @@ import app.masters.product_categories.models  # noqa: F401,E402 - Phase 7
 import app.masters.product_sub_categories.models  # noqa: F401,E402 - Phase 7
 import app.masters.products.models  # noqa: F401,E402 - Phase 7
 import app.masters.warehouses.models  # noqa: F401,E402 - Warehouse Master
+import app.masters.payment_modes.models  # noqa: F401,E402 - Payment Modes / Bank Accounts Master
 import app.suppliers.models  # noqa: F401,E402 - Phase 8
 import app.buyers.models  # noqa: F401,E402
 import app.inquiries.models  # noqa: F401,E402

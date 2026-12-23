@@ -16,6 +16,8 @@ from app.api.v1.internal_sessions import router as internal_sessions_router
 from app.api.v1.internal_users import router as internal_users_router
 from app.audit.routes import router as audit_router
 from app.auth.routes import router as auth_router
+from app.mobile.routes import router as mobile_router
+from app.sales.pdf_routes import router as sales_pdf_router
 from app.cache.routes import router as cache_router
 from app.core.responses import build_success_response
 from app.events.routes import router as events_router
@@ -44,7 +46,6 @@ from app.masters.company_categories.routes import router as company_categories_r
 from app.masters.company_sectors.routes import router as company_sectors_router
 from app.masters.warehouses.routes import router as warehouses_router
 from app.masters.billing_companies.routes import router as billing_companies_router
-from app.masters.technicians.routes import router as technicians_router
 from app.masters.banks.routes import router as banks_router
 from app.masters.transports.routes import router as transports_router
 from app.masters.payment_terms.routes import router as payment_terms_router
@@ -77,6 +78,7 @@ from app.inventory.routes import router as inventory_router
 from app.sales.routes import router as sales_router
 from app.purchase.routes import router as purchase_router
 from app.financial_planning.routes import router as financial_planning_router
+from app.cargo_overview.routes import router as cargo_overview_router
 from app.hrms.routes import router as hrms_router
 from app.hrms.attendance_routes import router as hrms_attendance_router
 from app.hrms.leave_routes import router as hrms_leave_router
@@ -109,6 +111,8 @@ api_router.include_router(hrms_payroll_router)
 
 api_router.include_router(health_router)
 api_router.include_router(auth_router)
+api_router.include_router(mobile_router)  # Flutter mobile app (app/mobile)
+api_router.include_router(sales_pdf_router)  # server-side SO / PI / gate pass PDFs (web + mobile)
 api_router.include_router(users_router)
 api_router.include_router(rbac_router)
 
@@ -155,7 +159,6 @@ api_router.include_router(company_categories_router)
 api_router.include_router(company_sectors_router)
 api_router.include_router(warehouses_router)
 api_router.include_router(billing_companies_router)
-api_router.include_router(technicians_router)
 api_router.include_router(banks_router)
 api_router.include_router(transports_router, prefix="/masters/transports")
 api_router.include_router(transports_router, prefix="/masters/transport", include_in_schema=False)
@@ -212,6 +215,7 @@ api_router.include_router(inventory_router)
 api_router.include_router(sales_router)
 api_router.include_router(purchase_router)
 api_router.include_router(financial_planning_router)
+api_router.include_router(cargo_overview_router)
 
 from app.durable_events.routes import router as durable_events_router  # noqa: E402
 from app.core.backup_routes import router as backup_router  # noqa: E402
@@ -220,20 +224,3 @@ from app.feed.routes import router as feed_router  # noqa: E402
 api_router.include_router(durable_events_router)
 api_router.include_router(backup_router)
 api_router.include_router(feed_router)
-
-
-@api_router.get("/organizations/public", summary="Get public organization info for login page")
-async def get_public_org_info(
-    request: Request,
-    organization_service: OrganizationService = Depends(get_organization_service),
-) -> dict:
-    try:
-        org = await organization_service.repository.get_singleton()
-    except Exception:
-        org = None
-    name = (org.company_name.strip() if org and org.company_name else "Inhyma")
-    logo = (org.logo_url or org.logo_data) if org else None
-    return build_success_response(
-        data={"id": str(org.id) if org else "default", "name": name, "company_name": name, "logo_url": logo, "logo_data": org.logo_data if org else None},
-        request_id=getattr(request.state, "request_id", "-"),
-    )

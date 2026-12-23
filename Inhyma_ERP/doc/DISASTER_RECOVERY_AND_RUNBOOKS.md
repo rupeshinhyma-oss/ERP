@@ -9,8 +9,8 @@
 ## 1. Failure Scenarios & Local Recovery
 
 ### Scenario A: Local Database Pooler Outage
-1. If the Supabase transaction pooler is unreachable:
-   - Switch `DATABASE_URL` in `Inhyma_ERP/backend/.env` from pooler port `5432` to direct session port `6543`.
+1. If the Supabase transaction pooler (port `6543`) is unreachable:
+   - Switch `DATABASE_URL` in `Inhyma_ERP/backend/.env` from pooler port `6543` to direct session port `5432` (or verify `DIRECT_URL` is populated).
    - Restart the backend worker.
 
 ### Scenario B: WebSocket Server Interruption
@@ -82,5 +82,20 @@ When Alembic detects multiple unmerged leaf revisions:
    python -m pytest tests/test_migrations_match_models.py::test_single_migration_head -v
    ```
 7. Commit the new merge migration file and push to Git to enable clean production deployment.
+
+### RB-05: Automated Daily 8:00 PM Backups & Manual Backup Retrieval
+`BackupService` (`backend/app/core/backup_service.py`) schedules an automated database backup daily at `20:00` (8:00 PM) with 30-day archive retention in `Inhyma_ERP/backend/uploads/backups/`:
+1. List available archives: `GET /api/v1/system/backups` (requires `system.view`).
+2. Trigger an on-demand backup off the async event loop: `POST /api/v1/system/backups` (requires `system.manage`).
+3. Download a verified archive: `GET /api/v1/system/backups/{filename}` (requires `system.manage`; rejects path traversal and serves with `Cache-Control: private, no-store`).
+
+### RB-06: Cross-ERP Service Credential Diagnostics (`EcosystemSessionRejected` Recovery)
+When `POST /api/v1/auth/sso-handover` returns `401` with *"ERP_Main refused this ERP's sign-in check"* (`EcosystemSessionRejected`):
+1. Run the read-only credential parity checker from the ERP workspace root (never prints secret values):
+   ```bash
+   python scripts/check_service_credentials.py
+   ```
+2. Ensure `Inhyma_ERP/backend/.env` `ERP_MAIN_SERVICE_CREDENTIAL` (or `_PREVIOUS` during key rotation) matches `ERP_Main/backend/.env` `ERP_MAIN_TO_INHYMA_SERVICE_CREDENTIAL` (or `_PREVIOUS`), and avoid placeholder strings containing `CHANGE-ME`.
+3. Restart the affected backend service and retry SSO sign-in.
 
 

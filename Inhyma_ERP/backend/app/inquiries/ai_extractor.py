@@ -131,7 +131,7 @@ def build_system_prompt(
     elif product_name:
         candidates_block = f"TARGET PRODUCT: {product_name} (Code: {product_code or 'N/A'}, Qty: {target_quantity or 'N/A'})\n"
 
-    return f"""You are an elite Procurement AI Assistant specializing in Chinese & Global B2B supplier quotation extraction for Yinglima.
+    return f"""You are an elite Procurement AI Assistant specializing in Chinese & Global B2B supplier quotation extraction for Inhyma.
 Today's date is: {today_str}.
 
 {candidates_block}

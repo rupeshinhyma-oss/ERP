@@ -403,7 +403,7 @@ async def test_mixed_state_disable_reenable_preserves_independent_revocation(cli
     - GlobalUser is re-enabled -> ERP A is restored to ACTIVE, but ERP B remains REVOKED!
     """
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Mixed User", "primary_email": "mixed_state@example.com"}
+        "/api/v1/global/users", json={"display_name": "Mixed User", "primary_email": "mixed_state@example.com", "phone": "+919000000011"}
     )
     user_id = user_resp.json()["data"]["id"]
 
@@ -459,7 +459,7 @@ async def test_mixed_state_preexisting_independent_suspension_not_restored(clien
     the GlobalUser was suspended is NOT automatically restored upon re-enable.
     """
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "PreSusp User", "primary_email": "presusp_user@example.com"}
+        "/api/v1/global/users", json={"display_name": "PreSusp User", "primary_email": "presusp_user@example.com", "phone": "+919000000012"}
     )
     user_id = user_resp.json()["data"]["id"]
 
@@ -514,7 +514,7 @@ async def test_internal_lookup_by_local_user_returns_membership_and_global_statu
     cred_token = await _create_service_credential(admin_client, erp_id)
 
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Lookup User", "primary_email": "lookup@example.com"}
+        "/api/v1/global/users", json={"display_name": "Lookup User", "primary_email": "lookup@example.com", "phone": "+919000000013"}
     )
     user_id = user_resp.json()["data"]["id"]
 
@@ -563,7 +563,7 @@ async def test_internal_lookup_by_local_user_isolates_calling_erp(client, admin_
     cred_erp2 = await _create_service_credential(admin_client, erp2_id)
 
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Iso User", "primary_email": "iso_user@example.com"}
+        "/api/v1/global/users", json={"display_name": "Iso User", "primary_email": "iso_user@example.com", "phone": "+919000000014"}
     )
     user_id = user_resp.json()["data"]["id"]
 

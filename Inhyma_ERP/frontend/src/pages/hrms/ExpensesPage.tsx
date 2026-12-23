@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { Breadcrumb } from "@/components/Breadcrumb";
+import { ConfirmModal } from "@/components/ui";
 import { IconCreditCard, IconFileText, IconCoins, IconReceipt } from "@/components/icons";
-import { apiDelete, apiGet, apiPost, apiPostMultipart, apiPut, errorMessage } from "@/lib/api";
+import { API_BASE, apiDelete, apiGet, apiPost, apiPostMultipart, apiPut, errorMessage } from "@/lib/api";
+import { Auth } from "@/lib/auth";
 import { useAuth } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
 import "./hrms.css";
@@ -68,7 +71,7 @@ export const EXPENSE_CATEGORIES = [
 ] as const;
 
 const ALLOWED_RECEIPT_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "pdf"];
-const MAX_RECEIPT_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
+const MAX_RECEIPT_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
 
 function ExpensesTableSkeletonRows({ viewMode = "my", rowCount = 5 }: { viewMode?: "my" | "approvals"; rowCount?: number }) {
   return (
@@ -106,23 +109,43 @@ function ExpensesTableSkeletonRows({ viewMode = "my", rowCount = 5 }: { viewMode
 export function ExpensesPage() {
   const toast = useToast();
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const [searchParams] = useSearchParams();
+  const handledExpenseLinkRef = useRef<string | null>(null);
 
-  // RBAC: Check approval and admin permissions
+  // RBAC: Independent Expense Approval permission check (expense approver != leave/attendance approver)
   const canApprove = useMemo(() => {
+    const perms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
+    const denied =
+      !isSuperAdmin &&
+      (perms.includes("deny:hrms.expenses.approve") ||
+        perms.includes("block:hrms.expenses.approve") ||
+        perms.includes("deny:hrms.expense.approve") ||
+        perms.includes("deny:hrms.approve") ||
+        perms.includes("block:hrms.approve") ||
+        perms.includes("deny:hrms.expenses") ||
+        perms.includes("block:hrms.expenses"));
+    if (denied) return false;
+
     const rawRole = (profile as { role?: string | { name?: string } } | null)?.role;
     const roleUpper = (typeof rawRole === "string" ? rawRole : rawRole?.name || "").toUpperCase();
+    const rolesLower = Array.isArray(profile?.roles)
+      ? profile.roles.map((r: any) => String(r?.name || r || "").toLowerCase())
+      : [];
     return Boolean(
       isSuperAdmin ||
       roleUpper === "ADMIN" ||
       roleUpper === "MANAGER" ||
-      roleUpper === "HR" ||
+      roleUpper === "DEPARTMENT_MANAGER" ||
+      rolesLower.includes("department_manager") ||
+      Boolean(profile?.hrms_is_manager) ||
       hasPermission?.("*") ||
       hasPermission?.("hrms.manage") ||
+      hasPermission?.("hrms.expenses.approve") ||
+      hasPermission?.("hrms.expense.approve") ||
       hasPermission?.("hrms.approve") ||
       hasPermission?.("hrms:admin") ||
       hasPermission?.("hrms:approval") ||
       hasPermission?.("hrms:approve") ||
-      hasPermission?.("hrms.expense.approve") ||
       (profile?.username && (profile.username.toLowerCase() === "admin" || profile.username.toLowerCase().startsWith("admin")))
     );
   }, [isSuperAdmin, hasPermission, profile]);
@@ -149,6 +172,13 @@ export function ExpensesPage() {
   // Expense List State
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
   // Filter Bar State
@@ -226,6 +256,36 @@ export function ExpensesPage() {
     }
   }, [canApprove, viewMode]);
 
+  // Deep-link support for /hrms/expenses?expense_id=<uuid> from notification bell
+  useEffect(() => {
+    const targetExpenseId = searchParams.get("expense_id")?.trim();
+    if (!targetExpenseId) {
+      handledExpenseLinkRef.current = null;
+      return;
+    }
+    if (handledExpenseLinkRef.current === targetExpenseId) {
+      return;
+    }
+    handledExpenseLinkRef.current = targetExpenseId;
+
+    let cancelled = false;
+    apiGet<ExpenseItem>(`/hrms/expenses/${targetExpenseId}`)
+      .then((res) => {
+        if (cancelled || !res?.data) return;
+        const exp = res.data;
+        if (canApprove && profile?.id && exp.employee_id !== profile.id) {
+          setViewMode("approvals");
+        }
+        setDetailExpense(exp);
+      })
+      .catch(() => {
+        /* fallback gracefully to current list */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, canApprove, profile?.id]);
+
   // ---------------------------------------------------------------------------
   // Modal Handlers & Form Reset
   // ---------------------------------------------------------------------------
@@ -287,12 +347,43 @@ export function ExpensesPage() {
       if (!ext || !ALLOWED_RECEIPT_EXTENSIONS.includes(ext)) {
         errors.receipt = `Invalid file type. Allowed formats: ${ALLOWED_RECEIPT_EXTENSIONS.join(", ")}`;
       } else if (formReceiptFile.size > MAX_RECEIPT_SIZE_BYTES) {
-        errors.receipt = "File size exceeds the 50MB limit.";
+        errors.receipt = "File size exceeds the 10MB limit.";
       }
     }
 
     setFormValidationErrors(errors);
     return Object.keys(errors).length === 0;
+  };
+
+  // ---------------------------------------------------------------------------
+  // Authenticated Receipt Viewer (Private Storage)
+  // ---------------------------------------------------------------------------
+
+  const handleOpenReceipt = async (exp: ExpenseItem) => {
+    try {
+      const token = Auth.getAccessToken();
+      const res = await fetch(`${API_BASE}/hrms/expenses/${exp.id}/receipt`, {
+        method: "GET",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        let msg = `Unable to open receipt (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          msg = errJson.detail || errJson.message || msg;
+        } catch {
+          // keep fallback
+        }
+        toast(msg, "error");
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err: unknown) {
+      toast(errorMessage(err) || "Failed to load expense receipt.", "error");
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -365,59 +456,78 @@ export function ExpensesPage() {
   // Submit Draft from Table
   // ---------------------------------------------------------------------------
 
-  const handleSubmitDraft = async (exp: ExpenseItem) => {
-    if (!window.confirm(`Submit claim ${exp.expense_code} for approval?`)) return;
-    setIsLoading(true);
-    try {
-      await apiPost(`/hrms/expenses/${exp.id}/submit`);
-      toast(`Claim ${exp.expense_code} submitted for approval.`, "success");
-      await loadData();
-    } catch (err: unknown) {
-      toast(errorMessage(err) || "Failed to submit expense.", "error");
-    } finally {
-      setIsLoading(false);
-    }
+  const handleSubmitDraft = (exp: ExpenseItem) => {
+    setConfirmDialog({
+      title: "Submit Expense Claim",
+      message: `Submit claim ${exp.expense_code} for approval?`,
+      confirmLabel: "Submit",
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          await apiPost(`/hrms/expenses/${exp.id}/submit`);
+          toast(`Claim ${exp.expense_code} submitted for approval.`, "success");
+          await loadData();
+        } catch (err: unknown) {
+          toast(errorMessage(err) || "Failed to submit expense.", "error");
+        } finally {
+          setIsLoading(false);
+        }
+      },
+    });
   };
 
   // ---------------------------------------------------------------------------
   // Delete Draft
   // ---------------------------------------------------------------------------
 
-  const handleDeleteDraft = async (exp: ExpenseItem) => {
-    if (!window.confirm(`Are you sure you want to delete draft claim ${exp.expense_code}?`)) return;
-    setIsLoading(true);
-    try {
-      await apiDelete(`/hrms/expenses/${exp.id}`);
-      toast(`Draft claim ${exp.expense_code} deleted successfully.`, "success");
-      await loadData();
-    } catch (err: unknown) {
-      toast(errorMessage(err) || "Failed to delete expense draft.", "error");
-    } finally {
-      setIsLoading(false);
-    }
+  const handleDeleteDraft = (exp: ExpenseItem) => {
+    setConfirmDialog({
+      title: "Delete Draft Claim",
+      message: `Are you sure you want to delete draft claim ${exp.expense_code}?`,
+      confirmLabel: "Delete",
+      danger: true,
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          await apiDelete(`/hrms/expenses/${exp.id}`);
+          toast(`Draft claim ${exp.expense_code} deleted successfully.`, "success");
+          await loadData();
+        } catch (err: unknown) {
+          toast(errorMessage(err) || "Failed to delete expense draft.", "error");
+        } finally {
+          setIsLoading(false);
+        }
+      },
+    });
   };
 
   // ---------------------------------------------------------------------------
   // Approve Expense
   // ---------------------------------------------------------------------------
 
-  const handleApproveExpense = async (exp: ExpenseItem) => {
+  const handleApproveExpense = (exp: ExpenseItem) => {
     if (exp.employee_id === profile?.id) {
       toast("Self-approval is not permitted.", "error");
       return;
     }
-    if (!window.confirm(`Approve claim ${exp.expense_code} for ₹${exp.amount.toFixed(2)}?`)) return;
-    setIsLoading(true);
-    try {
-      await apiPost(`/hrms/expenses/${exp.id}/approve`);
-      toast(`Claim ${exp.expense_code} approved successfully.`, "success");
-      if (detailExpense?.id === exp.id) setDetailExpense(null);
-      await loadData();
-    } catch (err: unknown) {
-      toast(errorMessage(err) || "Failed to approve expense claim.", "error");
-    } finally {
-      setIsLoading(false);
-    }
+    setConfirmDialog({
+      title: "Approve Expense Claim",
+      message: `Approve claim ${exp.expense_code} for ₹${exp.amount.toFixed(2)}?`,
+      confirmLabel: "Approve",
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          await apiPost(`/hrms/expenses/${exp.id}/approve`);
+          toast(`Claim ${exp.expense_code} approved successfully.`, "success");
+          if (detailExpense?.id === exp.id) setDetailExpense(null);
+          await loadData();
+        } catch (err: unknown) {
+          toast(errorMessage(err) || "Failed to approve expense claim.", "error");
+        } finally {
+          setIsLoading(false);
+        }
+      },
+    });
   };
 
   // ---------------------------------------------------------------------------
@@ -922,17 +1032,16 @@ export function ExpensesPage() {
                       {/* Receipt */}
                       <td>
                         {exp.receipt_url ? (
-                          <a
-                            href={exp.receipt_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReceipt(exp)}
                             className="hrms-btn-action"
                             style={{ color: "var(--color-primary, #0061f2)", textDecoration: "none" }}
                             title={exp.receipt_filename || "View receipt"}
                           >
                             <IconReceipt style={{ width: "13px", height: "13px" }} />
                             Receipt
-                          </a>
+                          </button>
                         ) : (
                           <span style={{ color: "var(--color-muted, #94a3b8)", fontSize: "12px" }}>
                             —
@@ -1553,16 +1662,15 @@ export function ExpensesPage() {
                   </div>
                   {detailExpense.receipt_url ? (
                     <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                      <a
-                        href={detailExpense.receipt_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => handleOpenReceipt(detailExpense)}
                         className="btn btn-outline"
                         style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "13px" }}
                       >
                         <IconReceipt style={{ width: "14px", height: "14px" }} />
                         Open Receipt Attachment
-                      </a>
+                      </button>
                       <span style={{ fontSize: "12px", color: "#64748b" }}>
                         ({detailExpense.receipt_filename || "receipt"})
                       </span>
@@ -1675,6 +1783,20 @@ export function ExpensesPage() {
             </div>
           </div>
         )}
+
+        <ConfirmModal
+          open={Boolean(confirmDialog)}
+          title={confirmDialog?.title}
+          message={confirmDialog?.message ?? ""}
+          confirmLabel={confirmDialog?.confirmLabel}
+          danger={confirmDialog?.danger}
+          onCancel={() => setConfirmDialog(null)}
+          onConfirm={() => {
+            const action = confirmDialog?.onConfirm;
+            setConfirmDialog(null);
+            if (action) void action();
+          }}
+        />
       </main>
     </AppShell>
   );

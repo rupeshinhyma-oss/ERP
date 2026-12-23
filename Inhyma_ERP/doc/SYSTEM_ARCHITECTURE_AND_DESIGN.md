@@ -130,7 +130,7 @@ flowchart TD
 
 ### 2.8 Database-Driven Workflow Rules Engine (`app_workflow_rules`)
 - Universal status transition framework replacing hardcoded status graphs.
-- Enforces role-based permissions (`purchase.local.status`, `purchase.import.status`, `proforma.status`) before permitting entity state mutations.
+- Enforces role-based permissions (`purchase.local.status`, `purchase.import.status`, `proforma.status`) alongside granular module stage gates (`proforma.{approve,confirm,cancel,manage}`, `saleorder.{confirm,approve,accounts,warehouse,cancel,manage}`) before permitting entity state mutations.
 
 ### 2.9 Federated Authentication, Central Verification & Password Synchronization
 - **Central Session Routing & Graceful Login:** Spoke login authenticates locally and simultaneously establishes an ecosystem session with `ERP_Main`. If a user is not authorized for Inhyma, they are redirected automatically to their assigned spoke or to the Central Control Plane. If a recent password change hasn't synced locally, the verified central session completes authentication via SSO handover.
@@ -230,10 +230,10 @@ Inhyma_ERP/
 │   │   ├── events/               # WebSocket connection manager & broadcast
 │   │   ├── feed/                 # Internal broadcast announcements & 1-to-1 employee messaging
 │   │   ├── hrms/                 # Attendance, Leave, Assets, Expenses, Site Visits, Payroll & RBAC
-│   │   ├── rbac/                 # Departments & Permissions (super_admin + user system roles)
+│   │   ├── rbac/                 # Departments & Permissions (super_admin + user + technician system roles)
 │   │   └── users/                # Unified employee & user directory + ERP_Main identity sync
-│   ├── alembic/                  # Database migrations (single-head invariant, head z7e8f9a0b1c2)
-│   ├── scripts/                  # Idempotent bootstrap seed.py (306 permissions, 2 system roles) & maintenance utilities
+│   ├── alembic/                  # Database migrations (single-head invariant, head z9t8d9e0f1a2)
+│   ├── scripts/                  # Idempotent bootstrap seed.py (420 unique bootstrap permissions / 425 entries, 3 system roles) & maintenance utilities
 │   └── tests/                    # SQLite-isolated backend test suites (conftest.py live-DB guard)
 ├── frontend/
 │   ├── src/
@@ -261,13 +261,13 @@ To achieve complete decoupling between infrastructure routing and organizational
    - The backend instance identifier `ERP_INSTANCE_ID = "erp-01"` is defined in [`backend/app/core/config.py`](file:///c:/Users/Inhyma%20Solutions/OneDrive/Desktop/ERP/Inhyma_ERP/backend/app/core/config.py).
    - Used for inter-ERP service-to-service authentication, health reporting, and identity sync across the ecosystem.
 
-2. **Public Branding Contract (`GET /organizations/public`):**
-   - Unauthenticated endpoint serving `{ company_name, legal_name, logo_url, erp_id }`.
-   - Allows client applications, login pages, and browser tab titles to resolve branding dynamically before authentication.
+2. **Public Branding Contract (`GET /organizations/public` & `/organizations/logo`):**
+   - Unauthenticated endpoint serving `{ company_name, legal_name, logo_url, logo_data, erp_id }` (`logo_url` and `logo_data` are `null` when no logo is configured or after **Remove Logo**).
+   - `GET /organizations/logo` streams DB-backed logo bytes (or returns `404` when absent); `POST /organizations/logo` and `DELETE /organizations/logo` (`organization.manage`) replace/clear `logo_data`/`logo_url` and clean up old branding files via `delete_stored_file`.
 
-3. **Dynamic Single Source of Truth (`ERP Settings -> Company Name`):**
-   - The human-facing brand name is never hardcoded in source files.
-   - All frontend components, document templates, and PDF renderers query `getCachedBrandName()`, which stays synchronized with the active record in the `organizations` database table.
+3. **Dynamic Single Source of Truth (`ERP Settings -> Company Name & Logo`):**
+   - The human-facing brand name and logo are never hardcoded in static public assets (`/logo.png`, `/favicon.svg` removed).
+   - Frontend components synchronize via `getCachedBrandName()`, `getCachedBrandLogo()`, `subscribeBrandLogo()`, and cross-tab `storage` events; when removed or unset, ERP Settings, sidebar header, login header, and browser tab favicon (`BLANK_FAVICON_URL`) render blank white cleanly, and **Change PNG Logo** preserves the prior logo until upload succeeds.
 
 ---
 
@@ -479,7 +479,7 @@ During Render/Docker container boot, `python server.py` executes a four-phase in
 2. **Schema Upgrade (`alembic upgrade heads`):**
    - Executes `alembic upgrade heads` (plural), upgrading all active branch heads to current state without terminating container execution on branch divergences.
 3. **Idempotent Bootstrap Seeding (`scripts.seed`):**
-   - Provisions strictly the 2 system roles (`super_admin` displayed as `Admin` and `user` displayed as `User`), all `306` permissions (granted 100% to `super_admin`), geography, and default super-admin credentials on fresh install only—never seeding hardcoded business departments.
+   - Provisions strictly the 3 system roles (`super_admin` displayed as `Admin`, `user` displayed as `User`, and `technician` displayed as `Technician`), all `503` unique active bootstrap permissions (`503` entries in `seed.py` through Migration `cc33dd44ee55` and HRMS/CRM redesign `548d603`, granted 100% to `super_admin` while stripping `EXCESSIVE_DEFAULT_USER_HRMS_CODES` from default `user`), geography, and default super-admin credentials on fresh install only—never seeding hardcoded business departments.
 4. **ASGI Process Launch (`uvicorn app.main:app`):**
    - Starts API server with DNS resilience and graceful shutdown signal handlers.
 
@@ -501,9 +501,10 @@ During Render/Docker container boot, `python server.py` executes a four-phase in
 1. **Dual-Layer In-Memory SQLite Pytest Guard (`backend/tests/conftest.py` + `app/database/engine.py`):**
    - `conftest.py` never calls `load_dotenv(..., override=True)`. Whenever `DATABASE_URL` is unset or targets `supabase.com` / `supabase.co` (unless `ALLOW_LIVE_DB_TESTS=1`), `conftest.py` forces `DATABASE_URL="sqlite+aiosqlite:///:memory:"` and `ENVIRONMENT="test"` before `app.core.config.settings` loads.
    - `get_engine()` in `app/database/engine.py` enforces a second hard runtime guard: whenever `pytest` is loaded in `sys.modules` (and `ALLOW_LIVE_DB_TESTS != "1"`), any `supabase.com` / `supabase.co` URL—even if loaded early from `.env`—is forcibly diverted to `sqlite+aiosqlite:///:memory:`.
-2. **Automatic Colleague Workstation QA Sweeper & Canonical 2-Role Bootstrap (`legacy_qa_guard.py`, `scripts/seed.py`, `z5c6d7e8f9a0`):**
+2. **Automatic Colleague Workstation QA Sweeper & Canonical 3-Role Bootstrap (`legacy_qa_guard.py`, `scripts/seed.py`, `z5c6d7e8f9a0`, `z2a3b4c5d6e7`):**
    - `app/core/legacy_qa_guard.py` (`purge_retired_qa_files()`) runs automatically on `pytest` startup and local FastAPI server startup to sweep and delete any lingering untracked/copied copies of all 45 retired synthetic-QA scripts and live-DB test modules on developer/colleague workstations after `git pull`, backed by idempotent DB cleanup migration `z5c6d7e8f9a0_purge_synthetic_pytest_artifacts.py`.
-   - `scripts/seed.py` seeds strictly two `is_system=True` roles (`super_admin` = `Admin` and `user` = `User`) and `306` granular permissions (`306/306` assigned to `super_admin`); all organizational departments are created dynamically by administrators (`is_system=False`).
+   - `scripts/seed.py` seeds strictly three `is_system=True` roles (`super_admin` = `Admin`, `user` = `User`, and `technician` = `Technician`) and `503` unique active bootstrap granular permissions (`503` entries in `BOOTSTRAP_PERMISSIONS` through Migration `cc33dd44ee55` + `548d603`, with savepoint-guarded idempotent grants in `rbac/repository.py`, `503` transient DB mapping in `core/exception_handlers.py`, and `{ idempotent: true }` client retries in `Rbac.tsx`); all other organizational departments are created dynamically by administrators (`is_system=False`). Across `/rbac` and `/users`, module cards align strictly with left-sidebar navigation sections (`NAV_PERMISSION_SECTIONS`), sort semantically (`sortModulePermissions`), and support live search filtering (`filterNavPermissionSections`).
+   - **Zero-Permission DB Isolation & Real-Time `PERMISSIONS_UPDATED` Sync (`auth/service.py`, `rbac/routes.py`, `users/routes.py`, `AppShell.tsx`, `HrmsRouteGuard`):** `verify_access_token()` never resurrects stale JWT `perms` or `"*"` claims for DB users holding `UserRole` or `UserPermission` rows when `live_permissions` is empty; RBAC/role mutations publish `PERMISSIONS_UPDATED` on `user:{id}`, while the frontend auto-saves Departments (`PUT /rbac/roles/{id}/permissions/bulk`) and User Overrides (`PUT /rbac/users/{id}/permissions/bulk`) without manual Save buttons and reacts immediately via WebSocket, HTTP `403`, focus, cross-tab `storage`, and 5s navigation sync.
 3. **HRMS Soft-Delete Non-Recreation (`app/hrms/service.py`, `app/hrms/leave_service.py`):**
    - `ensure_seeds()` checks total row counts (including soft-deleted records) across `HrmsLocation`, `HrmsLeaveType`, `HrmsExpenseCategory`, `HrmsHoliday`, and `HrmsLeavePlan` so user-deleted defaults never re-create on subsequent requests.
 
@@ -518,7 +519,7 @@ During Render/Docker container boot, `python server.py` executes a four-phase in
    - `BaseRepository._apply_dynamic_filters` inspects real SQLAlchemy columns (`self.model.__table__.columns`, avoiding Python `@property` descriptors such as `Product.is_active`) and bidirectionally translates `?status=active|inactive` and `?is_active=true|false` across `RecordStatus` tables (`products`, `banks`, `warehouses`, all 28 masters) and boolean `is_active` tables (`companies`, `suppliers`, `buyers`).
 3. **Active-Only Lookups, Matrices & Non-Destructive Shipment Planning:**
    - All 28 `app/masters/*/service.py` `/lookup` & `/dropdown` methods, cascading geography repositories (`CityRepository`, `DistrictRepository`), `ProductService.get_machine_spares_universal_view()`, `GET /api/v1/inventory/product-stock`, `GET /api/v1/inventory/product-reorder`, `PriceListRepository`, `ProductGallery.tsx`, `search_universal` (`/search`), and `?active_only=true` directory/HRMS endpoints filter strictly to active records.
-   - In **Shipment Planning** (`app/planning/repository.py`, `app/planning/service.py`, `Planning.tsx`), deactivating a linked `Product` dynamically hides its planning row and excludes it from `LINKED_LOOKUP` / `AGGREGATE` cells **without** deleting `PlanningRow` or `PlanningCell` records—re-activating the product restores the row and all saved cell values intact.
+   - *(Note on `Inhyma_ERP` `z6e7f8a9b0c1`:)* Shipment Planning UI (`Planning.tsx`, `types/planning.ts`), `/api/v1/planning` routes, and `planning.*` permissions were subsequently removed in `Inhyma_ERP`; only internal SQLAlchemy models remain referenced by `sales/service.py` (`/sales/planning-consignments`) and `trash/service.py`.
 4. **Frontend Shared Hooks & Historical / Cancellation Safety:**
    - `useLookup` (`includeInactive = false` default), `useSearchableLookup` (`src/lib/lookups.ts`), and `productSearchCache.ts` (`prefetchMasterProducts`, `fetchMasterProducts`) enforce both `?status=active` query parameters and client-side `isRecordActive` filtering, while edit forms retain `item.id === currentSelectedId` so historical selections display cleanly.
    - Single-record `GET /api/v1/.../{id}` endpoints remain unrestricted for historical orders/PDFs, and `StockService.find_product(..., require_active=False)` / `get_warehouse(..., require_active=False)` during order cancellation (`_release_stock`) allows reversing stock on historical orders even if a SKU or warehouse was deactivated afterwards.
@@ -538,10 +539,10 @@ During Render/Docker container boot, `python server.py` executes a four-phase in
 
 ## 19. Technical Tasks Lifecycle, Granular RBAC & Technician Wallet Auto-Sync Architecture
 
-1. **8-Permission Granular RBAC Matrix (`module="technicaltask"`, `page="technical-tasks"`):**
-   - Enforces independent action permissions across `technicaltask.view`, `technicaltask.create`, `technicaltask.update`, `technicaltask.approve`, `technicaltask.delete`, `technicaltask.export`, `technicaltask.bulk_action`, and `technicaltask.manage` (`seed.py` & `seed_technical_task_permissions.py`).
-   - Synchronized end-to-end across sidebar navigation (`nav.ts` gating both `/technical-task/list` and `/payments`), WebSocket subscriptions (`app/events/channels.py`), FastAPI route dependencies (`require_any_permission`), and React button/action visibility (`TechnicalTasksPage.tsx`, `TechnicalTaskDetailPage.tsx`, `PaymentsPage.tsx`).
-   - Non-master viewers holding `technicaltask.*` permissions seamlessly populate dropdowns via authenticated `/masters/cities/lookup`, `/masters/technicians/lookup`, and `/masters/call-types/lookup` fallbacks (`Depends(get_current_user)`).
+1. **Separated Independent & Granular Multi-Module RBAC (`w0b1c2d3e4f5`, `x1c2d3e4f5a6`, `y1d2e3f4a5b6`, `z4c5d6e7f8a9`, `z5d6e7f8a9b0`, `z6e7f8a9b0c1`, `z7f8a9b0c1d2`, `z8a9b0c1d2e3`):**
+   - Enforces completely independent RBAC modules across **Technical Tasks** (`16` permissions: `technicaltask.{view,pending.view,approved.view,completed.view,cancel.view,create,bulk_action,action.view,call_logs.view,approve,complete,cancel,reopen,update,delete,manage}`), **Payments** (`9` permissions: `payment.{view,pending.view,completed.view,create,delete,action.view,details.view,update,manage}`), **Technician Gatepass & Wallet Management** (`20` permissions: `technician_operations.{view,gatepasses.view,gatepass.create,gatepass.return,gatepass.draft_so,gatepass.create_so,gatepass.link_so,gatepass.print,gatepass.details,wallets.view,wallet.create,wallet.balances.view,wallet.collect,wallet.handover,wallet.expense,warranty.view,warranty.create,warranty.validate,update,manage}` — removing redundant `technician_operations.create`), and **Companies** (`11` permissions: `company.{view,quick_add,create,update,delete,export,import,bulk_action,grade_edit,potential_edit,manage}`, strictly isolated from `supplier.*`), while removing the unused **Shipment Planning** UI, router, and `9` `planning.*` permissions (`z6e7f8a9b0c1`). Internal cross-module sync/lookups continue functioning without requiring sibling module UI permissions.
+   - Synchronized end-to-end across sidebar navigation (`nav.ts`), WebSocket subscriptions (`app/events/channels.py`), FastAPI route dependencies (`require_any_permission`), and React tab/header/menu visibility (`TechnicalTasksPage.tsx`, `TechnicalTaskDetailPage.tsx`, `PaymentsPage.tsx`, `TechnicianOperationsPage.tsx`).
+   - Technician dropdowns resolve active Users assigned to the fixed `Technician` `SYSTEM` department via `GET /api/v1/rbac/technicians/lookup` (`Depends(get_current_user)`), alongside `/masters/cities/lookup` and `/masters/call-types/lookup`.
 2. **Sequential `task_number`, Call Logs & Immutable Lifecycle Logs (`z6d7e8f9a0b1`):**
    - `technical_tasks.task_number` (`INTEGER`, indexed) assigns sequential human-readable ticket numbers (`#1`, `#2`, ...) resolved interchangeably with UUIDs via `TechnicalTaskRepository.resolve_task()`.
    - `technical_task_logs` records an immutable lifecycle audit trail (`Create Technical Task`, `Approve Technical Task`, `Complete Technical Task`, `Cancel Technical Task`, `Reopen Technical Task`, `Record Task Payment`, `Update Technical Task`) surfaced alongside technician `Telecall` / `Physical Visit` call logs on `/technical-task/detail/:id`.
@@ -569,13 +570,65 @@ During Render/Docker container boot, `python server.py` executes a four-phase in
 
 ---
 
-## 21. Financial Planning Report (Live 3-Module Stage Aggregation + Persistent Overlay `z8f9a0b1c2d3`) & Cargo Overview
+## 21. Financial Planning Report (Live 3-Module Stage Aggregation `z8f9a0b1c2d3`) & Cargo Overview (`z9a0b1c2d3e4`)
 
-1. **Sidebar Registration & Unique Vector Iconography (`nav.ts`, `App.tsx`, `permissionLabels.ts`):**
-   - Registered **`Financial Planning Report`** (`key: "reports-financial-planning"`, `/reports/financial-planning`, aliases `/financial-planning-report`, `/financial-planning-report/list`, `/finance-planning-report/list`, `barChart` icon) and **`Cargo Overview`** (`key: "reports-cargo-overview"`, `/reports/cargo-overview`, alias `/cargo-overview`, `anchor` icon) under the **`REPORTS`** sidebar section gated by `permission: "report.view"`, preserving global top-level icon uniqueness (`NavIconsUniqueness.test.tsx`).
+1. **Sidebar Registration & Granular `REPORTS` RBAC (`nav.ts`, `App.tsx`, `permissionLabels.ts`, Migrations `z9w1a2b3c4d5`–`c2c3d4e5f6a7`):**
+   - Replaced legacy `report.view` (`Reports & Analytics`) with isolated module permission sets ordered strictly matching the left sidebar: **Re-Order** (`reorder.*`, 3 perms), **Stock Transactions** (`stock_transactions.*`, 3 perms), **Deleted Orders** (`deleted_orders.*`, 4 perms), **General Reports** (`general_reports.*`, 4 perms with strict tab isolation), **Financial Planning Report** (`financial_planning.*`, 7 perms: `.view` shows `Pending`, `.cleared.view` gates `Cleared`, plus `.export`, `.update_terms`, `.record_payment`, `.attach_invoice`, `.manage`), and **Cargo Overview** (`cargo_overview.*`, 9 perms including `.export`, with backend section redaction, CSV masking, and guarded `/detail/:key` routes), preserving global top-level icon uniqueness (`NavIconsUniqueness.test.tsx`).
 2. **Live Source-Stage Projection + Persistent Overlay Pattern (`app/financial_planning/*`, Migration `z8f9a0b1c2d3`):**
    - Instead of duplicating transactional headers via brittle write-hooks, `FinancialPlanningService.list_report()` queries the three authoritative source tables live and merges persistent Finance mutations from `financial_planning_entries` by deterministic `entry_key`:
      - **Import Purchase (`import_purchases`):** `deleted_at IS NULL` and `lower(status) IN ('confirmed', 'received', 'closed')` -> emits `import_purchase:{id}:supplier` (`USD` `$` or `INR` `₹`) and paired `import_purchase:{id}:taxes` (`Total Taxes (INR)`, `INR` `₹`) when duty/stamp tax `> 0`.
      - **Local Purchase (`local_purchases`):** `deleted_at IS NULL` and `lower(status) IN ('confirmed', 'received', 'closed')` -> emits `local_purchase:{id}:supplier` (`INR` `₹`).
      - **Sales Process (`sales_orders`):** `deleted_at IS NULL` and normalized `status` in `{'acc_confirmed', 'account_confirmed', 'gatepass_created', 'dispatched', 'lr', 'lr_mandatory', 'completed', 'delivered'}` -> emits `sales_process:{id}:client` (`Customer`, `INR` `₹` default or `USD` `$`).
-   - Guarantees instant visibility whenever any order reaches its confirmed / `Acc. Confirmed` stage, automatic exclusion if cancelled or soft-deleted, **Indian Rupees (`₹` / `INR`)** default currency across all 6 KPI cards and 10 table columns (zero `UGX`), and durable PostgreSQL persistence for payment terms, due dates, attachments, and multi-installment `payments_history` settlements.
+   - Guarantees instant visibility whenever any order reaches its confirmed / `Acc. Confirmed` stage, automatic exclusion if cancelled or soft-deleted, **Indian Rupees (`₹` / `INR`)** default currency alongside **USD (`$`)** with live daily FX conversion (`get_usd_to_inr_rate()` in `app/common/currency.py`, `compute_financial_planning_kpis()`, `fp-fx-rate-badge` showing `1 USD = ₹ <rate>`, and combined INR & USD KPI totals across all filtered rows), and durable PostgreSQL persistence for payment terms, due dates, attachments, and multi-installment `payments_history` settlements.
+3. **Cargo Overview Unified Architecture (`app/cargo_overview/*`, Migration `z9a0b1c2d3e4`, `CargoOverviewPage.tsx`):**
+   - **Persistent Table + Pluggable Extractor:** `cargo_overviews` stores per-consignment document uploads (22 slots in `cargo-overview` Supabase Storage / `uploads/private/cargo_overview`), 12 Yes/No shipment checklist states, `cargo_remarks`, ETD/ETA/Expected Arrival dates, forwarder/clearing-agent metadata, and Finance/Product overlays, while `CargoDataExtractor` (`extractor.py`) provides a clean adapter boundary to merge upstream module data.
+   - **Unified List & Detail UI + Granular RBAC:** Features standardized `.btn-filter-toggle` / `.btn-imp-exp` header actions, filter-above-table panel (`DateRangePicker` ranges + Warehouse + Stage + Forwarder + Clearing Agent), dynamic Warehouse tabs, List-to-Detail navigation (`Overview — <key>`), and 9 granular `cargo_overview.*` section/action/export permissions (`seed.py`, `permissionLabels.ts`, Migration `c2c3d4e5f6a7`) with backend payload redaction and reactive `useAuth()`.
+
+---
+
+## 22. Feed Remediation (`v9a0b1c2d3e4`), Canonical 1:1 Direct Messages & HRMS Attendance Regularization Self-Approval
+
+1. **Feed RBAC & Dynamic Department Privacy (`app/feed/rbac.py`, `v9a0b1c2d3e4`):**
+   - `load_explicit_feed_denies()` and `evaluate_feed_permission()` enforce `feed.view`, `feed.create`, and `feed.manage` across all 23 Feed endpoints with strict `deny:feed.*` / `block:feed.*` DB override precedence.
+   - `feed_post_recipients.is_explicit` distinguishes explicit individual recipients from historical department-snapshot rows so transferring out of a department revokes access to department-targeted posts (`is_explicit = FALSE`) while preserving explicit individual shares (`is_explicit = TRUE`).
+2. **Canonical 1:1 Direct Messaging (`feed_conversations`, `FeedDirectMessages.tsx`):**
+   - `participant_low_id` / `participant_high_id` with partial unique index `uq_feed_conversations_active_pair` ensures a single canonical 1:1 DM thread per active user pair, paired with participant-only isolation, batched notification fanout, and soft-delete notification privacy.
+3. **HRMS Attendance Regularization Self-Approval (`app/hrms/rbac.py`):**
+   - `verify_approval_authorization()` authorizes Admin/Super Admin and explicitly permitted HRMS approvers (`hrms.approve`, `hrms.manage`, `hrms:approval`, `hrms.attendance.approve`, unless explicitly denied) to self-approve/self-reject their own one-day attendance regularization (`can_self_regularize`), while continuing to block self-approval on Leave, Expenses, and Payroll.
+
+---
+
+## 23. Unified Ghost / Shimmer Loading Architecture & Peer Federation Credentials
+
+1. **Reusable Ghost Loading Primitives (`frontend/src/components/Skeleton.tsx`):**
+   - Both `Inhyma_ERP` and `Yinglima_ERP` share a modular `Skeleton.tsx` primitive suite (`TableSkeletonRows`, `CardGridSkeleton`, `DetailSkeleton`, `InlineListSkeleton`, `InlineTextSkeleton`) built atop global CSS shimmer animations (`.skeleton-line`, `.skeleton-box`, `.skeleton-circle`, `.skeleton-badge` in `styles/style.css`), covering 42 data-fetching views, modals, drawers, Kanban boards, PDF viewers, and async dropdowns while keeping empty-state `data-testid` assertions cleanly gated behind `!loading`.
+2. **Peer Inter-ERP Service Authentication, Multi-Credential Fallback, Direct Cookie Binding & 1-Year Refresh Tokens (`app/federation/erp_main_client.py`, `app/auth/{routes,schemas}.py`, `app/core/config.py`, `frontend/src/pages/Login.tsx`, `frontend/src/lib/{ssoBridge,ecosystemSession,api}.ts`):**
+   - Configured `PEER_SERVICE_CREDENTIALS` alongside `PEER_ERP_ENDPOINTS` for incoming cross-ERP sync webhooks, while outbound calls to `ERP_Main` route through `send_to_erp_main()` trying `ERP_MAIN_SERVICE_CREDENTIAL`, `ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS`, and `FEDERATION_SERVICE_CREDENTIAL` in order and caching the accepted credential.
+   - Explicit `ERP_Main` refusals raise `EcosystemSessionRejected` (`HTTP 401` with exact diagnostic reason on `POST /auth/sso-handover`, rendered once without retry and keeping the central cookie), distinct from transient `EcosystemSessionUnavailable` (`HTTP 503`); spoke refresh tokens default to 1 year (`REFRESH_TOKEN_EXPIRE_DAYS=365`).
+   - On direct password login, `POST /auth/login` returns `central_exchange_code` and `central_email` when `ERP_Main` opened the central session, enabling `Login.tsx` -> `bindCentralSessionWithExchangeCode()` to bind ERP_Main's HttpOnly cookie via `POST /global/ecosystem-session/exchange` (`bind_only: true`, zero password re-check); `rememberSignOutReason()` (`lib/api.ts`) persists forced `401` sign-out notices in `sessionStorage["ihm_login_notice"]`.
+   - **Phone Number Login & Central Sync (`app/users/{phone,repository,service}.py`, `internal_users.py`, `Login.tsx`):** `UserRepository.get_by_identifier` and `phone_exists` normalize whitespace/punctuation via `app/users/phone.py` for unambiguous phone-number authentication across `+91` / digit formats; `POST /api/v1/internal/users/provision` persists `phone` from `ERP_Main` access grants on both new and existing users; and `Login.tsx` passes phone numbers unmodified to central fallback checks instead of appending `@example.com`.
+   - **Location-Based HRMS Visibility & Batch/Mobile Hardening (`z9z6f7a8b9c0`, `hrms/rbac.py`, `auth/routes.py`, `nameResolver.ts`, `70ec670`):** `hrms_locations.allowed_hrms_modules` and `resolve_hrms_visibility_for_profile()` expose `hrms_effective_modules` and `hrms_assigned_location_ids` on `ProfileResponse`, `createMasterBatchFetcher` (`nameResolver.ts`) deduplicates master name resolution across table pages, and `mob-fix-*` media queries clamp `.main-column` width at `<= 640px` across 6 high-density pages (`Companies`, `Products`, `Users`, `Organization`, `TechnicianOperations`, `ImportPurchase`).
+
+---
+
+## 24. Feed Private Media/Voice Notes (`z9z5e6f7a8b9`), Enterprise Tasks History & Kanban Hardening (`z9z4d5e6f7a8`), Waves 1–6 Security & Eager Route Transitions
+
+1. **Feed Private Voice Notes & Attachments (`feed_media`, Migration `z9z5e6f7a8b9`, `media_validation.py`, `VoiceNoteRecorder.tsx`, `FeedMediaGallery.tsx`):**
+   - Stores private announcement (`POST`) and direct-chat (`DM`) attachments (`<= 15 MB`) and voice notes (`<= 10 MB`, `<= 3600s`, max `10` per item) with `ck_feed_media_single_parent` integrity, strict magic-byte/MIME/extension/XSS/SVG validation, authenticated `200`/`206`/`416` byte-range streaming (`Content-Encoding: identity`, `CSP: sandbox`), MP4 codec priority, WebM `Infinity` duration probing, and multi-replay playback.
+2. **Enterprise Tasks Assignment History (`z9z4d5e6f7a8`), Shared `PutTaskOnHoldModal` & `PENDING_APPROVAL` Retirement:**
+   - `task_assignment_history` preserves immutable reassignment audit history across tasks and recurring schedules with strict assignee-change authorization and sanitized read-only previous-assignee views.
+   - Kanban **On Hold** drops and `TaskDrawer` reuse `PutTaskOnHoldModal.tsx` (inline validation, optional `hold_until`, error retry, single-submit guard), and `PENDING_APPROVAL` is retired from active creation, transitions, and bulk status actions (routing reviews through `In Review` / `REVIEW` while preserving historical rows).
+3. **Waves 1–6 Hardening & Eager SPA Routing (`security_headers.py`, `backup_routes.py`, `App.tsx`, `ecosystemSession.ts`):**
+   - `SecurityHeadersMiddleware` emits `Content-Security-Policy` (supporting `blob:` audio/image playback) and HTTPS `Strict-Transport-Security`; `/api/v1/system/backups` enforces `system.view`/`system.manage`, off-event-loop `asyncio.to_thread` dumps, and path-traversal checks.
+   - `App.tsx` uses direct eager page imports (eliminating full-viewport `Suspense` `"Loading…"` flashes on sidebar navigation), and `ecosystemSession.ts` caches unauthorized/terminal central session IDs, deduplicates concurrent `verifyCentralEcosystemSession()` calls per `session_id` via `inflightVerify`, and guards local standalone prefixes (`ihm-sess-*`, `ylm-sess-*`, `loc-*`, `local-*`) to eliminate repeated `401`/`404` console polling.
+
+---
+
+## 25. Streamlined Settings/Users/Positions RBAC (`5a5ce30`, `96b93b7`) & HRMS/CRM/Feed/Tasks Redesign (`548d603`)
+
+1. **Streamlined User, Position, Departments & 23 Masters (`d3d4e5f6a7b8`–`cc33dd44ee55`):**
+   - Retired `reporting.*` (`aa11bb22cc33`), `user.create` (`d3d4e5f6a7b8`), `position.{update,delete}` (`e4e5f6a7b8c9`), and `roles_permissions.bulk_action` (`f5f6a7b8c9d0`), added `user.manage` (`bb22cc33dd44`) and `<module>.manage` (`cc33dd44ee55`) across all 23 `SETTINGS — MASTERS` modules, and kept master `/lookup` endpoints authenticated without view-perm friction.
+2. **HRMS Self-Service vs Approvals/Config & Profile Authoritative Flags (`548d603`):**
+   - Split HRMS permissions into employee self-service (`*.own_view`), module access/configurations (`hrms.{attendance,leave,expenses,payroll,site_visits}` & `.configure`/`.manage`), independent approvals (`hrms.{attendance,leave,expenses}.approve`), and setup (`hrms.setup.{view,manage}`), enforcing `EXCESSIVE_DEFAULT_USER_HRMS_CODES` stripping on `user` role and surfacing `hrms_is_manager`, `hrms_has_assigned_site_visits`, and `crm_is_active_salesperson` on `ProfileResponse`.
+3. **CRM Active Salesperson Access & Universal Feed / Tasks Access (`allowActiveSalesperson`, `require_task_action`):**
+   - Grants active `CrmSalespersonConfig` users Lead/Pipeline access (`allowActiveSalesperson`), exposes universal `/feed` & `/tasks` sidebar access while preserving explicit `deny:`/`block:` overrides and read-only `task.{department_view,all_view}` isolation, and documents universal access in `Rbac.tsx` guidance banners (`feed-permission-guidance-banner`, `task-permission-guidance-banner`).

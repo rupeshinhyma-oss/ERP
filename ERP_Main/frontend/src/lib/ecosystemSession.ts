@@ -19,6 +19,7 @@ export interface EcosystemSessionData {
   expires_at?: string;
   revoked_at?: string | null;
   active?: boolean;
+  exchange_code?: string;
 }
 
 const COOKIE_NAME = "ihm_ecosystem_session";
@@ -105,6 +106,10 @@ function setCookieEverywhere(name: string, value: string, maxAgeSeconds: number)
 export function getRawEcosystemCookie(): EcosystemSessionData | null {
   if (typeof document === "undefined") return null;
   try {
+    const stored = typeof localStorage !== "undefined" ? localStorage.getItem(LOCAL_STORAGE_KEY) : null;
+    if (stored) {
+      return JSON.parse(stored);
+    }
     const match = document.cookie
       .split("; ")
       .find((row) => row.startsWith(`${COOKIE_NAME}=`));
@@ -113,10 +118,6 @@ export function getRawEcosystemCookie(): EcosystemSessionData | null {
       if (val) {
         return JSON.parse(decodeURIComponent(val));
       }
-    }
-    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (stored) {
-      return JSON.parse(stored);
     }
   } catch {
     /* ignore parsing errors */
@@ -127,12 +128,13 @@ export function getRawEcosystemCookie(): EcosystemSessionData | null {
 export function isExplicitlyLoggedOut(currentSessionId?: string): boolean {
   if (typeof window === "undefined") return false;
 
-  // 1. If an incoming SSO handover ticket is in the URL, this is an explicit cross-ERP login or switch!
+  // 1. If an incoming SSO handover ticket is in the URL (hash fragment or legacy query), this is an explicit cross-ERP login or switch!
   // Any prior logout in this tab or cookie is superseded.
-  if (typeof window !== "undefined" && window.location.search) {
+  if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
     try {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
       const params = new URLSearchParams(window.location.search);
-      if (params.has("sso_handover")) {
+      if (hashParams.has("sso_handover") || params.has("sso_handover")) {
         if (typeof sessionStorage !== "undefined") {
           sessionStorage.removeItem("ihm_explicit_logout");
         }
@@ -212,9 +214,13 @@ export function setEcosystemCookie(session: EcosystemSessionData): void {
     // Completely clear any prior explicit logout flag across all domain permutations
     clearCookieEverywhere(LOGOUT_COOKIE_NAME);
 
-    const serialized = encodeURIComponent(JSON.stringify(session));
+    // BUG-003: Never expose raw session_id or exchange_code in browser-readable document.cookie.
+    // Server binds the real session via HttpOnly cookie; document.cookie carries non-sensitive UI metadata only.
+    const { session_id: _omitSid, exchange_code: _omitCode, ...publicCookieMeta } = session;
+    const serialized = encodeURIComponent(JSON.stringify(publicCookieMeta));
     setCookieEverywhere(COOKIE_NAME, serialized, 604800);
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(session));
+    const { exchange_code: _omitStoredCode, ...storedSession } = session;
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(storedSession));
   } catch (err) {
     console.warn("Could not write ecosystem session cookie:", err);
   }
@@ -287,6 +293,34 @@ export function broadcastEcosystemEvent(event: { type: "LOGIN" | "LOGOUT"; sessi
 /* Central API Interaction                                            */
 /* ------------------------------------------------------------------ */
 
+/** True when the token's own `exp` has passed (unreadable tokens count as expired). */
+function _tokenExpired(token: string): boolean {
+  try {
+    const part = token.split(".")[1];
+    const exp = Number(JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")))?.exp);
+    return !Number.isFinite(exp) || exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
+
+function _centralAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    if (typeof localStorage !== "undefined") {
+      const tok = localStorage.getItem("erp_main_access_token") || localStorage.getItem("access_token");
+      // A token that ran out (30 minutes) is left off: the session cookie alone proves the session, and a stale
+      // token in the header only earned a 401 on every background check.
+      if (tok && !_tokenExpired(tok)) {
+        headers.Authorization = `Bearer ${tok}`;
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return headers;
+}
+
 /**
  * Centrally registers or syncs an ecosystem session with ERP_Main.
  */
@@ -301,7 +335,8 @@ export async function establishCentralEcosystemSession(params: {
   try {
     const res = await fetch(`${apiUrl}/establish`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: _centralAuthHeaders(),
+      credentials: "include",
       body: JSON.stringify(params),
     });
 
@@ -320,10 +355,23 @@ export async function establishCentralEcosystemSession(params: {
   return null;
 }
 
+type CentralCheck = { active: boolean; revoked?: boolean; session?: EcosystemSessionData };
+const inflightVerify = new Map<string, Promise<CentralCheck>>();
+
 /**
  * Validates whether an ecosystem session is currently active or revoked.
+ * Simultaneous callers (session watcher, SSO bridge, switcher) share ONE request per session id.
  */
-export async function verifyCentralEcosystemSession(sessionId: string): Promise<{ active: boolean; revoked?: boolean; session?: EcosystemSessionData }> {
+export function verifyCentralEcosystemSession(sessionId: string): Promise<CentralCheck> {
+  const pending = inflightVerify.get(sessionId);
+  if (pending) return pending;
+  const run = verifyCentralEcosystemSessionOnce(sessionId);
+  inflightVerify.set(sessionId, run);
+  run.finally(() => inflightVerify.delete(sessionId));
+  return run;
+}
+
+async function verifyCentralEcosystemSessionOnce(sessionId: string): Promise<CentralCheck> {
   const apiUrl = getCentralAuthApi();
   // Local standalone sessions (ihm-sess-*) are strictly internal to an ERP
   // and must NEVER be queried against ERP_Main or considered revoked.
@@ -337,7 +385,8 @@ export async function verifyCentralEcosystemSession(sessionId: string): Promise<
   try {
     const res = await fetch(`${apiUrl}/${sessionId}`, {
       method: "GET",
-      headers: { "Content-Type": "application/json" },
+      headers: _centralAuthHeaders(),
+      credentials: "include",
       signal: controller?.signal,
     });
 
@@ -378,6 +427,7 @@ export async function globalEcosystemLogout(sessionId?: string): Promise<void> {
       ? localStorage.getItem("erp_session_id") || localStorage.getItem("erp_main_session_id") || undefined
       : undefined);
 
+  const authHeaders = _centralAuthHeaders();
   clearEcosystemCookie(idToRevoke);
 
   // Notify all open tabs across same-host origins immediately (0ms perceived latency)
@@ -388,7 +438,8 @@ export async function globalEcosystemLogout(sessionId?: string): Promise<void> {
     try {
       await fetch(`${apiUrl}/${idToRevoke}/revoke`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders,
+        credentials: "include",
         keepalive: true,
       });
     } catch {

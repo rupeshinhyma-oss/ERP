@@ -43,7 +43,7 @@ async def _erp(c, key):
 @pytest.mark.asyncio
 async def test_signing_out_centrally_notifies_every_erp_with_an_active_membership(admin_client, client):
     y = await _erp(admin_client, "yinglima"); i = await _erp(admin_client, "inhyma"); await _erp(admin_client, "other")
-    uid = (await admin_client.post("/api/v1/global/users", json={"display_name": "U", "primary_email": "so@example.com"})).json()["data"]["id"]
+    uid = (await admin_client.post("/api/v1/global/users", json={"display_name": "U", "primary_email": "so@example.com", "phone": "+919000000005"})).json()["data"]["id"]
     await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": PW}})
     for e in (y, i):
         await admin_client.post(f"/api/v1/global/users/{uid}/provision", json={"erp_instance_id": e})
@@ -53,14 +53,14 @@ async def test_signing_out_centrally_notifies_every_erp_with_an_active_membershi
     assert r.status_code == 200
     notified = sorted(k for k, _, _ in _SpyAdapter.calls)
     assert notified == ["inhyma", "yinglima"], f"expected both ERPs notified, got {notified}"  # not 'other': no membership
-    after = (await client.get(f"/api/v1/global/ecosystem-session/{sid}")).json()["data"]
+    after = (await admin_client.get(f"/api/v1/global/ecosystem-session/{sid}")).json()["data"]
     assert after.get("active") is False
 
 
 @pytest.mark.asyncio
 async def test_a_suspended_membership_is_not_notified(admin_client, client):
     y = await _erp(admin_client, "yinglima")
-    uid = (await admin_client.post("/api/v1/global/users", json={"display_name": "U", "primary_email": "so2@example.com"})).json()["data"]["id"]
+    uid = (await admin_client.post("/api/v1/global/users", json={"display_name": "U", "primary_email": "so2@example.com", "phone": "+919000000006"})).json()["data"]["id"]
     await admin_client.patch(f"/api/v1/global/users/{uid}", json={"metadata": {"default_password": PW}})
     mem = (await admin_client.post(f"/api/v1/global/users/{uid}/provision", json={"erp_instance_id": y})).json()["data"]["id"]
     sid = (await client.post(EST, json={"email": "so2@example.com", "password": PW, "source_erp": "x"})).json()["data"]["session_id"]

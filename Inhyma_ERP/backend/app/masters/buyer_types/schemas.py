@@ -28,6 +28,16 @@ class BuyerTypeUpdate(BaseModel):
     status: RecordStatus | None = None
 
 
+class BuyerTypeLookupRead(BaseModel):
+    """Lightweight lookup projection, for the permission-free ``/lookup`` endpoint."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    code: str | None = None
+
+
 class BuyerTypeRead(BaseModel):
     """A buyer type, as returned by the API."""
 

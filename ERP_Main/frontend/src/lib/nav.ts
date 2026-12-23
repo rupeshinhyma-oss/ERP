@@ -48,7 +48,7 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "SETTINGS",
     items: [
-      { key: "settings-general", label: "System Settings", path: "/settings", icon: "settings", permission: "platform.system.manage" },
+      { key: "settings-general", label: "System Settings", path: "/settings", icon: "settings", permission: "platform.settings.view" },
     ],
   },
 ];

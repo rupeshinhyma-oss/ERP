@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integration.models import (
@@ -87,6 +87,11 @@ class IntegrationInboxRepository:
             select(IntegrationInboxEvent).where(IntegrationInboxEvent.event_id == event_id)
         )
         return result.scalar_one_or_none()
+
+    async def count_all(self) -> int:
+        """Return total count of inbox events via SQL COUNT(*) without materializing rows."""
+        result = await self.db.execute(select(func.count(IntegrationInboxEvent.id)))
+        return int(result.scalar_one() or 0)
 
     async def list_recent(
         self,
@@ -207,6 +212,13 @@ class IntegrationDeadLetterRepository:
             select(IntegrationDeadLetter).where(IntegrationDeadLetter.inbox_event_id == inbox_event_id)
         )
         return result.scalar_one_or_none()
+
+    async def count_unreplayed(self) -> int:
+        """Return count of unreplayed dead letters via SQL COUNT(*) without materializing rows."""
+        result = await self.db.execute(
+            select(func.count(IntegrationDeadLetter.id)).where(IntegrationDeadLetter.replayed_at.is_(None))
+        )
+        return int(result.scalar_one() or 0)
 
     async def list_unreplayed(self, *, limit: int = 100) -> list[IntegrationDeadLetter]:
         """List dead letters that have not yet been successfully replayed, most recent first."""

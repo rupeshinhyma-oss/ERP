@@ -1,14 +1,20 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { feedApi } from "@/lib/feedApi";
+import { feedApi, inferVoiceFileName } from "@/lib/feedApi";
 import { useToast } from "@/lib/toast";
 import { errorMessage } from "@/lib/api";
-import type {
-  EligibleDepartment,
-  EligibleRecipient,
-  FeedPostStatus,
+import { VoiceNoteRecorder } from "@/components/VoiceNoteRecorder";
+import { FEED_ATTACHMENT_ACCEPT, FeedMediaGallery } from "./FeedMediaGallery";
+import {
+  MAX_FEED_ATTACHMENT_BYTES,
+  MAX_FEED_MEDIA_PER_ITEM,
+  MAX_FEED_POST_CONTENT_LENGTH,
+  MAX_FEED_VOICE_BYTES,
+  type EligibleDepartment,
+  type FeedMediaItem,
+  type FeedPostStatus,
 } from "@/types/feed";
 
-type ComposerAudienceMode = "ALL" | "DEPARTMENTS" | "EMPLOYEES" | "COMBINED";
+type ComposerAudienceMode = "ALL" | "DEPARTMENTS";
 
 interface FeedComposerProps {
   currentUserName?: string;
@@ -34,16 +40,146 @@ export function FeedComposer({
   const [deptDropdownOpen, setDeptDropdownOpen] = useState(false);
   const deptContainerRef = useRef<HTMLDivElement>(null);
 
-  // Individual employee targeting state (real ERP workforce directory)
-  const [selectedRecipients, setSelectedRecipients] = useState<EligibleRecipient[]>([]);
-  const [empSearchQuery, setEmpSearchQuery] = useState("");
-  const [empSearchResults, setEmpSearchResults] = useState<EligibleRecipient[]>([]);
-  const [empSearching, setEmpSearching] = useState(false);
-  const [empDropdownOpen, setEmpDropdownOpen] = useState(false);
-  const empContainerRef = useRef<HTMLDivElement>(null);
+  // Media (Attachments & Voice Notes) state
+  const [stagedMedia, setStagedMedia] = useState<FeedMediaItem[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
 
   // Submission state
   const [submitting, setSubmitting] = useState(false);
+
+  const revokeAllPreviewUrls = () => {
+    const urls = Array.from(previewUrlsRef.current);
+    previewUrlsRef.current.clear();
+    if (urls.length === 0) return;
+    setTimeout(() => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    }, 250);
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeAllPreviewUrls();
+    };
+  }, []);
+
+  const stagedAttachments = useMemo(
+    () => stagedMedia.filter((m) => m.media_kind !== "VOICE_NOTE"),
+    [stagedMedia]
+  );
+  const stagedVoiceNotes = useMemo(
+    () => stagedMedia.filter((m) => m.media_kind === "VOICE_NOTE"),
+    [stagedMedia]
+  );
+
+  const handleAttachFiles = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files || []);
+    if (fileArray.length === 0) return;
+
+    if (stagedMedia.length + fileArray.length > MAX_FEED_MEDIA_PER_ITEM) {
+      showToast(
+        `You can attach at most ${MAX_FEED_MEDIA_PER_ITEM} files or voice notes per announcement.`,
+        "warning"
+      );
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setUploadingMedia(true);
+    try {
+      for (const file of fileArray) {
+        if (file.size > MAX_FEED_ATTACHMENT_BYTES) {
+          showToast(
+            `"${file.name}" exceeds the ${MAX_FEED_ATTACHMENT_BYTES / (1024 * 1024)} MB limit.`,
+            "warning"
+          );
+          continue;
+        }
+        const res = await feedApi.uploadMedia(file, {
+          scope: "POST",
+          media_kind: "ATTACHMENT",
+          fileName: file.name,
+        });
+        const uploaded = res.data;
+        let localUrl: string | undefined;
+        if (file.type.startsWith("image/") && !file.type.includes("svg") && typeof URL.createObjectURL === "function") {
+          localUrl = URL.createObjectURL(file);
+          previewUrlsRef.current.add(localUrl);
+        }
+        setStagedMedia((prev) => [...prev, { ...uploaded, local_preview_url: localUrl }]);
+      }
+    } catch (err) {
+      showToast(errorMessage(err) || "Failed to upload attachment.", "error");
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleVoiceRecordingComplete = async (blob: Blob, durationSeconds: number) => {
+    if (!blob || blob.size === 0) {
+      showToast("Voice recording is empty. Please record again.", "warning");
+      return;
+    }
+    if (blob.size > MAX_FEED_VOICE_BYTES) {
+      showToast(
+        `Voice note exceeds the ${MAX_FEED_VOICE_BYTES / (1024 * 1024)} MB limit.`,
+        "warning"
+      );
+      return;
+    }
+    if (stagedMedia.length >= MAX_FEED_MEDIA_PER_ITEM) {
+      showToast(
+        `You can attach at most ${MAX_FEED_MEDIA_PER_ITEM} files or voice notes per announcement.`,
+        "warning"
+      );
+      return;
+    }
+
+    setUploadingMedia(true);
+    try {
+      const fileName = inferVoiceFileName(blob.type);
+      const res = await feedApi.uploadMedia(blob, {
+        scope: "POST",
+        media_kind: "VOICE_NOTE",
+        fileName,
+        durationSeconds,
+      });
+      if (!res?.data?.id) {
+        throw new Error("Voice note upload returned an invalid response.");
+      }
+      let localUrl: string | undefined;
+      if (typeof URL.createObjectURL === "function") {
+        localUrl = URL.createObjectURL(blob);
+        previewUrlsRef.current.add(localUrl);
+      }
+      setStagedMedia((prev) => [...prev, { ...res.data, local_preview_url: localUrl }]);
+      setShowVoiceRecorder(false);
+    } catch (err) {
+      showToast(errorMessage(err) || "Failed to upload voice note.", "error");
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleRemoveStagedMedia = async (item: FeedMediaItem) => {
+    setStagedMedia((prev) => prev.filter((m) => m.id !== item.id));
+    if (item.local_preview_url) {
+      URL.revokeObjectURL(item.local_preview_url);
+      previewUrlsRef.current.delete(item.local_preview_url);
+    }
+    if (typeof feedApi.deleteMedia === "function") {
+      try {
+        await feedApi.deleteMedia(item.id);
+      } catch {
+        // Non-fatal staged cleanup error
+      }
+    }
+  };
 
   // Fetch real ERP departments on mount
   useEffect(() => {
@@ -64,36 +200,7 @@ export function FeedComposer({
     };
   }, []);
 
-  // Debounced search for eligible individual ERP employees
-  useEffect(() => {
-    if (audienceMode === "ALL" || audienceMode === "DEPARTMENTS") {
-      setEmpDropdownOpen(false);
-      return;
-    }
-
-    let active = true;
-    const timer = setTimeout(async () => {
-      setEmpSearching(true);
-      try {
-        const res = await feedApi.getEligibleRecipients(empSearchQuery.trim());
-        if (active) {
-          setEmpSearchResults(res.data || []);
-          setEmpDropdownOpen(true);
-        }
-      } catch (err) {
-        if (active) setEmpSearchResults([]);
-      } finally {
-        if (active) setEmpSearching(false);
-      }
-    }, 200);
-
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [empSearchQuery, audienceMode]);
-
-  // Click outside listener for dropdowns
+  // Click outside listener for department dropdown
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (
@@ -101,12 +208,6 @@ export function FeedComposer({
         !deptContainerRef.current.contains(e.target as Node)
       ) {
         setDeptDropdownOpen(false);
-      }
-      if (
-        empContainerRef.current &&
-        !empContainerRef.current.contains(e.target as Node)
-      ) {
-        setEmpDropdownOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -126,37 +227,16 @@ export function FeedComposer({
     setSelectedDepartments((prev) => prev.filter((d) => d.id !== deptId));
   };
 
-  // Employee handling
-  const handleAddRecipient = (emp: EligibleRecipient) => {
-    if (!selectedRecipients.some((r) => r.id === emp.id)) {
-      setSelectedRecipients((prev) => [...prev, emp]);
-    }
-    setEmpSearchQuery("");
-    setEmpDropdownOpen(false);
-  };
-
-  const handleRemoveRecipient = (empId: string) => {
-    setSelectedRecipients((prev) => prev.filter((r) => r.id !== empId));
-  };
-
   // Estimated reach calculation based on real backend member counts
   const estimatedReach = useMemo(() => {
     if (audienceMode === "ALL") return "All company employees";
 
-    const deptMemberSum = selectedDepartments.reduce((acc, d) => acc + (d.member_count || 0), 0);
-    const individualCount = selectedRecipients.length;
-
-    if (selectedDepartments.length > 0 && selectedRecipients.length > 0) {
-      return `~${deptMemberSum + individualCount} employee(s) (approx. union)`;
-    }
     if (selectedDepartments.length > 0) {
+      const deptMemberSum = selectedDepartments.reduce((acc, d) => acc + (d.member_count || 0), 0);
       return `${deptMemberSum} employee(s) across ${selectedDepartments.length} department(s)`;
     }
-    if (selectedRecipients.length > 0) {
-      return `${individualCount} selected employee(s)`;
-    }
-    return "0 recipients selected";
-  }, [audienceMode, selectedDepartments, selectedRecipients]);
+    return "0 departments selected";
+  }, [audienceMode, selectedDepartments]);
 
   const filteredDepartments = useMemo(() => {
     if (!deptSearchQuery.trim()) return departmentsList;
@@ -169,40 +249,39 @@ export function FeedComposer({
   }, [departmentsList, deptSearchQuery]);
 
   const handleSubmit = async (targetStatus: FeedPostStatus) => {
-    if (!content.trim()) {
+    if (!content.trim() && stagedMedia.length === 0) {
       showToast("Message content is required.", "warning");
       return;
     }
 
-    if (audienceMode !== "ALL") {
-      if (audienceMode === "DEPARTMENTS" && selectedDepartments.length === 0) {
-        showToast("Please select at least one department for a targeted post.", "warning");
-        return;
-      }
-      if (audienceMode === "EMPLOYEES" && selectedRecipients.length === 0) {
-        showToast("Please select at least one recipient for a targeted post.", "warning");
-        return;
-      }
-      if (selectedDepartments.length === 0 && selectedRecipients.length === 0) {
-        showToast(
-          "Please select at least one department or recipient employee.",
-          "warning"
-        );
-        return;
-      }
+    if (content.length > MAX_FEED_POST_CONTENT_LENGTH) {
+      showToast(
+        `Message content must not exceed ${MAX_FEED_POST_CONTENT_LENGTH.toLocaleString()} characters.`,
+        "warning"
+      );
+      return;
+    }
+
+    if (audienceMode === "DEPARTMENTS" && selectedDepartments.length === 0) {
+      showToast("Please select at least one department for a targeted post.", "warning");
+      return;
     }
 
     setSubmitting(true);
     try {
       const isAll = audienceMode === "ALL";
-      await feedApi.createPost({
+      const payload: Parameters<typeof feedApi.createPost>[0] = {
         title: title.trim() || undefined,
         content: content.trim(),
         audience_type: isAll ? "ALL" : "SELECTED",
         status: targetStatus,
         department_ids: !isAll ? selectedDepartments.map((d) => d.id) : undefined,
-        recipient_ids: !isAll ? selectedRecipients.map((r) => r.id) : undefined,
-      });
+      };
+      if (stagedMedia.length > 0) {
+        payload.media_ids = stagedMedia.map((m) => m.id);
+      }
+
+      await feedApi.createPost(payload);
 
       showToast(
         targetStatus === "DRAFT"
@@ -216,9 +295,10 @@ export function FeedComposer({
       setContent("");
       setAudienceMode("ALL");
       setSelectedDepartments([]);
-      setSelectedRecipients([]);
       setDeptSearchQuery("");
-      setEmpSearchQuery("");
+      setStagedMedia([]);
+      setShowVoiceRecorder(false);
+      revokeAllPreviewUrls();
       onPostCreated();
     } catch (err) {
       showToast(errorMessage(err) || "Failed to publish announcement.", "error");
@@ -276,6 +356,80 @@ export function FeedComposer({
         />
       </div>
 
+      {/* Media Attachment & Voice Note Toolbar */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={FEED_ATTACHMENT_ACCEPT}
+        onChange={(e) => {
+          if (e.target.files) {
+            void handleAttachFiles(e.target.files);
+          }
+        }}
+        style={{ display: "none" }}
+        data-testid="feed-composer-file-input"
+      />
+      <div className="feed-media-toolbar">
+        <div className="feed-media-toolbar-buttons">
+          <button
+            type="button"
+            className="feed-media-trigger-btn"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={submitting || uploadingMedia || stagedMedia.length >= MAX_FEED_MEDIA_PER_ITEM}
+            data-testid="feed-composer-attach-btn"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+            </svg>
+            <span>Attach File</span>
+          </button>
+
+          <button
+            type="button"
+            className={`feed-media-trigger-btn ${showVoiceRecorder ? "active" : ""}`}
+            onClick={() => setShowVoiceRecorder((prev) => !prev)}
+            disabled={submitting || uploadingMedia || stagedMedia.length >= MAX_FEED_MEDIA_PER_ITEM}
+            data-testid="feed-composer-voice-btn"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+            <span>{showVoiceRecorder ? "Close Mic" : "Record Voice"}</span>
+          </button>
+        </div>
+
+        {uploadingMedia && (
+          <span className="feed-media-uploading-note" data-testid="feed-composer-uploading">
+            Uploading media...
+          </span>
+        )}
+      </div>
+
+      {showVoiceRecorder && (
+        <div className="feed-media-recorder-slot" data-testid="feed-composer-voice-recorder">
+          <VoiceNoteRecorder
+            onRecordingComplete={(blob, dur) => void handleVoiceRecordingComplete(blob, dur)}
+            onCancel={() => setShowVoiceRecorder(false)}
+            isUploading={uploadingMedia}
+          />
+        </div>
+      )}
+
+      {stagedMedia.length > 0 && (
+        <div data-testid="feed-composer-media-list">
+          <FeedMediaGallery
+            attachments={stagedAttachments}
+            voiceNotes={stagedVoiceNotes}
+            variant="composer"
+            onRemove={(item) => void handleRemoveStagedMedia(item)}
+            disabled={submitting || uploadingMedia}
+          />
+        </div>
+      )}
+
       {/* Compact Audience Selector (Segmented Pills) */}
       <div className="feed-audience-section">
         <div className="feed-audience-compact-bar">
@@ -287,7 +441,6 @@ export function FeedComposer({
               onClick={() => {
                 setAudienceMode("ALL");
                 setSelectedDepartments([]);
-                setSelectedRecipients([]);
               }}
               disabled={submitting}
               data-testid="audience-all-btn"
@@ -306,28 +459,6 @@ export function FeedComposer({
               <span>🏢</span>
               <span>Departments</span>
             </button>
-
-            <button
-              type="button"
-              className={`feed-audience-option-btn ${audienceMode === "EMPLOYEES" ? "active" : ""}`}
-              onClick={() => setAudienceMode("EMPLOYEES")}
-              disabled={submitting}
-              data-testid="audience-emp-btn"
-            >
-              <span>👤</span>
-              <span>Individual Employees</span>
-            </button>
-
-            <button
-              type="button"
-              className={`feed-audience-option-btn ${audienceMode === "COMBINED" ? "active" : ""}`}
-              onClick={() => setAudienceMode("COMBINED")}
-              disabled={submitting}
-              data-testid="audience-combined-btn"
-            >
-              <span>🔀</span>
-              <span>Combined</span>
-            </button>
           </div>
         </div>
 
@@ -341,13 +472,11 @@ export function FeedComposer({
           </div>
         )}
 
-        {/* 2. Departments Picker (Visible in DEPARTMENTS and COMBINED modes) */}
-        {(audienceMode === "DEPARTMENTS" || audienceMode === "COMBINED") && (
+        {/* 2. Departments Picker */}
+        {audienceMode === "DEPARTMENTS" && (
           <div className="feed-recipient-picker" ref={deptContainerRef} data-testid="department-picker-section">
             <div className="feed-picker-header">
-              <span className="feed-picker-title">
-                {audienceMode === "COMBINED" ? "1. Select Departments" : "Target Departments"}:
-              </span>
+              <span className="feed-picker-title">Target Departments:</span>
               {selectedDepartments.length > 0 && (
                 <span className="feed-picker-count">
                   {selectedDepartments.length} department{selectedDepartments.length === 1 ? "" : "s"} selected
@@ -429,108 +558,7 @@ export function FeedComposer({
           </div>
         )}
 
-        {/* 3. Individual Employees Picker (Visible in EMPLOYEES and COMBINED modes) */}
-        {(audienceMode === "EMPLOYEES" || audienceMode === "COMBINED") && (
-          <div className="feed-recipient-picker" ref={empContainerRef} data-testid="recipient-picker-section">
-            <div className="feed-picker-header">
-              <span className="feed-picker-title">
-                {audienceMode === "COMBINED" ? "2. Select Individual Employees" : "Target Individual Employees"}:
-              </span>
-              {selectedRecipients.length > 0 && (
-                <span className="feed-picker-count">
-                  {selectedRecipients.length} employee{selectedRecipients.length === 1 ? "" : "s"} selected
-                </span>
-              )}
-            </div>
-
-            <div className="feed-recipient-search-wrap">
-              <input
-                type="text"
-                className="feed-recipient-search-input"
-                placeholder="Search real employee directory by name or code (e.g. EMP-001)..."
-                value={empSearchQuery}
-                onChange={(e) => setEmpSearchQuery(e.target.value)}
-                onFocus={() => {
-                  if (empSearchResults.length > 0) setEmpDropdownOpen(true);
-                }}
-                disabled={submitting}
-                data-testid="recipient-search-input"
-              />
-
-              {empDropdownOpen && (
-                <div className="feed-recipient-dropdown" data-testid="recipient-dropdown">
-                  {empSearching ? (
-                    <div className="feed-dropdown-empty">
-                      Searching ERP directory...
-                    </div>
-                  ) : empSearchResults.length === 0 ? (
-                    <div className="feed-dropdown-empty">
-                      No matching active employees found.
-                    </div>
-                  ) : (
-                    empSearchResults.map((emp) => {
-                      const isAlreadySelected = selectedRecipients.some((r) => r.id === emp.id);
-                      return (
-                        <div
-                          key={emp.id}
-                          className={`feed-recipient-item ${isAlreadySelected ? "feed-recipient-item-selected" : ""}`}
-                          onClick={() => {
-                            if (!isAlreadySelected) handleAddRecipient(emp);
-                          }}
-                          data-testid={`recipient-item-${emp.id}`}
-                        >
-                          <div className="feed-item-info">
-                            <span className="feed-item-name">{emp.display_name}</span>
-                            {emp.employee_code && (
-                              <span className="feed-item-code">({emp.employee_code})</span>
-                            )}
-                            {emp.department_name && (
-                              <span className="feed-item-dept-tag">
-                                🏢 {emp.department_name}
-                              </span>
-                            )}
-                          </div>
-                          <span className="feed-item-action">
-                            {isAlreadySelected ? "Added" : "+ Add"}
-                          </span>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Employee Chips */}
-            {selectedRecipients.length > 0 && (
-              <div className="feed-recipient-chips-container" data-testid="recipient-chips-container">
-                {selectedRecipients.map((emp) => (
-                  <div key={emp.id} className="feed-recipient-chip" data-testid={`chip-${emp.id}`}>
-                    <span>👤 {emp.display_name}</span>
-                    {emp.department_name && (
-                      <span className="feed-chip-dept">• {emp.department_name}</span>
-                    )}
-                    {emp.employee_code && (
-                      <span className="feed-chip-code">({emp.employee_code})</span>
-                    )}
-                    <button
-                      type="button"
-                      className="feed-recipient-chip-remove"
-                      onClick={() => handleRemoveRecipient(emp.id)}
-                      disabled={submitting}
-                      title={`Remove ${emp.display_name}`}
-                      aria-label={`Remove ${emp.display_name}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 4. Streamlined Audience Summary Strip */}
+        {/* 3. Streamlined Audience Summary Strip */}
         <div className="feed-audience-summary-card" data-testid="audience-summary-card">
           <div className="feed-summary-row">
             <span className="feed-summary-label">Target Audience:</span>
@@ -538,9 +566,9 @@ export function FeedComposer({
               {estimatedReach}
             </span>
           </div>
-          {audienceMode !== "ALL" && (
+          {audienceMode === "DEPARTMENTS" && (
             <div className="feed-summary-subnote">
-              🔒 Visible only to members of targeted departments, selected individuals, the author, and administrators.
+              🔒 Visible only to current members of targeted departments and the author.
             </div>
           )}
         </div>
@@ -562,7 +590,7 @@ export function FeedComposer({
           type="button"
           className="feed-btn-secondary"
           onClick={() => handleSubmit("DRAFT")}
-          disabled={submitting}
+          disabled={submitting || uploadingMedia}
           data-testid="save-draft-btn"
         >
           {submitting ? "Saving..." : "Save Draft"}
@@ -571,7 +599,7 @@ export function FeedComposer({
           type="button"
           className="feed-btn-primary"
           onClick={() => handleSubmit("PUBLISHED")}
-          disabled={submitting}
+          disabled={submitting || uploadingMedia}
           data-testid="publish-btn"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

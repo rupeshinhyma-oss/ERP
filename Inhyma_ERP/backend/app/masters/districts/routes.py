@@ -34,7 +34,7 @@ from app.masters.districts.schemas import (
     ImportSummaryRead,
 )
 from app.masters.districts.service import DistrictService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/districts", tags=["Masters - Districts"])
 
@@ -96,7 +96,7 @@ async def create_district(
     payload: DistrictCreate,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.create")),
+    current_user: CurrentUser = Depends(require_any_permission("district.create", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -133,7 +133,7 @@ async def list_districts(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: DistrictService = Depends(get_district_service),
-    _current_user: CurrentUser = Depends(require_permission("district.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("district.view", "district.manage")),
 ) -> dict:
     """List districts, with search/sort/filter/pagination."""
     districts, total = await service.list_paginated(query)
@@ -172,7 +172,7 @@ async def export_districts(
     request: Request,
     format: str = "csv",
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.export")),
+    current_user: CurrentUser = Depends(require_any_permission("district.export", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every district as a CSV or XLSX file."""
@@ -208,7 +208,7 @@ async def import_districts(
     request: Request,
     file: UploadFile = File(...),
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.create")),
+    current_user: CurrentUser = Depends(require_any_permission("district.import", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import districts from an uploaded CSV/XLSX file, validating every row."""
@@ -232,7 +232,7 @@ async def get_district(
     district_id: uuid.UUID,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("district.view", "district.update", "district.manage")),
 ) -> dict:
     """Fetch a single district by ID (authenticated lookup)."""
     district = await service.get_by_id_or_raise(district_id)
@@ -246,7 +246,7 @@ async def update_district(
     payload: DistrictUpdate,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.update")),
+    current_user: CurrentUser = Depends(require_any_permission("district.update", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -280,7 +280,7 @@ async def update_district_put(
     payload: DistrictUpdate,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.update")),
+    current_user: CurrentUser = Depends(require_any_permission("district.update", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -304,7 +304,7 @@ async def activate_district(
     district_id: uuid.UUID,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.update")),
+    current_user: CurrentUser = Depends(require_any_permission("district.update", "district.bulk_action", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -337,7 +337,7 @@ async def deactivate_district(
     district_id: uuid.UUID,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.update")),
+    current_user: CurrentUser = Depends(require_any_permission("district.update", "district.bulk_action", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -369,7 +369,7 @@ async def delete_district(
     district_id: uuid.UUID,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("district.delete", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -402,7 +402,7 @@ async def bulk_delete_districts(
     payload: dict,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("district.delete", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -428,7 +428,7 @@ async def bulk_status_districts(
     payload: dict,
     request: Request,
     service: DistrictService = Depends(get_district_service),
-    current_user: CurrentUser = Depends(require_permission("district.update")),
+    current_user: CurrentUser = Depends(require_any_permission("district.update", "district.bulk_action", "district.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

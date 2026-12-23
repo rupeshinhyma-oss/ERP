@@ -565,7 +565,7 @@ async def test_dual_membership_isolates_local_user_ids(admin_client, client):
         admin_client, key="dual_b", redirect_uri="https://b2.example.com/callback"
     )
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Dual", "primary_email": "dual1@example.com"}
+        "/api/v1/global/users", json={"display_name": "Dual", "primary_email": "dual1@example.com", "phone": "+919000000033"}
     )
     user_id = user_resp.json()["data"]["id"]
 

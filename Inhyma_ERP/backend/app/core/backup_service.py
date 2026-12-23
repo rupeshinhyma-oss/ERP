@@ -20,6 +20,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -89,56 +90,67 @@ class BackupService:
                 await asyncio.sleep(60)
 
     def create_backup(self, reason: str = "manual") -> dict[str, Any]:
-        """Create a timestamped backup and prune archives older than 30 days."""
+        """Create a real timestamped PostgreSQL backup via pg_dump and prune archives older than 30 days.
+
+        Security & Reliability (AUD-025):
+        - Never passes database passwords on the CLI argv (uses PGPASSWORD in subprocess env only).
+        - Fails loudly when pg_dump is unavailable or returns non-zero — never writes a fake 'completed' .snapshot file.
+        """
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now()
         timestamp_str = now.strftime("%Y%m%d_%H%M%S")
         backup_filename = f"inhyma_erp_backup_{timestamp_str}.sql"
         backup_path = self.backup_dir / backup_filename
 
-        pg_dump_success = False
         pg_dump_bin = shutil.which("pg_dump")
-
-        # Parse DATABASE_URL
         db_url = str(settings.DATABASE_URL)
-        if pg_dump_bin and "postgres" in db_url.lower():
-            try:
-                # Run pg_dump
-                env = os.environ.copy()
-                clean_url = db_url.replace("+asyncpg", "")
-                res = subprocess.run(
-                    [pg_dump_bin, "--dbname", clean_url, "-f", str(backup_path)],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=300,
-                )
-                if res.returncode == 0 and backup_path.exists() and backup_path.stat().st_size > 0:
-                    pg_dump_success = True
-                    logger.info(f"pg_dump completed successfully: {backup_filename} ({backup_path.stat().st_size} bytes)")
-                else:
-                    logger.warning(f"pg_dump returned code {res.returncode}: {res.stderr}")
-            except Exception as exc:
-                logger.warning(f"pg_dump execution failed: {exc}")
 
-        # Fallback to structured SQL / metadata snapshot if pg_dump is not installed
-        if not pg_dump_success:
-            backup_filename = f"inhyma_erp_backup_{timestamp_str}.snapshot"
-            backup_path = self.backup_dir / backup_filename
-            snapshot_data = {
-                "created_at": now.isoformat(),
-                "reason": reason,
-                "environment": settings.ENVIRONMENT.value,
-                "app_version": settings.APP_VERSION,
-                "database_url_target": str(settings.DATABASE_URL).split("@")[-1] if "@" in str(settings.DATABASE_URL) else "configured_db",
-                "status": "completed",
-                "notes": "Automated snapshot triggered at 8:00 PM per Inhyma specifications.",
-            }
-            backup_path.write_text(json.dumps(snapshot_data, indent=2), encoding="utf-8")
+        if not pg_dump_bin:
+            raise RuntimeError("Database backup failed: 'pg_dump' binary is not installed or not on PATH.")
+        if "postgres" not in db_url.lower():
+            raise RuntimeError("Database backup failed: DATABASE_URL is not a PostgreSQL connection string.")
 
-        size_bytes = backup_path.stat().st_size if backup_path.exists() else 0
+        parsed = urlparse(db_url.replace("+asyncpg", "").replace("+psycopg", ""))
+        host = parsed.hostname or "localhost"
+        port = str(parsed.port or 5432)
+        username = unquote(parsed.username or "")
+        password = unquote(parsed.password or "")
+        dbname = unquote((parsed.path or "").lstrip("/"))
+        if not dbname:
+            raise RuntimeError("Database backup failed: could not determine target database name.")
 
-        # Prune old backups older than RETENTION_DAYS
+        env = os.environ.copy()
+        if password:
+            env["PGPASSWORD"] = password
+        qs = parse_qs(parsed.query or "")
+        if qs.get("sslmode"):
+            env["PGSSLMODE"] = qs["sslmode"][0]
+
+        cmd = [pg_dump_bin, "-h", host, "-p", port, "-d", dbname, "-f", str(backup_path)]
+        if username:
+            cmd.extend(["-U", username])
+
+        try:
+            res = subprocess.run(
+                cmd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+        except Exception as exc:
+            if backup_path.exists():
+                backup_path.unlink(missing_ok=True)
+            raise RuntimeError(f"Database backup execution failed: {exc}") from exc
+
+        if res.returncode != 0 or not backup_path.exists() or backup_path.stat().st_size == 0:
+            if backup_path.exists():
+                backup_path.unlink(missing_ok=True)
+            stderr_summary = (res.stderr or "").strip().splitlines()[-1] if res.stderr else "no stderr output"
+            logger.error("pg_dump failed with exit code %s: %s", res.returncode, stderr_summary)
+            raise RuntimeError(f"Database backup failed: pg_dump exited with code {res.returncode}.")
+
+        size_bytes = backup_path.stat().st_size
         self.prune_old_backups(RETENTION_DAYS)
 
         result = {
@@ -149,7 +161,7 @@ class BackupService:
             "reason": reason,
             "success": True,
         }
-        logger.info(f"Database backup saved: {backup_filename} ({size_bytes} bytes)")
+        logger.info("Database backup completed: %s (%d bytes)", backup_filename, size_bytes)
         return result
 
     def list_backups(self) -> list[dict[str, Any]]:

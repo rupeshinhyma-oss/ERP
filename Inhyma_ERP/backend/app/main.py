@@ -71,6 +71,9 @@ from app.middleware.logging_middleware import AccessLogMiddleware
 from app.middleware.request_id import RequestIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.queue.worker import get_worker
+from app.mobile.push import register_push_hooks
+
+register_push_hooks()  # mobile push after notification commits; inert unless MOBILE_PUSH_ENABLED
 from app.trash.purge_worker import TrashPurgeWorker
 
 logger = get_logger(__name__)
@@ -150,7 +153,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.sales.models import DiscountPayment
         from app.suppliers.models import Supplier, SupplierContact
         from app.purchase.models import LocalPurchase, LocalPurchaseItem, ImportPurchase, ImportPurchaseItem
-        from app.feed.models import FeedConversation, FeedConversationParticipant, FeedDirectMessage
+        from app.feed.models import FeedConversation, FeedConversationParticipant, FeedDirectMessage, FeedMedia
         from app.masters.products.models import ProductSpecificationDocument
         from app.technical_tasks.models import TechnicalTaskLog
         from app.financial_planning.models import FinancialPlanningEntry
@@ -212,6 +215,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             FeedConversation.__table__,
             FeedConversationParticipant.__table__,
             FeedDirectMessage.__table__,
+            FeedMedia.__table__,
             ProductSpecificationDocument.__table__,
             TechnicalTaskLog.__table__,
             FinancialPlanningEntry.__table__,
@@ -393,10 +397,12 @@ def create_application() -> FastAPI:
     app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
+    cors_origins = settings.cors_allowed_origins_list
+    cors_allow_credentials = settings.CORS_ALLOW_CREDENTIALS and "*" not in cors_origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_allowed_origins_list,
-        allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
+        allow_origins=cors_origins,
+        allow_credentials=cors_allow_credentials,
         allow_methods=settings.cors_allowed_methods_list,
         allow_headers=settings.cors_allowed_headers_list,
     )
@@ -418,12 +424,44 @@ def create_application() -> FastAPI:
     (uploads_dir / "private" / "sales_po").mkdir(parents=True, exist_ok=True)
     (uploads_dir / "private" / "sales_tally_bills").mkdir(parents=True, exist_ok=True)
     (uploads_dir / "private" / "financial_planning").mkdir(parents=True, exist_ok=True)
+    (uploads_dir / "private" / "cargo_overview").mkdir(parents=True, exist_ok=True)
+
+    _PRIVATE_SUBFOLDER_PERMS: dict[str, set[str]] = {
+        "quotations": {
+            "crm.view", "crm.leads.view", "crm.quotations.view",
+            "saleorder.view", "proforma.view", "inquiry.view",
+        },
+        "sales_po": {
+            "saleorder.view", "saleorder.accounts", "saleorder.approve",
+            "saleorder.update", "proforma.view",
+        },
+        "sales_tally_bills": {
+            "saleorder.view", "saleorder.accounts", "saleorder.approve",
+            "saleorder.update", "proforma.view",
+        },
+        "financial_planning": {
+            "financial_planning.view", "financial_planning.cleared.view", "financial_planning.manage",
+            "purchase.view", "saleorder.view",
+            "saleorder.accounts", "saleorder.approve",
+        },
+        "cargo_overview": {
+            "cargo_overview.view", "cargo_overview.gallery.view",
+            "cargo_overview.finance.view", "cargo_overview.manage",
+        },
+        "purchases": {
+            "purchase.view", "importpurchase.view", "importpurchase.manage",
+            "localpurchase.view", "localpurchase.download", "localpurchase.manage",
+        },
+    }
 
     @app.get("/uploads/quotations/{filename}", summary="Download quotation attachment (authenticated)")
     async def download_quotation_attachment(
         filename: str,
-        _current_user: CurrentUser = Depends(get_current_user),
+        current_user: CurrentUser = Depends(get_current_user),
     ):
+        perms = set(current_user.permissions or ())
+        if not (current_user.is_admin or "*" in perms or (perms & _PRIVATE_SUBFOLDER_PERMS["quotations"])):
+            raise HTTPException(status_code=403, detail="Insufficient permissions to access quotation attachments.")
         clean = sanitize_filename(filename)
         target = uploads_dir / "private" / "quotations" / clean
         if not target.is_file():
@@ -431,9 +469,16 @@ def create_application() -> FastAPI:
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Quotation attachment not found.")
         base_path = uploads_dir.resolve()
-        if not str(target.resolve()).startswith(str(base_path)):
+        if not target.resolve().is_relative_to(base_path):
             raise HTTPException(status_code=400, detail="Invalid path traversal.")
-        return FileResponse(target)
+        return FileResponse(
+            target,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/uploads/private/{subfolder}/{filename}", summary="Download private file (authenticated)")
     async def download_private_file(
@@ -450,15 +495,38 @@ def create_application() -> FastAPI:
         if not raw_token:
             raise HTTPException(status_code=401, detail="Authentication credentials were not provided.")
         try:
-            await auth_service.verify_access_token(raw_token)
+            current_user = await auth_service.verify_access_token(raw_token)
         except Exception as exc:
             raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
 
         clean_sub = sanitize_filename(subfolder)
         clean_file = sanitize_filename(filename)
+
+        # Confidential HRMS expense receipts, leave attachments, and Feed attachments/voice notes
+        # require entity-level authorization (announcement audience or DM participant isolation)
+        # and must never be exposed via a generic subfolder-level download route.
+        if clean_sub in ("expenses", "leave"):
+            raise HTTPException(
+                status_code=403,
+                detail="Confidential HRMS attachments must be accessed via the authorized HRMS endpoint.",
+            )
+        if clean_sub == "feed":
+            raise HTTPException(
+                status_code=403,
+                detail="Feed attachments and voice notes must be accessed via the authorized Feed media endpoint.",
+            )
+
+        required_perms = _PRIVATE_SUBFOLDER_PERMS.get(clean_sub)
+        if required_perms is None:
+            raise HTTPException(status_code=403, detail="Access to this private attachment folder is not permitted.")
+        user_perms = set(getattr(current_user, "permissions", None) or ())
+        is_admin = bool(getattr(current_user, "is_admin", False) or getattr(current_user, "is_super_admin", False))
+        if not (is_admin or "*" in user_perms or (user_perms & required_perms)):
+            raise HTTPException(status_code=403, detail="Insufficient permissions to access this private file.")
+
         target = (uploads_dir / "private" / clean_sub / clean_file).resolve()
         base_path = (uploads_dir / "private").resolve()
-        if not str(target).startswith(str(base_path)):
+        if not target.is_relative_to(base_path):
             raise HTTPException(status_code=400, detail="Invalid path traversal.")
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Private file not found.")
@@ -468,14 +536,25 @@ def create_application() -> FastAPI:
         if ext == "pdf":
             media_type = "application/pdf"
 
-        return FileResponse(target, media_type=media_type, content_disposition_type="inline")
+        return FileResponse(
+            target,
+            media_type=media_type,
+            content_disposition_type="inline",
+            headers={
+                "Cache-Control": "private, no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
-    # Public static uploads for product images, supplier media, branding logos, and expense receipts
-    (uploads_dir / "expenses").mkdir(parents=True, exist_ok=True)
+    # Private expense receipts & Feed media directories (never mounted publicly)
+    (uploads_dir / "private" / "expenses").mkdir(parents=True, exist_ok=True)
+    (uploads_dir / "private" / "feed").mkdir(parents=True, exist_ok=True)
+
+    # Public static uploads for product images, supplier media, and branding logos only
     (uploads_dir / "branding").mkdir(parents=True, exist_ok=True)
     app.mount("/uploads/products", StaticFiles(directory=uploads_dir / "products"), name="uploads_products")
     app.mount("/uploads/suppliers", StaticFiles(directory=uploads_dir / "suppliers"), name="uploads_suppliers")
-    app.mount("/uploads/expenses", StaticFiles(directory=uploads_dir / "expenses"), name="uploads_expenses")
     app.mount("/uploads/branding", StaticFiles(directory=uploads_dir / "branding"), name="uploads_branding")
     app.mount("/static/uploads", StaticFiles(directory=uploads_dir / "products"), name="static_uploads")
 

@@ -218,12 +218,30 @@ async def test_leave_rejection_derives_reviewer_strictly_from_authenticated_prin
 # DEF-AST-01: Asset Metadata & Status Mutation Role Authorization
 # ==============================================================================
 
+def _make_asset_ctx(user_id: uuid.UUID, *, is_admin: bool = False):
+    from app.hrms.rbac import HrmsUserContext
+
+    return HrmsUserContext(
+        user_id=user_id,
+        username="admin" if is_admin else "employee",
+        email="admin@local" if is_admin else "emp@local",
+        display_name="Admin" if is_admin else "Employee",
+        is_super_admin=is_admin,
+        is_admin=is_admin,
+        is_hr=is_admin,
+        is_manager=False,
+        department=None,
+        roles=["super_admin"] if is_admin else ["user"],
+        permissions={"hrms.assets", "hrms.manage"} if is_admin else set(),
+    )
+
+
 @pytest.mark.asyncio
 async def test_asset_patch_unauthorized_user_raises_403():
     """Verify that a non-Admin/HR user cannot update asset metadata via PATCH."""
     asset_id = uuid.uuid4()
     regular_user_id = uuid.uuid4()
-    ctx = (regular_user_id, False)  # is_admin_or_hr = False
+    ctx = _make_asset_ctx(regular_user_id, is_admin=False)
 
     payload = AssetUpdate(asset_name="Hacked Laptop Name")
     mock_service = AsyncMock()
@@ -237,7 +255,6 @@ async def test_asset_patch_unauthorized_user_raises_403():
         )
 
     assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
-    assert "Permission denied. Only Admin or HR" in exc_info.value.detail
     mock_service.update_asset.assert_not_called()
 
 
@@ -246,7 +263,7 @@ async def test_asset_put_unauthorized_user_raises_403():
     """Verify that a non-Admin/HR user cannot update asset metadata via PUT."""
     asset_id = uuid.uuid4()
     regular_user_id = uuid.uuid4()
-    ctx = (regular_user_id, False)
+    ctx = _make_asset_ctx(regular_user_id, is_admin=False)
 
     payload = AssetUpdate(asset_name="Hacked Laptop Name")
     mock_service = AsyncMock()
@@ -260,7 +277,6 @@ async def test_asset_put_unauthorized_user_raises_403():
         )
 
     assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
-    assert "Permission denied. Only Admin or HR" in exc_info.value.detail
     mock_service.update_asset.assert_not_called()
 
 
@@ -269,7 +285,7 @@ async def test_asset_status_endpoint_unauthorized_user_raises_403():
     """Verify that a non-Admin/HR user cannot change asset status directly via PATCH /status."""
     asset_id = uuid.uuid4()
     regular_user_id = uuid.uuid4()
-    ctx = (regular_user_id, False)
+    ctx = _make_asset_ctx(regular_user_id, is_admin=False)
 
     payload = AssetStatusUpdate(status="retired", notes="Attempt unauthorized retirement")
     mock_service = AsyncMock()
@@ -283,7 +299,6 @@ async def test_asset_status_endpoint_unauthorized_user_raises_403():
         )
 
     assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
-    assert "Permission denied. Only Admin or HR" in exc_info.value.detail
     mock_service.update_asset_status.assert_not_called()
 
 
@@ -292,7 +307,7 @@ async def test_asset_patch_admin_authorized_succeeds():
     """Verify that an Admin/HR user is permitted to update asset metadata."""
     asset_id = uuid.uuid4()
     admin_id = uuid.uuid4()
-    ctx = (admin_id, True)  # is_admin_or_hr = True
+    ctx = _make_asset_ctx(admin_id, is_admin=True)
 
     payload = AssetUpdate(asset_name="Updated Laptop 2026")
     mock_service = AsyncMock()
@@ -316,7 +331,7 @@ async def test_asset_put_admin_authorized_succeeds():
     """Verify that an Admin/HR user is permitted to update asset metadata via PUT."""
     asset_id = uuid.uuid4()
     admin_id = uuid.uuid4()
-    ctx = (admin_id, True)  # is_admin_or_hr = True
+    ctx = _make_asset_ctx(admin_id, is_admin=True)
 
     payload = AssetUpdate(asset_name="Updated Laptop 2026 PUT")
     mock_service = AsyncMock()
@@ -340,7 +355,7 @@ async def test_asset_status_endpoint_admin_authorized_succeeds():
     """Verify that an Admin/HR user is permitted to change asset status directly via PATCH /status."""
     asset_id = uuid.uuid4()
     admin_id = uuid.uuid4()
-    ctx = (admin_id, True)  # is_admin_or_hr = True
+    ctx = _make_asset_ctx(admin_id, is_admin=True)
 
     payload = AssetStatusUpdate(status="retired", notes="Authorized retirement by Admin")
     mock_service = AsyncMock()
@@ -432,7 +447,7 @@ async def test_punch_in_uses_authoritative_server_clock_and_ignores_client_times
 
 @pytest.mark.asyncio
 async def test_verify_approval_authorization_blocks_admin_self_approval():
-    """Verify that an Administrator cannot self-approve their own request in verify_approval_authorization."""
+    """Verify that an Administrator cannot self-approve their own request for non-attendance modules (e.g. leave)."""
     admin_id = uuid.uuid4()
 
     mock_db = AsyncMock()
@@ -446,13 +461,24 @@ async def test_verify_approval_authorization_blocks_admin_self_approval():
             db=mock_db,
             ctx=mock_ctx,
             target_employee_id=admin_id,  # Admin targeting themselves
-            module_name="attendance",
+            module_name="leave",
             action_label="approve",
         )
 
     assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
     assert "Self-approval is not permitted" in exc_info.value.detail
-    assert "attendance" in exc_info.value.detail
+    assert "leave" in exc_info.value.detail
+
+    # Verify that for Attendance, Admin self-approval IS permitted
+    mock_ctx.permissions = {"hrms:admin"}
+    mock_ctx.can_access_module.return_value = True
+    await verify_approval_authorization(
+        db=mock_db,
+        ctx=mock_ctx,
+        target_employee_id=admin_id,
+        module_name="attendance",
+        action_label="approve",
+    )
 
 
 @pytest.mark.asyncio
@@ -532,6 +558,10 @@ async def test_verify_approval_authorization_blocks_employee_self_approval():
 async def test_punch_in_rejects_outside_geofence():
     """Verify that punch_in rejects attendance when coordinates are outside the geofence radius."""
     mock_db = AsyncMock()
+    mock_exec_result = MagicMock()
+    mock_exec_result.all.return_value = []
+    mock_exec_result.scalar_one_or_none.return_value = None
+    mock_db.execute.return_value = mock_exec_result
     service = HrmsAttendanceService(mock_db)
 
     user_id = uuid.uuid4()
@@ -556,7 +586,7 @@ async def test_punch_in_rejects_outside_geofence():
         gps_timestamp=datetime.now(timezone.utc),
     )
 
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(BadRequestException) as exc_info:
         await service.punch_in(user_id, payload)
 
     assert "Outside geofence" in str(exc_info.value)

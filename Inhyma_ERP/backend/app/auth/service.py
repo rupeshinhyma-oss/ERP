@@ -13,6 +13,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import update
+
 from app.auth.models import Session
 from app.auth.repository import PasswordHistoryRepository, SessionRepository, TokenBlacklistRepository
 from app.auth.security import (
@@ -22,6 +24,7 @@ from app.auth.security import (
     create_refresh_token,
     decode_token,
     hash_password,
+    needs_rehash,
     validate_password_strength,
     verify_password,
 )
@@ -45,11 +48,14 @@ class LoginContext:
 class AdminPermissionSet(set):
     """
     Permission set for administrator accounts.
-    Allows all permission checks to evaluate to True by default,
-    while still behaving like a standard set when iterated, sorted, or printed.
+    Allows positive permission checks to evaluate to True by default,
+    while never fabricating negative/deny markers (``deny:``, ``block:``, ``!``, ``-``)
+    that are not actually present in the set.
     """
 
     def __contains__(self, item: object) -> bool:
+        if isinstance(item, str) and item.startswith(("deny:", "block:", "!", "-")):
+            return super().__contains__(item)
         return True
 
 
@@ -171,7 +177,7 @@ class AuthService:
             user.locked_until = None
             user.failed_login_count = 0
             if user.status == UserStatus.LOCKED:
-                user.status = UserStatus.PASSWORD_CHANGE_REQUIRED if user.must_change_password else UserStatus.ACTIVE
+                user.status = UserStatus.ACTIVE
             await self.user_repository.update(user)
 
         if user.is_locked or user.status == UserStatus.LOCKED:
@@ -212,12 +218,33 @@ class AuthService:
                 raise UnauthorizedException("Access denied by central identity policy.")
 
         # Success: reset failed-attempt counter and record login.
+        stored_hash = user.password_hash
         user.failed_login_count = 0
+        # Forced password change was removed (users change it from Profile when they want):
+        # clear the flag / status on any account still carrying it from before.
+        if user.must_change_password or user.status == UserStatus.PASSWORD_CHANGE_REQUIRED:
+            user.must_change_password = False
+            if user.status == UserStatus.PASSWORD_CHANGE_REQUIRED:
+                user.status = UserStatus.ACTIVE
         user.locked_until = None
         if user.status == UserStatus.LOCKED:
-            user.status = UserStatus.PASSWORD_CHANGE_REQUIRED if user.must_change_password else UserStatus.ACTIVE
+            user.status = UserStatus.ACTIVE
         user.last_login_at = datetime.now(timezone.utc)
         await self.user_repository.update(user)
+
+        # BUG-001: Safe conditional Argon2id upgrade on successful legacy login.
+        # Matching WHERE password_hash = old_hash guarantees we never overwrite a
+        # concurrent password change made in another transaction.
+        if stored_hash and needs_rehash(stored_hash):
+            upgraded_hash = hash_password(password)
+            rehash_result = await self.user_repository.session.execute(
+                update(User)
+                .where(User.id == user.id, User.password_hash == stored_hash)
+                .values(password_hash=upgraded_hash)
+            )
+            if (rehash_result.rowcount or 0) > 0:
+                user.password_hash = upgraded_hash
+
         # Clear any prior force-logout timestamp upon successful login
         await self.cache.delete(CacheBackend.build_key("auth_force_logout", str(user.id)))
 
@@ -434,8 +461,7 @@ class AuthService:
 
     async def admin_reset_password(self, user: User, new_password: str) -> None:
         """Admin-driven password reset."""
-        await self._set_password(user, new_password, require_change_on_next_login=True)
-        user.status = UserStatus.PASSWORD_CHANGE_REQUIRED
+        await self._set_password(user, new_password)
         await self.user_repository.update(user)
         await self.force_logout_user(user.id, reason="password_reset")
 
@@ -462,9 +488,11 @@ class AuthService:
             await self.password_history_repository.record(user.id, user.password_hash)
         user.password_hash = new_hash
         user.password_changed_at = datetime.now(timezone.utc)
-        user.must_change_password = require_change_on_next_login
-        if require_change_on_next_login:
-            user.status = UserStatus.PASSWORD_CHANGE_REQUIRED
+        # ``require_change_on_next_login`` is accepted for compatibility but ignored: the system never forces a
+        # password change any more.
+        user.must_change_password = False
+        if user.status == UserStatus.PASSWORD_CHANGE_REQUIRED:
+            user.status = UserStatus.ACTIVE
         await self.user_repository.update(user)
 
     async def forgot_password(self, identifier: str) -> None:
@@ -472,12 +500,45 @@ class AuthService:
         user = await self.user_repository.get_by_identifier(identifier)
         if user is None:
             return
-        user.must_change_password = True
-        user.status = UserStatus.PASSWORD_CHANGE_REQUIRED
-        await self.user_repository.update(user)
+        # The account itself is NOT changed (no forced password change).  Administrators get an in-app
+        # notification (and a mobile push when push is enabled) so they can reset the password from Users.
+        from datetime import date
+
+        from sqlalchemy import and_, or_, select
+
+        from app.notifications.models import Notification
+        from app.rbac.models import Role, RoleAssignmentStatus, UserRole
+
+        today = date.today()
+        stmt = (
+            select(UserRole.user_id)
+            .join(Role, UserRole.role_id == Role.id)
+            .where(
+                Role.name.in_(["super_admin", "admin"]),
+                Role.deleted_at.is_(None),
+                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+            )
+            .distinct()
+        )
+        session = self.role_repository.session
+        admin_ids = [row[0] for row in (await session.execute(stmt)).all() if row[0] != user.id]
+        who = user.display_name or user.full_name or user.username or user.email or "A user"
+        for admin_id in admin_ids:
+            session.add(
+                Notification(
+                    user_id=admin_id,
+                    type="PASSWORD_RESET_REQUEST",
+                    title="Password reset requested",
+                    message=f"{who} ({user.username or user.email}) asked for a password reset. Reset it from Users.",
+                    link="/users",
+                )
+            )
+        await session.flush()
 
     async def _is_user_super_admin(self, user_id: uuid.UUID) -> bool:
-        """Check if user has super_admin or admin role."""
+        """Check if user holds an active, non-expired super_admin role assignment."""
         from datetime import date
         from sqlalchemy import and_, or_, select
         from app.rbac.models import Role, RoleAssignmentStatus, UserRole
@@ -493,7 +554,7 @@ class AuthService:
             .join(UserRole, UserRole.role_id == Role.id)
             .where(
                 UserRole.user_id == user_id,
-                Role.name.in_(["super_admin", "admin"]),
+                Role.name == "super_admin",
                 Role.deleted_at.is_(None),
                 assignment_in_effect,
             )
@@ -537,15 +598,29 @@ class AuthService:
         live_permissions = await self.get_user_effective_permissions(user_id)
         jwt_perms = set(payload.get("perms") or [])
 
-        # In testing/ad-hoc scenarios where users are provisioned without DB role rows, fallback to JWT perms
-        if not live_permissions and jwt_perms:
-            live_permissions = jwt_perms
+        # Only allow non-admin JWT perm fallback for pure ad-hoc tokens when the user has
+        # zero RBAC rows in the database (never resurrect revoked/empty permissions for DB users).
+        if not live_permissions and jwt_perms and "*" not in jwt_perms:
+            from sqlalchemy import select as sa_select
+            from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession
+            from app.rbac.models import UserPermission, UserRole
+
+            session = getattr(self.role_repository, "session", None)
+            has_db_rbac = False
+            if isinstance(session, SAAsyncSession):
+                ur_hit = (
+                    await session.execute(sa_select(UserRole.id).where(UserRole.user_id == user_id).limit(1))
+                ).scalar_one_or_none()
+                up_hit = (
+                    await session.execute(sa_select(UserPermission.id).where(UserPermission.user_id == user_id).limit(1))
+                ).scalar_one_or_none()
+                has_db_rbac = ur_hit is not None or up_hit is not None
+            if not has_db_rbac:
+                live_permissions = jwt_perms
 
         is_super = (
             user.username == settings.BOOTSTRAP_ADMIN_USERNAME
-            or user.username == "admin"
             or "*" in live_permissions
-            or "*" in jwt_perms
             or await self._is_user_super_admin(user.id)
         )
 

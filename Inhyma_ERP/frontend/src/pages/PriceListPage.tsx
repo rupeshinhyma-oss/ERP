@@ -158,9 +158,9 @@ export function PriceListPage() {
   };
 
   // --- Lookups ---
-  const categories = useLookup<ProductCategory>("/masters/product-categories", 250);
-  const subCategories = useLookup<ProductSubCategory>("/masters/product-sub-categories", 500);
-  const brands = useLookup<Brand>("/masters/brands", 250);
+  const categories = useLookup<ProductCategory>("/masters/product-categories/lookup", 250);
+  const subCategories = useLookup<ProductSubCategory>("/masters/product-sub-categories/lookup", 500);
+  const brands = useLookup<Brand>("/masters/brands/lookup", 250);
 
   const scopedSubCategories = useMemo(() => {
     if (!categoryFilter) return subCategories.items;

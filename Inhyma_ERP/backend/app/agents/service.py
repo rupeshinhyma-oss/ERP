@@ -91,7 +91,7 @@ class AgentService:
         if not data.get("added_on"):
             data["added_on"] = date.today()
 
-        return await self.repo.create(**data)
+        return await self.repo.create(data)
 
     async def update_agent(self, agent_id: uuid.UUID, payload: AgentUpdate) -> Agent:
         agent = await self.get_agent(agent_id)
@@ -112,12 +112,11 @@ class AgentService:
         if "birth_date" in update_data:
             update_data["age"] = calculate_age(update_data["birth_date"])
 
-        return await self.repo.update(agent, **update_data)
+        return await self.repo.update(agent, update_data)
 
     async def delete_agent(self, agent_id: uuid.UUID) -> bool:
         agent = await self.get_agent(agent_id)
-        await self.repo.delete(agent)
-        return True
+        return await self.repo.soft_delete(agent)
 
     async def bulk_delete(self, ids: list[uuid.UUID]) -> int:
         count = 0
@@ -125,7 +124,7 @@ class AgentService:
             try:
                 agent = await self.repo.get_by_id(aid)
                 if agent:
-                    await self.repo.delete(agent)
+                    await self.repo.soft_delete(agent)
                     count += 1
             except Exception:
                 continue

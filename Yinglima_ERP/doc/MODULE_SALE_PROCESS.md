@@ -3,7 +3,7 @@
 **System:** Yinglima_ERP  
 **Module:** Sales Process Orders, 16-Column CI Costing Engine & Exports (`/sale/process`)  
 **Status:** Active / Production Ready  
-**Last Updated:** 2026-10-21  
+**Last Updated:** 2026-11-26  
 
 ---
 
@@ -16,7 +16,7 @@ The **Sale Process** module is the central international trade and billing engin
 ## 2. Key Architecture & File Map
 
 ### Frontend:
-* **Orders List:** `SaleProcessOrders.tsx` (Route: `/sale/process`)
+* **Orders List:** `SaleProcessList.tsx` (Route: `/sale/process`) — includes KPI cards, status tabs, and **Filter Options** (`Buyer Company` and `Consignment Code` searchable `<SelectField>` dropdowns populated from `/sales/planning-consignments` + order consignments, `Currency`, and `Date From` / `Date To`).
 * **New / Edit Order Form:** `SaleProcessForm.tsx` (Route: `/sale/process/new`, `/sale/process/:id/edit`)
 * **Commercial Invoice (CI) 16-Column Table:** `CommercialInvoiceTable.tsx`
 * **Export Actions:** `ExcelExportButton.tsx` (Direct Excel `.xlsx` generator)
@@ -99,6 +99,9 @@ Step 3: Planning Consignment Column (Filtered to ONLY columns in the chosen shee
      - Removed the clickable emoji toggle button (`🚜 Machine` / `⚙️ Spare`) to prevent unintended state flips.
      - Regular machine items display in standard clean rows without buttons.
      - Spare parts are cleanly highlighted with a gentle **light-orange** background (`#fff7ed` / `#fffaf5`) and a non-clickable light-orange pill (`Spare Part`).
+   - **Not Locally Purchased Warning Highlighting (`!item.is_from_local_purchase`):**
+     - Line items that have no Confirmed/Inwarded Local Purchase (`is_from_local_purchase === false`, RMB price `0.00`) are highlighted in **light red** (`#fef2f2` row background, `#fecaca` border, `#fee2e2` / `#fef2f2` RMB price cell) with a red **`Not Purchased`** badge next to the product name.
+     - A red summary warning banner above the Planned Line Items table displays the count of unpurchased items (`⚠️ X Not Locally Purchased: highlighted in red; price is 0.00 because no Confirmed/Inwarded Local Purchase was found.`), and remains visible even if the user manually enters an RMB price.
 
 6. **Responsive Layout & Zero-Overflow Hardening (100% Zoom Protection):**
    - Row 1 grid tracks and combobox containers enforce min-width: 0, overflow: hidden, and single-line ellipsis text truncation.
@@ -270,3 +273,19 @@ When auto-loading a consignment column (`extract_consignment_items`) or adding a
 
 5. **Item Table Toolbar (2026-10-30):** The `Costing & Supplier Columns` toggle, `Rate ¥` / `Apply Rate` quick-fill, and `+ Add Spare from Master` buttons were removed. Costing columns are always visible; products (including spares) are added through the `Search & add product from master` box.
 6. **Per-Order Spare-to-Product Toggle (`⇄ Make Product` / `↩ Make Spare`):** Spare line items in `SaleProcessForm.tsx` show a `⇄ Make Product` button next to the `Spare Part` badge. Clicking it converts that line item to a standalone product (`is_spare = false`) strictly for the current Sale Process order and its Commercial Invoice / Packing List (`get_trade_document_details`), without modifying the Product Master catalog.
+
+7. **300ms Debounced List Search (`SaleProcessList.tsx`):** Typing in the Sale Process search box debounces API calls (`GET /api/v1/sales/orders`) by 300ms, while clearing (`×`), `Reset Filters`, and URL `?search=` deep-links update immediately.
+
+8. **Auto-Sync to Inhyma Import Purchase (`sales/service.py`):** When a Sale Order whose buyer or branch contains `Inhyma` is `Confirmed`, `Yinglima_ERP` publishes and dispatches an `import_purchase.created` integration event to `Inhyma_ERP` (`target="inhyma"`), creating a `pending` Import Purchase in the branch-mapped warehouse (`Mumbai Ordered`, `Ahmedabad Ordered`, or `Indore Ordered`) using the daily-cached USD→INR exchange rate. Reverting a confirmed order to `Pending` or `Cancelled` dispatches `import_purchase.deleted` (which soft-deletes the Inhyma Import Purchase only if it is still `pending` and `stock_applied=False`).
+
+
+---
+
+## Production Readiness Targeted Remediation (2026-11-30)
+
+- **Status Spoofing, Delete Guard & Row Locking (`AUD-045` — `sales/service.py`, `sales/routes.py`):**
+  - Restricted `create_order()` initial statuses to pre-dispatch states (`pending`, `confirmed`, `admin_approved`), blocking direct creation in `dispatched` or `lr` status.
+  - Added `delete_order()` in `sales/service.py` (invoked by `DELETE /api/v1/sales/orders/{id}`) that rejects deleting orders already in `dispatched` or `lr` status so warehouse stock cannot drift out of sync.
+  - Added dialect-safe row locking (`FOR UPDATE` on PostgreSQL) on `update_order()`, `update_status()`, and `dispatch_order()`.
+- **Notification Currency Accuracy (`AUD-049` — `sales/service.py`):**
+  - Replaced hardcoded `₹` in sale-order notification messages with the order's actual currency symbol (`¥` / `$` / `₹`).

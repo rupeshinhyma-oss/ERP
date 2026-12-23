@@ -21,6 +21,8 @@ import { VoiceNoteRecorder } from "@/components/VoiceNoteRecorder";
 import { AttachmentList } from "@/components/AttachmentList";
 import { CommentComposer, type CommentSubmitData } from "@/components/CommentComposer";
 import { ReactionPicker } from "@/components/ReactionPicker";
+import { InlineTextSkeleton } from "@/components/Skeleton";
+import { PutTaskOnHoldModal, type PutTaskOnHoldConfirmPayload } from "./PutTaskOnHoldModal";
 
 
 function getUserDepartment(user?: { department?: string; roles?: string[] } | null): string {
@@ -43,7 +45,10 @@ function getUserInitials(name?: string | null): string {
   return name.slice(0, 2).toUpperCase();
 }
 
-const SubtaskCollaborationSection: React.FC<{ subtaskId: string }> = ({ subtaskId }) => {
+const SubtaskCollaborationSection: React.FC<{ subtaskId: string; readOnly?: boolean }> = ({
+  subtaskId,
+  readOnly = false,
+}) => {
   const [isOpen, setIsOpen] = useState(false);
   const [comments, setComments] = useState<TaskSubtaskComment[]>([]);
   const [attachments, setAttachments] = useState<TaskSubtaskAttachment[]>([]);
@@ -157,11 +162,13 @@ const SubtaskCollaborationSection: React.FC<{ subtaskId: string }> = ({ subtaskI
               </div>
 
               {/* Composer */}
-              <CommentComposer
-                placeholder="Comment on this subtask or attach files..."
-                onSubmit={handleSendComment}
-                isSubmitting={submitting}
-              />
+              {!readOnly && (
+                <CommentComposer
+                  placeholder="Comment on this subtask or attach files..."
+                  onSubmit={handleSendComment}
+                  isSubmitting={submitting}
+                />
+              )}
             </>
           )}
         </div>
@@ -170,7 +177,10 @@ const SubtaskCollaborationSection: React.FC<{ subtaskId: string }> = ({ subtaskI
   );
 };
 
-const EscalationCollaborationSection: React.FC<{ escalationId: string }> = ({ escalationId }) => {
+const EscalationCollaborationSection: React.FC<{ escalationId: string; readOnly?: boolean }> = ({
+  escalationId,
+  readOnly = false,
+}) => {
   const [isOpen, setIsOpen] = useState(true);
   const [comments, setComments] = useState<TaskEscalationComment[]>([]);
   const [loading, setLoading] = useState(false);
@@ -254,11 +264,13 @@ const EscalationCollaborationSection: React.FC<{ escalationId: string }> = ({ es
             </div>
           )}
 
-          <CommentComposer
-            placeholder="Discuss resolution for this escalation..."
-            onSubmit={handleSendComment}
-            isSubmitting={submitting}
-          />
+          {!readOnly && (
+            <CommentComposer
+              placeholder="Discuss resolution for this escalation..."
+              onSubmit={handleSendComment}
+              isSubmitting={submitting}
+            />
+          )}
         </div>
       )}
     </div>
@@ -316,8 +328,10 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
 
   // On Hold State
   const [isHoldModalOpen, setIsHoldModalOpen] = useState(false);
-  const [holdReasonDraft, setHoldReasonDraft] = useState("");
-  const [holdUntilDraft, setHoldUntilDraft] = useState("");
+
+  // Legacy Approval Resolution State (historical PENDING_APPROVAL records only)
+  const [approvalNotesDraft, setApprovalNotesDraft] = useState("");
+  const [approvalSubmitting, setApprovalSubmitting] = useState(false);
 
   // Subtask creation state
   const [isAddingSubtask, setIsAddingSubtask] = useState(false);
@@ -339,6 +353,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
 
   // Assignee & Watcher add state with SearchableUserSelect
   const [availableUsers, setAvailableUsers] = useState<AvailableUser[]>([]);
+  const [managedDeptIds, setManagedDeptIds] = useState<string[]>([]);
   const [showAddAssignee, setShowAddAssignee] = useState(false);
   const [showAddWatcher, setShowAddWatcher] = useState(false);
 
@@ -346,9 +361,14 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
   const [timeline, setTimeline] = useState<TaskTimelineItem[]>([]);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
 
+  const rawPerms = Array.isArray(profile?.permissions) ? profile.permissions : [];
+  const isAssignDenied =
+    rawPerms.includes("deny:task.assign") || rawPerms.includes("block:task.assign");
+  const isEscalateDenied =
+    rawPerms.includes("deny:task.escalate") || rawPerms.includes("block:task.escalate");
   const canManage = hasPermission("task.manage") || isSuperAdmin;
-  const canAssign = hasPermission("task.assign") || canManage;
-  const canEscalate = hasPermission("task.escalate") || canManage;
+  const canAssign = canManage || !isAssignDenied;
+  const canEscalate = canManage || !isEscalateDenied;
 
   const loadTask = async (id: string) => {
     setLoading(true);
@@ -358,8 +378,6 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       setTask(data);
       setTitleDraft(data.title);
       setDescDraft(data.description || "");
-      setHoldReasonDraft(data.hold_reason || "");
-      setHoldUntilDraft(data.hold_until || "");
     } catch (err: any) {
       setError(err?.response?.data?.detail || "Failed to load task details");
     } finally {
@@ -390,14 +408,16 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
 
   const loadV2Data = async () => {
     try {
-      const [labels, sprints, tasksRes] = await Promise.all([
+      const [labels, sprints, tasksRes, depts] = await Promise.all([
         tasksApi.fetchLabels().catch(() => []),
         tasksApi.fetchSprints().catch(() => []),
         tasksApi.getTasks({ limit: 100 }).catch(() => ({ items: [] })),
+        tasksApi.fetchTaskDepartments ? tasksApi.fetchTaskDepartments().catch(() => []) : Promise.resolve([]),
       ]);
       setAvailableLabels(labels);
       setAvailableSprints(sprints);
       setAvailableCandidateTasks(tasksRes.items || []);
+      setManagedDeptIds((depts || []).filter((d) => d.is_managed).map((d) => d.id));
     } catch (err) {
       console.error("Failed to load V2 options", err);
     }
@@ -414,6 +434,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       setShowAddWatcher(false);
       setIsHoldModalOpen(false);
       setIsAddingDependency(false);
+      setApprovalNotesDraft("");
     } else {
       setTask(null);
       setIsEditingTitle(false);
@@ -424,6 +445,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
       setShowAddWatcher(false);
       setIsHoldModalOpen(false);
       setIsAddingDependency(false);
+      setApprovalNotesDraft("");
     }
   }, [isOpen, taskId]);
 
@@ -451,40 +473,46 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
     };
   }, [isOpen, isHoldModalOpen, onClose]);
 
-  const handleIssueTypeChange = async (newType: IssueType) => {
-    if (!task) return;
+  const updateTaskOptimistically = async (
+    patch: Parameters<typeof tasksApi.updateTask>[1],
+    fallbackError: string
+  ): Promise<TaskDetail | null> => {
+    if (!task) return null;
     try {
-      const updated = await tasksApi.updateTask(task.id, { issue_type: newType });
+      const updated = await tasksApi.updateTask(task.id, {
+        ...patch,
+        version: task.version,
+      });
       setTask(updated);
       onTaskUpdated();
-      loadTimeline(task.id);
+      return updated;
     } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update issue type");
+      const status = err?.status ?? err?.response?.status;
+      const msg = err?.message || err?.response?.data?.detail || fallbackError;
+      alert(msg);
+      if (status === 409) {
+        await loadTask(task.id);
+      }
+      return null;
     }
+  };
+
+  const handleIssueTypeChange = async (newType: IssueType) => {
+    if (!task) return;
+    const updated = await updateTaskOptimistically({ issue_type: newType }, "Failed to update issue type");
+    if (updated) loadTimeline(task.id);
   };
 
   const handleParentTaskChange = async (parentId: string | null) => {
     if (!task) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, { parent_task_id: parentId });
-      setTask(updated);
-      onTaskUpdated();
-      loadTimeline(task.id);
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update parent task");
-    }
+    const updated = await updateTaskOptimistically({ parent_task_id: parentId }, "Failed to update parent task");
+    if (updated) loadTimeline(task.id);
   };
 
   const handleSprintChange = async (sprintId: string | null) => {
     if (!task) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, { sprint_id: sprintId });
-      setTask(updated);
-      onTaskUpdated();
-      loadTimeline(task.id);
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update sprint");
-    }
+    const updated = await updateTaskOptimistically({ sprint_id: sprintId }, "Failed to update sprint");
+    if (updated) loadTimeline(task.id);
   };
 
   const handleAddLabel = async (labelId: string) => {
@@ -577,9 +605,8 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
 
   const handleStatusChange = async (newStatus: TaskStatus) => {
     if (!task) return;
+    if (newStatus === "PENDING_APPROVAL") return;
     if (newStatus === "ON_HOLD") {
-      setHoldReasonDraft(task.hold_reason || "");
-      setHoldUntilDraft(task.hold_until || "");
       setIsHoldModalOpen(true);
       return;
     }
@@ -596,111 +623,84 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
         return;
       }
     }
-    try {
-      const updated = await tasksApi.updateTask(task.id, { status: newStatus });
-      setTask(updated);
-      onTaskUpdated();
-      loadTimeline(task.id);
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update status");
-    }
+    const updated = await updateTaskOptimistically({ status: newStatus }, "Failed to update status");
+    if (updated) loadTimeline(task.id);
   };
 
-  const handleConfirmHold = async () => {
-    if (!task) return;
-    if (!holdReasonDraft.trim()) {
-      alert("A valid, non-empty hold reason is required when placing a task ON_HOLD.");
-      return;
-    }
+  const handleConfirmHold = async ({
+    taskId: targetTaskId,
+    hold_reason,
+    hold_until,
+  }: PutTaskOnHoldConfirmPayload) => {
+    if (!task || task.id !== targetTaskId) return;
     try {
-      const updated = await tasksApi.updateTask(task.id, {
+      const updated = await tasksApi.updateTask(targetTaskId, {
         status: "ON_HOLD",
-        hold_reason: holdReasonDraft.trim(),
-        hold_until: holdUntilDraft || null,
+        hold_reason,
+        hold_until,
+        version: task.version,
       });
       setTask(updated);
       setIsHoldModalOpen(false);
       onTaskUpdated();
-      loadTimeline(task.id);
+      loadTimeline(targetTaskId);
     } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to put task on hold");
+      const status = err?.status ?? err?.response?.status;
+      if (status === 409) {
+        await loadTask(targetTaskId);
+      }
+      throw err;
     }
   };
 
   const handleResumeFromHold = async () => {
     if (!task) return;
+    const updated = await updateTaskOptimistically({ status: "IN_PROGRESS" }, "Failed to resume task");
+    if (updated) loadTimeline(task.id);
+  };
+
+  const handleApprovalAction = async (approved: boolean) => {
+    if (!task || approvalSubmitting) return;
+    setApprovalSubmitting(true);
     try {
-      const updated = await tasksApi.updateTask(task.id, {
-        status: "IN_PROGRESS",
+      const updated = await tasksApi.actionTaskApproval(task.id, {
+        approved,
+        notes: approvalNotesDraft.trim() || undefined,
       });
       setTask(updated);
+      setApprovalNotesDraft("");
       onTaskUpdated();
       loadTimeline(task.id);
     } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to resume task");
+      alert(err?.message || err?.response?.data?.detail || "Failed to process approval action");
+    } finally {
+      setApprovalSubmitting(false);
     }
   };
 
 
   const handlePriorityChange = async (newPriority: TaskPriority) => {
-    if (!task) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, { priority: newPriority });
-      setTask(updated);
-      onTaskUpdated();
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update priority");
-    }
+    await updateTaskOptimistically({ priority: newPriority }, "Failed to update priority");
   };
 
   const handleStartDateChange = async (dateStr: string) => {
-    if (!task) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, {
-        start_date: dateStr ? dateStr : null,
-      });
-      setTask(updated);
-      onTaskUpdated();
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update start date");
-    }
+    await updateTaskOptimistically({ start_date: dateStr ? dateStr : null }, "Failed to update start date");
   };
 
   const handleDueDateChange = async (dateStr: string) => {
-    if (!task) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, {
-        due_date: dateStr ? dateStr : null,
-      });
-      setTask(updated);
-      onTaskUpdated();
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to update due date");
-    }
+    await updateTaskOptimistically({ due_date: dateStr ? dateStr : null }, "Failed to update due date");
   };
 
   const handleSaveTitle = async () => {
     if (!task || !titleDraft.trim()) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, { title: titleDraft.trim() });
-      setTask(updated);
-      setIsEditingTitle(false);
-      onTaskUpdated();
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to save title");
-    }
+    const updated = await updateTaskOptimistically({ title: titleDraft.trim() }, "Failed to save title");
+    if (updated) setIsEditingTitle(false);
   };
 
   const handleSaveDesc = async () => {
     if (!task) return;
-    try {
-      const updated = await tasksApi.updateTask(task.id, { description: descDraft });
-      setTask(updated);
-      setIsEditingDesc(false);
-      onTaskUpdated();
-    } catch (err: any) {
-      alert(err?.response?.data?.detail || "Failed to save description");
-    }
+    const updated = await updateTaskOptimistically({ description: descDraft }, "Failed to save description");
+    if (updated) setIsEditingDesc(false);
   };
 
   const handleAddAssignee = async (userId: string) => {
@@ -908,6 +908,44 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
   const assigneesList = task?.assignees.filter((a) => a.assignment_role !== "WATCHER") || [];
   const watchersList = task?.assignees.filter((a) => a.assignment_role === "WATCHER") || [];
 
+  const isCreator = Boolean(task && profile?.id && task.created_by === profile.id);
+  const isActiveAssignee = Boolean(
+    task && profile?.id && assigneesList.some((a) => a.user_id === profile.id)
+  );
+  const isCreatorOrAssignee = isCreator || isActiveAssignee;
+  const isActiveDeptManagerOfTask = Boolean(
+    task &&
+      !canManage &&
+      (task as any).department_id &&
+      managedDeptIds.includes((task as any).department_id)
+  );
+  const canEditTask = Boolean(
+    task && (canManage || isCreatorOrAssignee || isActiveDeptManagerOfTask)
+  );
+  // Strict assignee-change authorization: active assignees CANNOT reassign tasks;
+  // only Admin / task.manage, original creator, or active Dept Manager of the task's department.
+  const canChangeAssignee = Boolean(
+    task &&
+      (typeof task.can_change_assignee === "boolean"
+        ? task.can_change_assignee
+        : canManage || (canAssign && (isCreator || isActiveDeptManagerOfTask)))
+  );
+  const isPreviousAssigneeReadOnly = Boolean(task && task.is_previously_assigned && !canEditTask);
+  const canCollaborate = Boolean(
+    task &&
+      (canEditTask ||
+        watchersList.some((w) => w.user_id === profile?.id) ||
+        (profile?.id && task.approver_id === profile.id))
+  );
+  const canEscalateTask = Boolean(
+    task && canEscalate && !isPreviousAssigneeReadOnly && canCollaborate
+  );
+  const canApproveTask = Boolean(
+    task &&
+      task.status === "PENDING_APPROVAL" &&
+      (canManage || (profile?.id && task.approver_id === profile.id && !isCreatorOrAssignee))
+  );
+
   const subtaskCount = task?.subtasks.length || 0;
   const completedCount = task?.subtasks.filter((s) => s.completed || s.status === "DONE").length || 0;
   const progressPercent = subtaskCount > 0 ? Math.round((completedCount / subtaskCount) * 100) : 0;
@@ -959,8 +997,30 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
               <span
                 style={{
-                  background: task?.status === "DONE" ? "#dcfce7" : task?.status === "IN_PROGRESS" ? "#eff6ff" : task?.status === "ON_HOLD" ? "#fef3c7" : "#f1f5f9",
-                  color: task?.status === "DONE" ? "#166534" : task?.status === "IN_PROGRESS" ? "#1e40af" : task?.status === "ON_HOLD" ? "#92400e" : "#475569",
+                  background:
+                    task?.status === "DONE"
+                      ? "#dcfce7"
+                      : task?.status === "IN_PROGRESS"
+                      ? "#eff6ff"
+                      : task?.status === "ON_HOLD"
+                      ? "#fef3c7"
+                      : task?.status === "PENDING_APPROVAL"
+                      ? "#f3e8ff"
+                      : task?.status === "REVIEW"
+                      ? "#e0f2fe"
+                      : "#f1f5f9",
+                  color:
+                    task?.status === "DONE"
+                      ? "#166534"
+                      : task?.status === "IN_PROGRESS"
+                      ? "#1e40af"
+                      : task?.status === "ON_HOLD"
+                      ? "#92400e"
+                      : task?.status === "PENDING_APPROVAL"
+                      ? "#6b21a8"
+                      : task?.status === "REVIEW"
+                      ? "#0369a1"
+                      : "#475569",
                   border: "1px solid #cbd5e1",
                   borderRadius: "12px",
                   padding: "2px 8px",
@@ -968,7 +1028,11 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   fontWeight: 700,
                 }}
               >
-                {task?.status === "ON_HOLD" ? "⏸️ ON HOLD" : task?.status?.replace("_", " ")}
+                {task?.status === "ON_HOLD"
+                  ? "⏸️ ON HOLD"
+                  : task?.status === "PENDING_APPROVAL"
+                  ? "⏳ PENDING APPROVAL (LEGACY)"
+                  : task?.status?.replace(/_/g, " ")}
               </span>
               <span
                 style={{
@@ -986,6 +1050,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
               {/* Issue Type Badge / Selector */}
               <select
                 value={task?.issue_type || "TASK"}
+                disabled={!canEditTask}
                 onChange={(e) => handleIssueTypeChange(e.target.value as IssueType)}
                 style={{
                   padding: "2px 8px",
@@ -995,7 +1060,8 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   border: "1px solid #c7d2fe",
                   background: "#e0e7ff",
                   color: "#3730a3",
-                  cursor: "pointer",
+                  cursor: canEditTask ? "pointer" : "not-allowed",
+                  opacity: canEditTask ? 1 : 0.75,
                 }}
               >
                 <option value="TASK">TASK</option>
@@ -1005,6 +1071,23 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <option value="EPIC">EPIC</option>
               </select>
 
+              {task && !canEditTask && (
+                <span
+                  data-testid="task-drawer-readonly-badge"
+                  style={{
+                    background: "#f1f5f9",
+                    color: "#475569",
+                    border: "1px solid #cbd5e1",
+                    padding: "2px 8px",
+                    borderRadius: "12px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                  }}
+                >
+                  🔒 Read-Only
+                </span>
+              )}
+
               {overdue && (
                 <span style={{ background: "#fee2e2", color: "#991b1b", padding: "2px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: 700 }}>
                   ⚠️ OVERDUE
@@ -1012,7 +1095,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
               )}
             </div>
 
-            {isEditingTitle ? (
+            {isEditingTitle && canEditTask ? (
               <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                 <input
                   type="text"
@@ -1037,21 +1120,21 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
               </div>
             ) : (
               <h2
-                onClick={() => setIsEditingTitle(true)}
-                title="Click to edit title"
+                onClick={() => canEditTask && setIsEditingTitle(true)}
+                title={canEditTask ? "Click to edit title" : undefined}
                 style={{
                   margin: 0,
                   fontSize: "17px",
                   fontWeight: 700,
                   color: "#0f172a",
-                  cursor: "pointer",
+                  cursor: canEditTask ? "pointer" : "default",
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
                 }}
               >
-                {task?.title || "Loading task..."}
-                <span style={{ fontSize: "12px", color: "#94a3b8" }}>✏️</span>
+                {task?.title ? task.title : <InlineTextSkeleton width={220} height={22} />}
+                {canEditTask && <span style={{ fontSize: "12px", color: "#94a3b8" }}>✏️</span>}
               </h2>
             )}
 
@@ -1091,17 +1174,19 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                     }}
                   >
                     {l.name}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveLabel(l.id)}
-                      title="Remove label"
-                      style={{ background: "none", border: "none", cursor: "pointer", color: l.color, padding: 0, fontSize: "10px" }}
-                    >
-                      ✕
-                    </button>
+                    {canEditTask && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveLabel(l.id)}
+                        title="Remove label"
+                        style={{ background: "none", border: "none", cursor: "pointer", color: l.color, padding: 0, fontSize: "10px" }}
+                      >
+                        ✕
+                      </button>
+                    )}
                   </span>
                 ))}
-              {availableLabels.filter((al) => !task?.labels?.some((tl) => tl.id === al.id)).length > 0 && (
+              {canEditTask && availableLabels.filter((al) => !task?.labels?.some((tl) => tl.id === al.id)).length > 0 && (
                 <select
                   defaultValue=""
                   onChange={(e) => {
@@ -1140,13 +1225,14 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <ReactionPicker
                   reactions={task.reactions}
                   onToggleReaction={handleToggleTaskReaction}
+                  disabled={!canCollaborate}
                 />
               </div>
             )}
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            {canEscalate && onEscalateRequest && task && (
+            {canEscalateTask && onEscalateRequest && task && (
               <button
                 type="button"
                 className="btn btn-small"
@@ -1226,6 +1312,33 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
             <div style={{ textAlign: "center", padding: "40px", color: "#ef4444" }}>{error || "Task not found."}</div>
           ) : drawerTab === "details" ? (
             <>
+              {/* Previously Assigned Historical Visibility Banner */}
+              {isPreviousAssigneeReadOnly && (
+                <div
+                  data-testid="previously-assigned-banner"
+                  style={{
+                    background: "#fffbeb",
+                    border: "1px solid #fcd34d",
+                    borderRadius: "8px",
+                    padding: "12px 14px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "4px",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, color: "#92400e", fontSize: "13px" }}>
+                    🕘 Previously Assigned to You (Read-Only History)
+                  </div>
+                  <div style={{ fontSize: "12px", color: "#78350f" }}>
+                    This task is no longer actively assigned to you
+                    {task.reassigned_at
+                      ? ` — reassigned on ${new Date(task.reassigned_at).toLocaleString()}`
+                      : ""}
+                    {task.reassigned_by_name ? ` by ${task.reassigned_by_name}` : ""}. You retain read-only visibility in your task history.
+                  </div>
+                </div>
+              )}
+
               {/* Progress Bar */}
               <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px", fontSize: "12.5px" }}>
@@ -1273,28 +1386,107 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                         )}
                       </div>
                     </div>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <button
-                        type="button"
-                        onClick={() => setIsHoldModalOpen(true)}
-                        className="btn btn-small"
-                        style={{ fontSize: "11.5px", padding: "3px 8px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}
-                      >
-                        ✏️ Edit Hold
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleResumeFromHold}
-                        className="btn btn-small btn-primary"
-                        style={{ fontSize: "11.5px", padding: "3px 10px", background: "#16a34a", borderColor: "#15803d" }}
-                      >
-                        ▶️ Resume Task
-                      </button>
-                    </div>
+                    {canEditTask && (
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          type="button"
+                          onClick={() => setIsHoldModalOpen(true)}
+                          className="btn btn-small"
+                          style={{ fontSize: "11.5px", padding: "3px 8px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}
+                        >
+                          ✏️ Edit Hold
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleResumeFromHold}
+                          className="btn btn-small btn-primary"
+                          style={{ fontSize: "11.5px", padding: "3px 10px", background: "#16a34a", borderColor: "#15803d" }}
+                        >
+                          ▶️ Resume Task
+                        </button>
+                      </div>
+                    )}
                   </div>
                   {task.hold_reason && (
                     <div style={{ fontSize: "12.5px", color: "#78350f", background: "#ffffff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #fef08a" }}>
                       <strong>Hold Reason:</strong> {task.hold_reason}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Approval Workflow Banner & Controls (BUG-12) */}
+              {task.status === "PENDING_APPROVAL" && (
+                <div
+                  data-testid="task-approval-banner"
+                  style={{
+                    background: "#faf5ff",
+                    border: "1px solid #d8b4fe",
+                    borderRadius: "8px",
+                    padding: "14px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <span style={{ fontSize: "18px" }}>⏳</span>
+                      <div>
+                        <div style={{ fontWeight: 700, color: "#6b21a8", fontSize: "13.5px" }}>
+                          Pending Approval (Legacy)
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "#7e22ce" }}>
+                          Approver: <strong>{task.approver?.full_name || "Designated Approver"}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  {task.approval_notes && (
+                    <div style={{ fontSize: "12px", color: "#581c87", background: "#ffffff", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e9d5ff" }}>
+                      <strong>Submission Notes:</strong> {task.approval_notes}
+                    </div>
+                  )}
+                  {canApproveTask ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <input
+                        type="text"
+                        placeholder="Optional approval / rejection notes..."
+                        value={approvalNotesDraft}
+                        onChange={(e) => setApprovalNotesDraft(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: "6px 10px",
+                          borderRadius: "6px",
+                          border: "1px solid #d8b4fe",
+                          fontSize: "12.5px",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                      <div style={{ display: "flex", gap: "8px" }}>
+                        <button
+                          type="button"
+                          disabled={approvalSubmitting}
+                          onClick={() => handleApprovalAction(true)}
+                          className="btn btn-small btn-primary"
+                          style={{ background: "#16a34a", borderColor: "#15803d", fontSize: "12px" }}
+                        >
+                          ✅ Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={approvalSubmitting}
+                          onClick={() => handleApprovalAction(false)}
+                          className="btn btn-small"
+                          style={{ background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", fontSize: "12px", fontWeight: 600 }}
+                        >
+                          ❌ Reject
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "11.5px", color: "#6b21a8", fontStyle: "italic" }}>
+                      Awaiting review by the designated approver.
                     </div>
                   )}
                 </div>
@@ -1307,14 +1499,25 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                     Status
                   </label>
                   <select
+                    aria-label="Task Status"
+                    data-testid="drawer-status-select"
                     value={task.status}
+                    disabled={!canEditTask}
                     onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
-                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", opacity: canEditTask ? 1 : 0.7 }}
                   >
                     <option value="TODO">To Do</option>
                     <option value="IN_PROGRESS">In Progress</option>
+                    <option value="REVIEW">In Review</option>
                     <option value="ON_HOLD">⏸️ On Hold</option>
-                    <option value="DONE">Completed</option>
+                    {task.status === "PENDING_APPROVAL" && (
+                      <option value="PENDING_APPROVAL" disabled>
+                        ⏳ Pending Approval (Legacy)
+                      </option>
+                    )}
+                    <option value="DONE" disabled={task.status === "PENDING_APPROVAL" && !canManage}>
+                      Completed
+                    </option>
                   </select>
                 </div>
                 <div>
@@ -1323,8 +1526,9 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   </label>
                   <select
                     value={task.priority}
+                    disabled={!canEditTask}
                     onChange={(e) => handlePriorityChange(e.target.value as TaskPriority)}
-                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", opacity: canEditTask ? 1 : 0.7 }}
                   >
                     <option value="LOW">Low</option>
                     <option value="MEDIUM">Medium</option>
@@ -1342,8 +1546,9 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   </label>
                   <select
                     value={task.parent_task_id || ""}
+                    disabled={!canEditTask}
                     onChange={(e) => handleParentTaskChange(e.target.value || null)}
-                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", opacity: canEditTask ? 1 : 0.7 }}
                   >
                     <option value="">None (Standalone / Epic)</option>
                     {availableCandidateTasks
@@ -1361,8 +1566,9 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   </label>
                   <select
                     value={task.sprint_id || ""}
+                    disabled={!canEditTask}
                     onChange={(e) => handleSprintChange(e.target.value || null)}
-                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", opacity: canEditTask ? 1 : 0.7 }}
                   >
                     <option value="">📦 Product Backlog</option>
                     {availableSprints.map((s) => (
@@ -1382,9 +1588,10 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   </label>
                   <input
                     type="date"
+                    disabled={!canEditTask}
                     value={task.start_date || ""}
                     onChange={(e) => handleStartDateChange(e.target.value)}
-                    style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", opacity: canEditTask ? 1 : 0.7 }}
                   />
                 </div>
                 <div>
@@ -1393,9 +1600,10 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   </label>
                   <input
                     type="date"
+                    disabled={!canEditTask}
                     value={task.due_date || ""}
                     onChange={(e) => handleDueDateChange(e.target.value)}
-                    style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                    style={{ width: "100%", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", opacity: canEditTask ? 1 : 0.7 }}
                   />
                 </div>
               </div>
@@ -1426,9 +1634,10 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>
                     👥 ASSIGNEES ({assigneesList.length})
                   </span>
-                  {canAssign && (
+                  {canChangeAssignee && (
                     <button
                       type="button"
+                      data-testid="add-assignee-btn"
                       onClick={() => setShowAddAssignee(!showAddAssignee)}
                       style={{
                         background: showAddAssignee ? "#eff6ff" : "transparent",
@@ -1446,7 +1655,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   )}
                 </div>
 
-                {showAddAssignee && (
+                {canChangeAssignee && showAddAssignee && (
                   <div style={{ marginBottom: "10px" }}>
                     <SearchableUserSelect
                       users={availableUsers}
@@ -1505,9 +1714,10 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                           </span>
                           <span>{name}</span>
                           <span style={{ fontSize: "11px", color: "#64748b" }}>({dept})</span>
-                          {canAssign && (
+                          {canChangeAssignee && (
                             <button
                               type="button"
+                              data-testid={`remove-assignee-${a.user_id}`}
                               onClick={() => handleRemoveAssignee(a.user_id)}
                               style={{
                                 border: "none",
@@ -1528,6 +1738,80 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                     })
                   )}
                 </div>
+
+                {/* Immutable Assignment History */}
+                {task.assignment_history && task.assignment_history.length > 0 && (
+                  <div
+                    data-testid="task-assignment-history"
+                    style={{
+                      marginTop: "10px",
+                      paddingTop: "8px",
+                      borderTop: "1px dashed #e2e8f0",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "5px",
+                    }}
+                  >
+                    <span style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>
+                      Assignment History ({task.assignment_history.length})
+                    </span>
+                    {task.assignment_history.map((h) => {
+                      const assigneeName =
+                        h.user?.full_name ||
+                        availableUsers.find((u) => u.id === h.user_id)?.full_name ||
+                        "User";
+                      const reassignedToName =
+                        h.reassigned_to_user?.full_name ||
+                        (h.reassigned_to_user_id
+                          ? availableUsers.find((u) => u.id === h.reassigned_to_user_id)?.full_name
+                          : null);
+                      const isCurrent = !h.unassigned_at;
+                      return (
+                        <div
+                          key={h.id}
+                          style={{
+                            fontSize: "11.5px",
+                            color: "#475569",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "6px",
+                            background: isCurrent ? "#f0fdf4" : "#f8fafc",
+                            border: isCurrent ? "1px solid #bbf7d0" : "1px solid #e2e8f0",
+                            borderRadius: "6px",
+                            padding: "5px 8px",
+                          }}
+                        >
+                          <div>
+                            <strong style={{ color: "#1e293b" }}>{assigneeName}</strong>
+                            <span style={{ color: "#64748b", marginLeft: "6px" }}>
+                              assigned {new Date(h.assigned_at).toLocaleDateString()}
+                            </span>
+                            {h.unassigned_at && (
+                              <span style={{ color: "#92400e", marginLeft: "6px" }}>
+                                • {reassignedToName ? `reassigned to ${reassignedToName}` : "unassigned"} on{" "}
+                                {new Date(h.unassigned_at).toLocaleDateString()}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              padding: "1px 6px",
+                              borderRadius: "10px",
+                              background: isCurrent ? "#dcfce7" : "#fef3c7",
+                              color: isCurrent ? "#15803d" : "#92400e",
+                            }}
+                          >
+                            {isCurrent ? "CURRENT" : "PREVIOUS"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Watchers */}
@@ -1536,25 +1820,27 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>
                     👁️ WATCHERS ({watchersList.length})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddWatcher(!showAddWatcher)}
-                    style={{
-                      background: showAddWatcher ? "#faf5ff" : "transparent",
-                      border: "1px solid #e9d5ff",
-                      borderRadius: "4px",
-                      color: "#9333ea",
-                      cursor: "pointer",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      padding: "2px 8px",
-                    }}
-                  >
-                    {showAddWatcher ? "Cancel" : "+ Add Watcher"}
-                  </button>
+                  {canEditTask && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddWatcher(!showAddWatcher)}
+                      style={{
+                        background: showAddWatcher ? "#faf5ff" : "transparent",
+                        border: "1px solid #e9d5ff",
+                        borderRadius: "4px",
+                        color: "#9333ea",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "2px 8px",
+                      }}
+                    >
+                      {showAddWatcher ? "Cancel" : "+ Add Watcher"}
+                    </button>
+                  )}
                 </div>
 
-                {showAddWatcher && (
+                {canEditTask && showAddWatcher && (
                   <div style={{ marginBottom: "10px" }}>
                     <SearchableUserSelect
                       users={availableUsers}
@@ -1613,22 +1899,24 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                           </span>
                           <span>{name}</span>
                           <span style={{ fontSize: "11px", color: "#64748b" }}>({dept})</span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveWatcher(w.user_id)}
-                            style={{
-                              border: "none",
-                              background: "transparent",
-                              color: "#9333ea",
-                              cursor: "pointer",
-                              fontSize: "12px",
-                              lineHeight: 1,
-                              fontWeight: "bold",
-                            }}
-                            title={`Remove ${name}`}
-                          >
-                            ✕
-                          </button>
+                          {canEditTask && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveWatcher(w.user_id)}
+                              style={{
+                                border: "none",
+                                background: "transparent",
+                                color: "#9333ea",
+                                cursor: "pointer",
+                                fontSize: "12px",
+                                lineHeight: 1,
+                                fontWeight: "bold",
+                              }}
+                              title={`Remove ${name}`}
+                            >
+                              ✕
+                            </button>
+                          )}
                         </span>
                       );
                     })
@@ -1641,7 +1929,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
               <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                   <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>DESCRIPTION</span>
-                  {!isEditingDesc && (
+                  {canEditTask && !isEditingDesc && (
                     <button
                       type="button"
                       className="btn btn-small"
@@ -1653,7 +1941,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   )}
                 </div>
 
-                {isEditingDesc ? (
+                {canEditTask && isEditingDesc ? (
                   <div>
                     <textarea
                       rows={4}
@@ -1683,38 +1971,40 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>
                     📎 TASK ATTACHMENTS ({task.attachments?.length || 0})
                   </span>
-                  <div>
-                    <input
-                      type="file"
-                      ref={taskFileInputRef}
-                      style={{ display: "none" }}
-                      multiple
-                      onChange={handleUploadTaskAttachment}
-                    />
-                    <button
-                      type="button"
-                      disabled={uploadingAttachment}
-                      onClick={() => taskFileInputRef.current?.click()}
-                      style={{
-                        background: "#eff6ff",
-                        border: "1px solid #bfdbfe",
-                        borderRadius: "4px",
-                        color: "#2563eb",
-                        cursor: "pointer",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        padding: "2px 8px",
-                      }}
-                    >
-                      {uploadingAttachment ? "Uploading..." : "+ Add Files"}
-                    </button>
-                  </div>
+                  {canEditTask && (
+                    <div>
+                      <input
+                        type="file"
+                        ref={taskFileInputRef}
+                        style={{ display: "none" }}
+                        multiple
+                        onChange={handleUploadTaskAttachment}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingAttachment}
+                        onClick={() => taskFileInputRef.current?.click()}
+                        style={{
+                          background: "#eff6ff",
+                          border: "1px solid #bfdbfe",
+                          borderRadius: "4px",
+                          color: "#2563eb",
+                          cursor: "pointer",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          padding: "2px 8px",
+                        }}
+                      >
+                        {uploadingAttachment ? "Uploading..." : "+ Add Files"}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <AttachmentList
                   attachments={task.attachments || []}
                   onDelete={(item) => item.id && handleDeleteTaskAttachment(item.id)}
-                  canDelete={canManage || task.created_by === profile?.id}
+                  canDelete={canEditTask && (canManage || task.created_by === profile?.id)}
                 />
               </div>
 
@@ -1724,25 +2014,27 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                   <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>
                     🎤 VOICE NOTES ({task.voice_notes?.length || 0})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowVoiceRecorder(!showVoiceRecorder)}
-                    style={{
-                      background: showVoiceRecorder ? "#fee2e2" : "#f0fdf4",
-                      border: showVoiceRecorder ? "1px solid #fca5a5" : "1px solid #bbf7d0",
-                      borderRadius: "4px",
-                      color: showVoiceRecorder ? "#dc2626" : "#16a34a",
-                      cursor: "pointer",
-                      fontSize: "12px",
-                      fontWeight: 600,
-                      padding: "2px 8px",
-                    }}
-                  >
-                    {showVoiceRecorder ? "Cancel" : "🎤 Record Voice Note"}
-                  </button>
+                  {canEditTask && (
+                    <button
+                      type="button"
+                      onClick={() => setShowVoiceRecorder(!showVoiceRecorder)}
+                      style={{
+                        background: showVoiceRecorder ? "#fee2e2" : "#f0fdf4",
+                        border: showVoiceRecorder ? "1px solid #fca5a5" : "1px solid #bbf7d0",
+                        borderRadius: "4px",
+                        color: showVoiceRecorder ? "#dc2626" : "#16a34a",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "2px 8px",
+                      }}
+                    >
+                      {showVoiceRecorder ? "Cancel" : "🎤 Record Voice Note"}
+                    </button>
+                  )}
                 </div>
 
-                {showVoiceRecorder && (
+                {canEditTask && showVoiceRecorder && (
                   <div style={{ marginBottom: "12px" }}>
                     <VoiceNoteRecorder
                       onRecordingComplete={handleSaveTaskVoiceNote}
@@ -1790,18 +2082,20 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
                   Mini-Task Subtasks ({task.subtasks.length})
                 </span>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-small"
-                  onClick={() => setIsAddingSubtask(!isAddingSubtask)}
-                  style={{ fontSize: "12px" }}
-                >
-                  {isAddingSubtask ? "Cancel" : "+ Add Mini-Task"}
-                </button>
+                {canEditTask && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-small"
+                    onClick={() => setIsAddingSubtask(!isAddingSubtask)}
+                    style={{ fontSize: "12px" }}
+                  >
+                    {isAddingSubtask ? "Cancel" : "+ Add Mini-Task"}
+                  </button>
+                )}
               </div>
 
               {/* Inline Subtask Form */}
-              {isAddingSubtask && (
+              {canEditTask && isAddingSubtask && (
                 <form
                   onSubmit={handleCreateSubtaskSubmit}
                   style={{
@@ -1894,6 +2188,12 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                   {task.subtasks.map((s) => {
                     const isDone = s.completed || s.status === "DONE";
+                    const isSubAssignee = Boolean(
+                      profile?.id &&
+                        (s.assignee_id === profile.id ||
+                          (s.assignees || []).some((sa) => sa.user_id === profile.id))
+                    );
+                    const canToggleSub = canEditTask || isSubAssignee;
                     return (
                       <div
                         key={s.id}
@@ -1908,12 +2208,13 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                         }}
                       >
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                          <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", flex: 1, minWidth: 0 }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: canToggleSub ? "pointer" : "default", flex: 1, minWidth: 0 }}>
                             <input
                               type="checkbox"
                               checked={isDone}
-                              onChange={() => handleToggleSubtask(s.id, isDone)}
-                              style={{ cursor: "pointer", width: "16px", height: "16px" }}
+                              disabled={!canToggleSub}
+                              onChange={() => canToggleSub && handleToggleSubtask(s.id, isDone)}
+                              style={{ cursor: canToggleSub ? "pointer" : "not-allowed", width: "16px", height: "16px" }}
                             />
                             <span
                               style={{
@@ -1932,13 +2233,15 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                                 {s.priority}
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSubtask(s.id)}
-                              style={{ background: "transparent", border: "none", color: "#ef4444", cursor: "pointer", fontSize: "13px" }}
-                            >
-                              ✕
-                            </button>
+                            {canEditTask && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSubtask(s.id)}
+                                style={{ background: "transparent", border: "none", color: "#ef4444", cursor: "pointer", fontSize: "13px" }}
+                              >
+                                ✕
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1968,7 +2271,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                         </div>
 
                         {/* Stage-Level Subtask Collaboration */}
-                        <SubtaskCollaborationSection subtaskId={s.id} />
+                        <SubtaskCollaborationSection subtaskId={s.id} readOnly={!canCollaborate && !isSubAssignee} />
                       </div>
                     );
                   })}
@@ -1982,26 +2285,28 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
                   Linked Dependencies &amp; Blockers ({task.dependencies?.length || 0})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setIsAddingDependency(!isAddingDependency)}
-                  style={{
-                    background: "#e0e7ff",
-                    color: "#4338ca",
-                    border: "1px solid #c7d2fe",
-                    fontWeight: 600,
-                    fontSize: "12px",
-                    padding: "4px 10px",
-                    borderRadius: "6px",
-                    cursor: "pointer",
-                  }}
-                >
-                  {isAddingDependency ? "Cancel" : "+ Link Task"}
-                </button>
+                {canEditTask && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAddingDependency(!isAddingDependency)}
+                    style={{
+                      background: "#e0e7ff",
+                      color: "#4338ca",
+                      border: "1px solid #c7d2fe",
+                      fontWeight: 600,
+                      fontSize: "12px",
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {isAddingDependency ? "Cancel" : "+ Link Task"}
+                  </button>
+                )}
               </div>
 
               {/* Add Dependency Form */}
-              {isAddingDependency && (
+              {canEditTask && isAddingDependency && (
                 <div
                   style={{
                     background: "#f8fafc",
@@ -2131,14 +2436,16 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteDependency(dep.id)}
-                        style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: "14px" }}
-                        title="Remove dependency link"
-                      >
-                        ✕
-                      </button>
+                      {canEditTask && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDependency(dep.id)}
+                          style={{ background: "none", border: "none", color: "#ef4444", cursor: "pointer", fontSize: "14px" }}
+                          title="Remove dependency link"
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2151,7 +2458,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                 <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
                   Unlimited Escalation Records ({task.escalations.length})
                 </span>
-                {onEscalateRequest && (
+                {canEscalateTask && onEscalateRequest && (
                   <button
                     type="button"
                     className="btn btn-small"
@@ -2204,7 +2511,10 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                       )}
 
                       {/* Independent Escalation Discussion */}
-                      <EscalationCollaborationSection escalationId={esc.id} />
+                      <EscalationCollaborationSection
+                        escalationId={esc.id}
+                        readOnly={!canCollaborate && esc.from_user !== profile?.id && esc.to_user !== profile?.id}
+                      />
                     </div>
                   ))}
                 </div>
@@ -2213,11 +2523,27 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
           ) : drawerTab === "comments" ? (
             /* Comments Tab */
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              <CommentComposer
-                placeholder="Write a comment, attach files or record a voice note..."
-                onSubmit={handleCreateTaskComment}
-                isSubmitting={postingComment}
-              />
+              {canCollaborate ? (
+                <CommentComposer
+                  placeholder="Write a comment, attach files or record a voice note..."
+                  onSubmit={handleCreateTaskComment}
+                  isSubmitting={postingComment}
+                />
+              ) : (
+                <div
+                  data-testid="comments-readonly-notice"
+                  style={{
+                    padding: "10px 12px",
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    color: "#64748b",
+                  }}
+                >
+                  🔒 Read-only view — commenting and reactions are disabled for non-participants.
+                </div>
+              )}
 
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 {task.comments.length === 0 ? (
@@ -2286,6 +2612,7 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                           size="sm"
                           reactions={c.reactions}
                           onToggleReaction={(emoji) => handleToggleCommentReaction(c.id, emoji)}
+                          disabled={!canCollaborate}
                         />
                       </div>
                     </div>
@@ -2325,7 +2652,15 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                           width: "10px",
                           height: "10px",
                           borderRadius: "50%",
-                          background: evt.event_type.includes("COMPLETED") ? "#16a34a" : evt.event_type.includes("ESCALATED") ? "#dc2626" : "#3b82f6",
+                          background: evt.event_type.includes("COMPLETED")
+                            ? "#16a34a"
+                            : evt.event_type.includes("ESCALATED")
+                            ? "#dc2626"
+                            : evt.event_type === "USER_REASSIGNED" || evt.event_type === "USER_UNASSIGNED"
+                            ? "#d97706"
+                            : evt.event_type === "USER_ASSIGNED"
+                            ? "#7c3aed"
+                            : "#3b82f6",
                           border: "2px solid #ffffff",
                         }}
                       />
@@ -2349,113 +2684,16 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
         </div>
       </div>
 
-      {/* On Hold Modal Dialog */}
-      {isHoldModalOpen && (
-        <div
-          style={{
-            position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: "rgba(15, 23, 42, 0.55)",
-            backdropFilter: "blur(3px)",
-            zIndex: 10005,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "16px",
-          }}
-          onClick={() => setIsHoldModalOpen(false)}
-        >
-          <div
-            style={{
-              background: "#ffffff",
-              borderRadius: "12px",
-              width: "480px",
-              maxWidth: "100%",
-              padding: "20px",
-              boxShadow: "0 20px 30px rgba(0,0,0,0.22)",
-              border: "1px solid #fde68a",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <span style={{ fontSize: "20px" }}>⏸️</span>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#92400e" }}>
-                  Put Task On Hold
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsHoldModalOpen(false)}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  fontSize: "18px",
-                  cursor: "pointer",
-                  color: "#92400e",
-                  lineHeight: 1,
-                  padding: "4px",
-                }}
-                title="Close"
-              >
-                ✕
-              </button>
-            </div>
-            <p style={{ fontSize: "12.5px", color: "#78350f", margin: "0 0 14px" }}>
-              Specify a reason for placing this task on hold and an optional expected resume date. All assignees and watchers will be notified.
-            </p>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                  Reason for Hold <span style={{ color: "#ef4444" }}>*</span>
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="e.g. Awaiting client review, pending vendor delivery, external blocker..."
-                  value={holdReasonDraft}
-                  onChange={(e) => setHoldReasonDraft(e.target.value)}
-                  style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                  Hold Until Date (Optional)
-                </label>
-                <input
-                  type="date"
-                  value={holdUntilDraft}
-                  onChange={(e) => setHoldUntilDraft(e.target.value)}
-                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
-                />
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setIsHoldModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ background: "#d97706", borderColor: "#b45309" }}
-                  onClick={handleConfirmHold}
-                  disabled={!holdReasonDraft.trim()}
-                >
-                  Confirm On Hold
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* On Hold Modal Dialog (Shared) */}
+      <PutTaskOnHoldModal
+        isOpen={isHoldModalOpen}
+        taskId={task?.id ?? null}
+        taskTitle={task?.title ?? null}
+        initialReason={task?.hold_reason ?? ""}
+        initialHoldUntil={task?.hold_until ?? ""}
+        onClose={() => setIsHoldModalOpen(false)}
+        onConfirm={handleConfirmHold}
+      />
     </div>
   );
 };

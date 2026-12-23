@@ -148,11 +148,32 @@ class ImportSummary:
         }
 
 
+MAX_IMPORT_BYTES = 20 * 1024 * 1024  # 20 MB
+MAX_IMPORT_ROWS = 10_000
+_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def neutralize_spreadsheet_cell(value: Any) -> Any:
+    """Neutralize CSV/Excel formula injection prefixes on string cells (AUD-029b)."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        if value and value[0] in _FORMULA_TRIGGER_PREFIXES:
+            return "'" + value
+        return value
+    return value
+
+
 def _read_csv_rows(raw_bytes: bytes) -> list[dict[str, str]]:
     """Parse CSV bytes into a list of header->value dict rows."""
     text = raw_bytes.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
-    return [dict(row) for row in reader]
+    rows: list[dict[str, str]] = []
+    for row in reader:
+        if len(rows) >= MAX_IMPORT_ROWS:
+            raise BadRequestException(f"Import file exceeds maximum allowed row limit ({MAX_IMPORT_ROWS} rows).")
+        rows.append(dict(row))
+    return rows
 
 
 def _read_excel_rows(raw_bytes: bytes) -> list[dict[str, str]]:
@@ -168,6 +189,8 @@ def _read_excel_rows(raw_bytes: bytes) -> list[dict[str, str]]:
     for raw_row in rows_iter:
         if raw_row is None or all(v is None for v in raw_row):
             continue
+        if len(rows) >= MAX_IMPORT_ROWS:
+            raise BadRequestException(f"Import file exceeds maximum allowed row limit ({MAX_IMPORT_ROWS} rows).")
         row = {header[i]: ("" if raw_row[i] is None else str(raw_row[i])) for i in range(len(header)) if i < len(raw_row)}
         rows.append(row)
     return rows
@@ -175,6 +198,8 @@ def _read_excel_rows(raw_bytes: bytes) -> list[dict[str, str]]:
 
 def parse_rows_from_file(filename: str, raw_bytes: bytes) -> list[dict[str, str]]:
     """Parse an uploaded CSV or XLSX file into a list of header->value dict rows."""
+    if len(raw_bytes) > MAX_IMPORT_BYTES:
+        raise BadRequestException(f"Import file exceeds maximum allowed size ({MAX_IMPORT_BYTES // (1024 * 1024)} MB).")
     lower = filename.lower()
     if lower.endswith(".csv"):
         return _read_csv_rows(raw_bytes)
@@ -279,23 +304,23 @@ async def run_import(
 
 
 def build_csv_export(headers: list[str], rows: list[dict[str, Any]]) -> bytes:
-    """Build CSV file bytes from a list of header names and row dicts."""
+    """Build CSV file bytes from a list of header names and row dicts (with formula neutralization)."""
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=headers, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow({h: ("" if row.get(h) is None else row.get(h)) for h in headers})
+        writer.writerow({h: neutralize_spreadsheet_cell(row.get(h)) for h in headers})
     return buffer.getvalue().encode("utf-8-sig")
 
 
 def build_excel_export(headers: list[str], rows: list[dict[str, Any]], *, sheet_title: str = "Export") -> bytes:
-    """Build .xlsx file bytes from a list of header names and row dicts."""
+    """Build .xlsx file bytes from a list of header names and row dicts (with formula neutralization)."""
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = sheet_title[:31]  # Excel sheet-title length limit
     sheet.append(headers)
     for row in rows:
-        sheet.append([row.get(h) for h in headers])
+        sheet.append([neutralize_spreadsheet_cell(row.get(h)) if row.get(h) is not None else None for h in headers])
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()

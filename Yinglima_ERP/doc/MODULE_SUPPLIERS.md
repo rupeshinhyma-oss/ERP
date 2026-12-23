@@ -3,7 +3,7 @@
 **System:** Yinglima_ERP (China Procurement & Sourcing)  
 **Module:** Supplier & Factory Management (`/suppliers`)  
 **Status:** Active / Production Ready  
-**Last Updated:** 2026-10-13  
+**Last Updated:** 2026-11-17  
 **Document Purpose:** Single source of truth detailing the exact business requirements, data structures, field validations, UI layouts, side-drawer specifications, and downstream cross-module integrations for the Supplier module.
 
 ---
@@ -588,3 +588,23 @@ The supplier list search bar (`placeholder="Search company, country, contact, ci
 5. **Products & Categories:**
    - Matches linked product categories, sub-categories, and catalogue products (`product_name`, `product_code`, `product_name_tally`, `product_name_invoice`).
 
+---
+
+### 7.12 Suppliers Table — Clean Typography, 2-Line Wrap & Hover Popover (`Suppliers.tsx`, `ItemPopoverCell.tsx`)
+
+1. **Wider Column Allocation:** `Category & Sub-Category` (`idx === 3`, `width: 215px`, `minWidth: 185px`, `maxWidth: 245px`) and `Products Supplied & Secondary` (`idx === 4`, `width: 240px`, `minWidth: 210px`, `maxWidth: 270px`) display full category and product titles without premature single-line clipping.
+2. **2-Line Wrapping (`maxLines={2}`):** Categories, Sub-Categories, Products Supplied (`ItemPopoverCell`), and Secondary Products (`TextPopoverCell`) wrap cleanly up to 2 lines (`-webkit-line-clamp: 2`).
+3. **Emoji-Free Table Cells & Clean `+N` Pills:** Removed `🏷️`, `📂`, `📦`, and `📍` emojis from the Suppliers table cells (Brand pill, Categories, Sub-Categories, Products Supplied, Secondary Products, and `+N` popover badges) for crisp enterprise readability.
+4. **Instant Styled Popover for Long Single Items (`showSinglePopover`):** Even when a supplier has only 1 linked item whose name exceeds 26 characters, hovering or clicking opens the styled portal popover showing the full name.
+
+---
+
+## Production Readiness Targeted Remediation (2026-11-30)
+
+- **Supplier Media Upload Validation (`AUD-040` — `suppliers/routes.py`):**
+  - Applied unified file size, extension allowlist, and magic-byte verification on `POST /api/v1/suppliers/upload-media`, blocking SVG/HTML Stored XSS payloads.
+- **Comprehensive Suppliers Bug-Fix, N+1 Storm Elimination & Import Hardening Pass (2026-12-18):**
+  - **Eliminated 263-Request N+1 Storm & Eager Mount Prefetches (`Suppliers.tsx`, `nameResolver.ts`, `lookups.ts`):** Removed `resolver.resolve()` calls from `chipList` during render; added per-table in-flight promise deduplication and 404 negative caching in `nameResolver.ts`; shared in-flight batch `/lookup` promises in `fetchNamesBatch`; added `enabled` gating to `useLookup` so heavy modal-only lookups (`existingSuppliers`, `categoriesLookup`, `subCategoriesLookup`, `productsLookup`, `fetchChinaId`) load lazily only when the form opens; removed duplicate `useLiveModule` reload and guarded `useLiveList` on `statusTab === "active"`.
+  - **Business Rules, OCC & Planning Sync (`suppliers/service.py`, `suppliers/routes.py`, `suppliers/schemas.py`, `suppliers/repository.py`, `trash/service.py`):** Blocked clearing `Existing` status to `None`/`Select` on both backend (`_validate_status_transition`, `update_current_status`) and frontend; fixed unchecking `Visited Factory/Office?` when `visit_remarks` existed; snapshotted `company_name`/`city_id`/`brand_description`/`current_status`/`supplier_grade` before `repository.update()` so Shipment Planning cells refresh accurately; exposed OCC `version` on `SupplierRead`/`SupplierListItemRead`/`SupplierUpdate`; allowed `"visit_media"` on `productgallery.delete` patches and `supplier.update` on `/upload-media`; added sort & date-range keys to `/suppliers` cache key and invalidated `"suppliers"` cache on Trash restore; allowed clearing optional contact fields (`exclude_unset=True`); filtered soft-deleted contacts out of search and exports; validated `visit_media` URL schemes against `javascript:` XSS.
+  - **Fast Bulk Import with Per-Row SAVEPOINTs (`suppliers/service.py`, `suppliers/validators.py`, `masters/import_export.py`):** Added per-row `session.begin_nested()` SAVEPOINTs in `run_import`; replaced row-by-row `self.create()` with an O(1) pre-indexed bulk insert path; preserved phone/WeChat/salutation fields when Contact Name is blank and resolved `Products Supplied`; allowed alphanumeric WeChat IDs, unescaped `'+` exported phones, rejected invalid enum values, enforced DB string max lengths, enforced strict Country → State → City hierarchy, validated all Update-mode rules before mutating links, and published bulk live events.
+  - **Frontend Form, Drawer & Bulk Action Hardening (`Suppliers.tsx`):** Preserved space-less `+Code` phone numbers and alphanumeric WeChat IDs; guarded `handleOpenDrawer` against stale fetches and applied `resolveImageUrl` + safe URL filtering on drawer photos; wired server-side header sorting; switched bulk actions to `Promise.allSettled` + auto-cleared `selectedIds` on page/filter change; fixed `handleSubmit`, `Save & Continue` / Contacts `canUpdate` gating, salutation `"—"` / `"Dr."`, and sub-category pruning guard.

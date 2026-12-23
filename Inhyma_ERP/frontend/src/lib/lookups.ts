@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { apiGet, toQueryString } from "./api";
+import { ApiError, apiGet, toQueryString } from "./api";
 
 export interface LookupResult<T> {
   items: T[];
@@ -134,10 +134,19 @@ export function useLookup<T>(apiBase: string, pageSize = 250, includeInactive = 
       if (!includeInactive) {
         queryParams.status = "active";
       }
-      promise = apiGet<T[]>(
-        apiBase + toQueryString(queryParams)
-      ).then(({ data }) => {
-        const raw = data || [];
+      const fetchLookup = async (): Promise<T[]> => {
+        try {
+          const { data } = await apiGet<T[]>(apiBase + toQueryString(queryParams));
+          return data || [];
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 403 && !apiBase.endsWith("/lookup")) {
+            const { data } = await apiGet<T[]>(`${apiBase}/lookup`);
+            return data || [];
+          }
+          throw err;
+        }
+      };
+      promise = fetchLookup().then((raw) => {
         const result = includeInactive ? raw : raw.filter((item) => isRecordActive(item));
         lookupCache.set(cacheKey, { items: result, timestamp: Date.now() });
         inFlightRequests.delete(cacheKey);

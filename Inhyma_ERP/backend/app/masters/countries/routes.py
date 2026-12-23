@@ -28,7 +28,7 @@ from app.events.dispatcher import EventDispatcher
 from app.masters.countries.dependencies import get_country_service
 from app.masters.countries.schemas import CountryLookupRead, CountryRead, CountryCreate, CountryUpdate, ImportSummaryRead
 from app.masters.countries.service import CountryService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/countries", tags=["Masters - Countries"])
 
@@ -90,7 +90,7 @@ async def create_country(
     payload: CountryCreate,
     request: Request,
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.create")),
+    current_user: CurrentUser = Depends(require_any_permission("country.create", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -120,7 +120,7 @@ async def list_countrys(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CountryService = Depends(get_country_service),
-    _current_user: CurrentUser = Depends(require_permission("country.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("country.view", "country.manage")),
 ) -> dict:
     """List countrys, with search/sort/filter/pagination."""
     countrys, total = await service.list_paginated(query)
@@ -159,7 +159,7 @@ async def export_countrys(
     request: Request,
     format: str = "csv",
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.export")),
+    current_user: CurrentUser = Depends(require_any_permission("country.export", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every country as a CSV or XLSX file."""
@@ -182,7 +182,7 @@ async def import_countrys(
     request: Request,
     file: UploadFile = File(...),
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.import")),
+    current_user: CurrentUser = Depends(require_any_permission("country.import", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import countrys from an uploaded CSV/XLSX file, validating every row."""
@@ -203,7 +203,7 @@ async def get_country(
     country_id: uuid.UUID,
     request: Request,
     service: CountryService = Depends(get_country_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(require_any_permission("country.view", "country.update", "country.manage")),
 ) -> dict:
     """Fetch a single country by ID (authenticated lookup)."""
     country = await service.get_by_id_or_raise(country_id)
@@ -217,7 +217,7 @@ async def update_country(
     payload: CountryUpdate,
     request: Request,
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.update")),
+    current_user: CurrentUser = Depends(require_any_permission("country.update", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -245,7 +245,7 @@ async def activate_country(
     country_id: uuid.UUID,
     request: Request,
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.update")),
+    current_user: CurrentUser = Depends(require_any_permission("country.update", "country.bulk_action", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -272,7 +272,7 @@ async def deactivate_country(
     country_id: uuid.UUID,
     request: Request,
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.update")),
+    current_user: CurrentUser = Depends(require_any_permission("country.update", "country.bulk_action", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -298,7 +298,7 @@ async def delete_country(
     country_id: uuid.UUID,
     request: Request,
     service: CountryService = Depends(get_country_service),
-    current_user: CurrentUser = Depends(require_permission("country.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("country.delete", "country.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

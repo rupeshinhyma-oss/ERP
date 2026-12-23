@@ -7,19 +7,128 @@ and dispatching events to mapped roles/departments and users.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from datetime import date
 from typing import Any, Sequence
 
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, object_session
 
 from app.notifications.models import Notification, NotificationRule
 from app.notifications.schemas import NotificationRuleUpdate
-from app.rbac.models import RoleAssignmentStatus, UserRole
+from app.rbac.models import Role, RoleAssignmentStatus, UserRole
 from app.users.models import User, UserStatus
 
 logger = logging.getLogger("notifications")
+
+_WS_PENDING_KEY = "_pending_ws_notifications"
+_ws_hooks_registered = False
+_ws_background_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _truncate_str(value: str | None, max_len: int, *, ellipsis: bool = False) -> str | None:
+    if value is None:
+        return None
+    if len(value) <= max_len:
+        return value
+    if ellipsis and max_len > 3:
+        return value[: max_len - 3] + "..."
+    return value[:max_len]
+
+
+def _remember_ws_notification(_mapper: Any, _connection: Any, target: Any) -> None:
+    session = object_session(target)
+    if session is None:
+        return
+    user_id = getattr(target, "user_id", None)
+    if user_id is None:
+        return
+    session.info.setdefault(_WS_PENDING_KEY, []).append(
+        {
+            "id": str(getattr(target, "id", "") or uuid.uuid4()),
+            "user_id": str(user_id),
+            "type": getattr(target, "type", None),
+            "module": getattr(target, "module", None),
+            "title": getattr(target, "title", None),
+        }
+    )
+
+
+def _on_ws_commit(session: Session) -> None:
+    pending = session.info.pop(_WS_PENDING_KEY, None)
+    if not pending:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _broadcast() -> None:
+        try:
+            from app.events.channels import user_channel
+            from app.events.dispatcher import EventDispatcher
+            from app.events.models import Event
+
+            dispatcher = EventDispatcher()
+            for item in pending:
+                try:
+                    uid = uuid.UUID(item["user_id"])
+                except (ValueError, TypeError):
+                    continue
+                ev = Event(
+                    event_type="notification.created",
+                    entity="notification",
+                    entity_id=item["id"],
+                    user_id=uid,
+                    changes={
+                        "type": item.get("type"),
+                        "module": item.get("module"),
+                        "title": item.get("title"),
+                    },
+                )
+                await dispatcher.publish(user_channel(uid), ev)
+        except Exception:  # noqa: BLE001
+            logger.exception("Live notification WebSocket broadcast failed.")
+
+    task = loop.create_task(_broadcast())
+    _ws_background_tasks.add(task)
+    task.add_done_callback(_ws_background_tasks.discard)
+
+
+def _on_ws_rollback(session: Session, *_: Any) -> None:
+    session.info.pop(_WS_PENDING_KEY, None)
+
+
+def register_notification_live_hooks() -> None:
+    """Attach after-commit WebSocket notification hooks once per process (idempotent)."""
+    global _ws_hooks_registered
+    if _ws_hooks_registered:
+        return
+    event.listen(Notification, "after_insert", _remember_ws_notification)
+    event.listen(Session, "after_commit", _on_ws_commit)
+    event.listen(Session, "after_rollback", _on_ws_rollback)
+    _ws_hooks_registered = True
+
+
+register_notification_live_hooks()
+
+
+def _parse_uuid_list(values: Sequence[Any] | None) -> list[uuid.UUID]:
+    """Parse a sequence of UUID-like values into a deduplicated, order-preserving list."""
+    parsed: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for val in values or []:
+        try:
+            uid = uuid.UUID(str(val))
+        except (ValueError, TypeError):
+            continue
+        if uid not in seen:
+            seen.add(uid)
+            parsed.append(uid)
+    return parsed
 
 
 class NotificationService:
@@ -29,7 +138,64 @@ class NotificationService:
     async def get_rules(db: AsyncSession) -> Sequence[NotificationRule]:
         stmt = select(NotificationRule).order_by(NotificationRule.module, NotificationRule.created_at)
         result = await db.execute(stmt)
-        return result.scalars().all()
+        rules = list(result.scalars().all())
+        if not rules:
+            return rules
+
+        all_role_uuids = _parse_uuid_list(
+            [rid for rule in rules for rid in (rule.role_ids or [])]
+        )
+        all_user_uuids = _parse_uuid_list(
+            [uid for rule in rules for uid in (rule.user_ids or [])]
+        )
+
+        valid_role_set: set[uuid.UUID] = set()
+        if all_role_uuids:
+            role_res = await db.execute(
+                select(Role.id).where(
+                    Role.id.in_(all_role_uuids),
+                    Role.deleted_at.is_(None),
+                )
+            )
+            valid_role_set = set(role_res.scalars().all())
+
+        valid_user_set: set[uuid.UUID] = set()
+        if all_user_uuids:
+            user_res = await db.execute(
+                select(User.id).where(
+                    User.id.in_(all_user_uuids),
+                    User.deleted_at.is_(None),
+                )
+            )
+            valid_user_set = set(user_res.scalars().all())
+
+        changed = False
+        for rule in rules:
+            cleaned_roles = [
+                str(rid)
+                for rid in _parse_uuid_list(rule.role_ids)
+                if rid in valid_role_set
+            ]
+            if cleaned_roles != (rule.role_ids or []):
+                rule.role_ids = cleaned_roles
+                changed = True
+
+            cleaned_users = [
+                str(uid)
+                for uid in _parse_uuid_list(rule.user_ids)
+                if uid in valid_user_set
+            ]
+            if cleaned_users != (rule.user_ids or []):
+                rule.user_ids = cleaned_users
+                changed = True
+
+        if changed:
+            await db.flush()
+            info = getattr(db, "info", None)
+            if isinstance(info, dict):
+                info["_notification_rules_pruned"] = True
+
+        return rules
 
     @staticmethod
     async def get_rule_by_key(db: AsyncSession, event_key: str) -> NotificationRule | None:
@@ -46,9 +212,33 @@ class NotificationService:
             return None
 
         if data.role_ids is not None:
-            rule.role_ids = data.role_ids
+            parsed_roles = _parse_uuid_list(data.role_ids)
+            if parsed_roles:
+                res = await db.execute(
+                    select(Role.id).where(
+                        Role.id.in_(parsed_roles),
+                        Role.deleted_at.is_(None),
+                    )
+                )
+                valid_role_set = set(res.scalars().all())
+                rule.role_ids = [str(rid) for rid in parsed_roles if rid in valid_role_set]
+            else:
+                rule.role_ids = []
+
         if data.user_ids is not None:
-            rule.user_ids = data.user_ids
+            parsed_users = _parse_uuid_list(data.user_ids)
+            if parsed_users:
+                res = await db.execute(
+                    select(User.id).where(
+                        User.id.in_(parsed_users),
+                        User.deleted_at.is_(None),
+                    )
+                )
+                valid_user_set = set(res.scalars().all())
+                rule.user_ids = [str(uid) for uid in parsed_users if uid in valid_user_set]
+            else:
+                rule.user_ids = []
+
         if data.is_active is not None:
             rule.is_active = data.is_active
 
@@ -114,54 +304,79 @@ class NotificationService:
         if not rule or not rule.is_active:
             return []
 
-        recipient_ids: set[uuid.UUID] = set()
+        candidate_ids: set[uuid.UUID] = set()
 
         # 1. Parse directly assigned user IDs
-        for uid_str in rule.user_ids or []:
-            try:
-                recipient_ids.add(uuid.UUID(str(uid_str)))
-            except (ValueError, TypeError):
-                pass
+        for uid in _parse_uuid_list(rule.user_ids):
+            candidate_ids.add(uid)
 
-        # 2. Parse mapped role/department IDs and find active member users
-        role_uuids: list[uuid.UUID] = []
-        for rid_str in rule.role_ids or []:
-            try:
-                role_uuids.append(uuid.UUID(str(rid_str)))
-            except (ValueError, TypeError):
-                pass
-
+        # 2. Parse mapped role/department IDs and find active, non-expired member users of active roles
+        role_uuids = _parse_uuid_list(rule.role_ids)
         if role_uuids:
-            stmt = select(UserRole.user_id).where(
-                UserRole.role_id.in_(role_uuids),
-                UserRole.status == RoleAssignmentStatus.ACTIVE,
+            today = date.today()
+            stmt = (
+                select(UserRole.user_id)
+                .join(Role, Role.id == UserRole.role_id)
+                .where(
+                    UserRole.role_id.in_(role_uuids),
+                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+                    or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+                    Role.deleted_at.is_(None),
+                )
             )
             res = await db.execute(stmt)
             for r in res.scalars():
-                recipient_ids.add(r)
+                candidate_ids.add(r)
 
-        # 3. Exclude sender so they don't notify themselves
-        if sender_id and sender_id in recipient_ids:
-            recipient_ids.remove(sender_id)
+        # 3. Filter to active, non-deleted users only and exclude sender
+        if sender_id and sender_id in candidate_ids:
+            candidate_ids.remove(sender_id)
+
+        if not candidate_ids:
+            return []
+
+        active_users_res = await db.execute(
+            select(User.id).where(
+                User.id.in_(candidate_ids),
+                User.deleted_at.is_(None),
+                User.is_active.is_(True),
+                User.status == UserStatus.ACTIVE,
+            )
+        )
+        recipient_ids = set(active_users_res.scalars().all())
 
         if not recipient_ids:
             return []
 
-        # 4. Create notification records in bulk
-        for r_user_id in recipient_ids:
-            notif = Notification(
-                user_id=r_user_id,
-                sender_id=sender_id,
-                type=rule.event_key,
-                module=rule.module,
-                title=title,
-                message=message,
-                link=link,
-                is_read=False,
-            )
-            db.add(notif)
+        # 4. Create notification records in bulk (safely truncated + SAVEPOINT isolated so failures never poison caller tx)
+        safe_type = _truncate_str(rule.event_key, 50) or "notification"
+        safe_module = _truncate_str(rule.module, 50)
+        safe_title = _truncate_str(title, 255, ellipsis=True) or "Notification"
+        safe_link = link if (link is None or len(link) <= 255) else None
 
-        await db.flush()
+        def _add_records() -> None:
+            for r_user_id in recipient_ids:
+                notif = Notification(
+                    user_id=r_user_id,
+                    sender_id=sender_id,
+                    type=safe_type,
+                    module=safe_module,
+                    title=safe_title,
+                    message=message,
+                    link=safe_link,
+                    is_read=False,
+                )
+                db.add(notif)
+
+        if isinstance(db, AsyncSession):
+            async with db.begin_nested():
+                _add_records()
+                await db.flush()
+        else:
+            _add_records()
+            await db.flush()
+
         logger.info(f"Dispatched notification '{event_key}' to {len(recipient_ids)} recipients.")
         return list(recipient_ids)
 

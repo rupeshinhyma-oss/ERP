@@ -136,7 +136,7 @@ async def revoke_credential(
     service: ErpServiceIdentityService = Depends(get_service_identity_service),
 ) -> dict:
     """Revoke a service credential. The row remains for audit history; only `revoked_at` is set."""
-    credential = await service.revoke(credential_id, actor=principal)
+    credential = await service.revoke(credential_id, actor=principal, erp_instance_id=erp_id)
     return build_success_response(
         ErpServiceCredentialRead.model_validate(credential).model_dump(mode="json"),
         request_id=_request_id(request),

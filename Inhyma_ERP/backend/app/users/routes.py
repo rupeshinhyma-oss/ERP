@@ -25,11 +25,15 @@ from app.core.exceptions import BadRequestException, ForbiddenException
 from app.federation.erp_main_client import push_password_to_erp_main, push_profile_to_erp_main
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
+from app.events.channels import user_channel
+from app.events.dependencies import get_event_dispatcher
+from app.events.dispatcher import EventDispatcher
+from app.events.models import Event
 from app.integration.jobs import enqueue_dispatch
 from app.integration.repository import IntegrationOutboxRepository
 from app.integration.service import IntegrationService
 from app.queue.service import QueueService
-from app.rbac.dependencies import get_rbac_service, require_permission
+from app.rbac.dependencies import get_rbac_service, require_any_permission, require_permission
 from app.rbac.repository import UserRoleRepository
 from app.rbac.service import RBACService
 from app.users.models import User
@@ -124,6 +128,89 @@ async def _user_with_roles(
     return UserWithRoles(**user_dict)
 
 
+async def _users_with_roles_batch(
+    users: list[User], db: AsyncSession
+) -> list[UserWithRoles]:
+    """
+    Batch-shape a page of ``User`` rows into ``UserWithRoles`` with constant SQL
+    round-trips (roles + optional managers + primary/fallback positions), eliminating
+    the per-user N+1 query storm while preserving identical field/filter semantics
+    to :func:`_user_with_roles`.
+    """
+    if not users:
+        return []
+
+    from datetime import date
+    from sqlalchemy import or_, select
+    from app.rbac.models import Role, RoleAssignmentStatus, UserRole
+
+    user_ids = [u.id for u in users]
+
+    # 1. Batch active role names (exact same effective-date / non-deleted filters as UserRoleRepository.list_for_user)
+    today = date.today()
+    roles_stmt = (
+        select(UserRole.user_id, Role.name)
+        .join(Role, Role.id == UserRole.role_id)
+        .where(
+            UserRole.user_id.in_(user_ids),
+            Role.deleted_at.is_(None),
+            UserRole.status == RoleAssignmentStatus.ACTIVE,
+            or_(UserRole.effective_from.is_(None), UserRole.effective_from <= today),
+            or_(UserRole.effective_to.is_(None), UserRole.effective_to >= today),
+        )
+    )
+    roles_by_user: dict[uuid.UUID, list[str]] = {}
+    for uid, rname in (await db.execute(roles_stmt)).all():
+        roles_by_user.setdefault(uid, []).append(rname)
+
+    # 2. Batch manager display names only when at least one user on the page has a manager_id
+    mgr_map: dict[uuid.UUID, str] = {}
+    manager_ids = list({u.manager_id for u in users if u.manager_id is not None})
+    if manager_ids:
+        mgr_res = await db.execute(select(User).where(User.id.in_(manager_ids)))
+        for mgr in mgr_res.scalars().all():
+            mgr_map[mgr.id] = mgr.full_name
+
+    # 3. Batch active positions (prefer is_primary=True, falling back to any active position)
+    pos_map: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
+    try:
+        from app.org_structure.models import EmployeePositionAssignment, OrgRecordStatus, Position
+
+        pos_stmt = (
+            select(
+                EmployeePositionAssignment.employee_id,
+                EmployeePositionAssignment.is_primary,
+                Position.id,
+                Position.name,
+            )
+            .join(EmployeePositionAssignment, EmployeePositionAssignment.position_id == Position.id)
+            .where(
+                EmployeePositionAssignment.employee_id.in_(user_ids),
+                EmployeePositionAssignment.status == OrgRecordStatus.ACTIVE,
+            )
+            .order_by(EmployeePositionAssignment.is_primary.desc())
+        )
+        for emp_id, _is_primary, pid, pname in (await db.execute(pos_stmt)).all():
+            if emp_id not in pos_map:
+                pos_map[emp_id] = (pid, pname)
+    except Exception:
+        pass
+
+    shaped: list[UserWithRoles] = []
+    for user in users:
+        role_names = roles_by_user.get(user.id) or ["user"]
+        pos_entry = pos_map.get(user.id)
+        user_dict = UserRead.model_validate(user).model_dump()
+        user_dict["roles"] = role_names
+        user_dict["employee_name"] = user.full_name
+        user_dict["manager_name"] = mgr_map.get(user.manager_id) if user.manager_id else None
+        user_dict["position_id"] = pos_entry[0] if pos_entry else None
+        user_dict["position_name"] = pos_entry[1] if pos_entry else None
+        shaped.append(UserWithRoles(**user_dict))
+
+    return shaped
+
+
 async def _record_user_action(
     *,
     audit_service: AuditService,
@@ -195,7 +282,7 @@ async def _publish_user_integration_event(
 async def create_user(
     payload: UserCreate,
     request: Request,
-    current_user: CurrentUser = Depends(require_permission("user.create")),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     """Direct user creation is disabled. Users are provisioned centrally via ERP_Main."""
     raise ForbiddenException(
@@ -212,7 +299,7 @@ async def list_users(
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
     db: AsyncSession = Depends(get_db_session),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """List users, paginated, with optional query and status search filters."""
     users, total = await user_service.list_users(
@@ -221,10 +308,8 @@ async def list_users(
         query=query,
         status=status,
     )
-    items = []
-    for u in users:
-        u_with_roles = await _user_with_roles(u, rbac_service, db=db)
-        items.append(u_with_roles.model_dump(mode="json"))
+    shaped_users = await _users_with_roles_batch(users, db=db)
+    items = [u_with_roles.model_dump(mode="json") for u_with_roles in shaped_users]
     data = {
         "items": items,
         "total": total,
@@ -247,7 +332,7 @@ async def list_all_users(
     request: Request,
     active_only: bool = Query(default=False),
     user_service: UserService = Depends(get_user_service),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """Return every non-deleted user, optionally restricted to active users for cross-module dropdowns."""
     users = await user_service.user_repository.list_all()
@@ -265,7 +350,7 @@ async def get_department_manager(
     role_id: uuid.UUID,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """Find and return the manager for a given department/role."""
     from collections import Counter
@@ -364,7 +449,7 @@ async def get_user(
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
     db: AsyncSession = Depends(get_db_session),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """Fetch a single user, with assigned role names expanded."""
     user = await user_service.get_by_id_or_raise(user_id)
@@ -389,6 +474,18 @@ async def enforce_central_identity(user_service, user_id: uuid.UUID, payload) ->
         )
 
 
+_SELF_UPDATE_FORBIDDEN_FIELDS = frozenset({
+    "position_id",
+    "manager_id",
+    "employee_code",
+    "employment_type",
+    "employment_status",
+    "date_of_joining",
+    "username",
+    "notes",
+})
+
+
 @router.patch("/{user_id}", summary="Update a user's profile")
 async def update_user(
     user_id: uuid.UUID,
@@ -400,9 +497,29 @@ async def update_user(
     db: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Update a user's non-credential profile fields."""
-    if current_user.id != user_id and "user.action" not in current_user.permissions and not current_user.is_super_admin:
+    can_assign_dept_manager = (
+        ("roles_permissions.action" in current_user.permissions or "roles_permissions.manage" in current_user.permissions)
+        and payload.model_fields_set == {"manager_id"}
+    )
+    can_manage_users = (
+        current_user.is_super_admin
+        or "*" in current_user.permissions
+        or "user.action" in current_user.permissions
+        or "user.manage" in current_user.permissions
+        or "user.update" in current_user.permissions
+        or can_assign_dept_manager
+    )
+    if current_user.id != user_id and not can_manage_users:
         from app.core.exceptions import ForbiddenException
         raise ForbiddenException("You do not have permission to modify this user account.")
+
+    if current_user.id == user_id and not can_manage_users:
+        forbidden_touched = sorted(payload.model_fields_set & _SELF_UPDATE_FORBIDDEN_FIELDS)
+        if forbidden_touched:
+            from app.core.exceptions import ForbiddenException
+            raise ForbiddenException(
+                f"You do not have permission to modify administrative profile fields: {', '.join(forbidden_touched)}."
+            )
 
     await enforce_central_identity(user_service, user_id, payload)
 
@@ -486,7 +603,7 @@ async def reset_password(
     request: Request,
     payload: ResetPasswordRequest | None = None,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Set a custom password or generate a new temporary password for a user."""
@@ -516,7 +633,7 @@ async def activate_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local activation is disabled. Managed centrally via ERP_Main."""
@@ -530,7 +647,7 @@ async def deactivate_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local deactivation is disabled. Managed centrally via ERP_Main."""
@@ -544,7 +661,7 @@ async def suspend_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local suspension is disabled. Managed centrally via ERP_Main."""
@@ -558,7 +675,7 @@ async def unsuspend_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Direct local unsuspension is disabled. Managed centrally via ERP_Main."""
@@ -572,7 +689,7 @@ async def unlock_user(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Clear a user's failed-login lockout state."""
@@ -596,8 +713,11 @@ async def assign_role(
     request: Request,
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("user.action", "user.manage", "roles_permissions.action", "roles_permissions.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
+    event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
     """Assign a role to a user."""
     role = await rbac_service.get_role_or_raise(payload.role_id)
@@ -616,6 +736,11 @@ async def assign_role(
         description=f"Assigned role {role.name!r} to user.",
         new_values={"role_id": str(payload.role_id), "role_name": role.name},
     )
+    await rbac_service.role_repository.session.commit()
+    await event_dispatcher.publish(
+        user_channel(user_id),
+        Event(event_type="PERMISSIONS_UPDATED", entity="user_roles", entity_id=str(user_id)),
+    )
     return build_success_response(data={"assigned": True}, request_id=request.state.request_id)
 
 
@@ -626,8 +751,11 @@ async def remove_role(
     request: Request,
     user_service: UserService = Depends(get_user_service),
     rbac_service: RBACService = Depends(get_rbac_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(
+        require_any_permission("user.action", "user.manage", "roles_permissions.action", "roles_permissions.manage")
+    ),
     audit_service: AuditService = Depends(get_audit_service),
+    event_dispatcher: EventDispatcher = Depends(get_event_dispatcher),
 ) -> dict:
     """Remove a role assignment from a user."""
     role = await rbac_service.get_role_or_raise(role_id)
@@ -642,6 +770,11 @@ async def remove_role(
         description=f"Removed role {role.name!r} from user.",
         new_values={"role_id": str(role_id), "role_name": role.name},
     )
+    await rbac_service.role_repository.session.commit()
+    await event_dispatcher.publish(
+        user_channel(user_id),
+        Event(event_type="PERMISSIONS_UPDATED", entity="user_roles", entity_id=str(user_id)),
+    )
     return build_success_response(data={"removed": True}, request_id=request.state.request_id)
 
 
@@ -650,7 +783,7 @@ async def view_sessions(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    _current_user: CurrentUser = Depends(require_permission("user.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("user.view", "user.manage")),
 ) -> dict:
     """List a user's currently active login sessions (device, IP, timestamps)."""
     sessions = await user_service.view_active_sessions(user_id)
@@ -663,7 +796,7 @@ async def force_logout(
     user_id: uuid.UUID,
     request: Request,
     user_service: UserService = Depends(get_user_service),
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Revoke every active session for a user, immediately invalidating their refresh tokens."""
@@ -685,7 +818,7 @@ async def force_logout(
 @router.delete("/{user_id}", summary="Delete a user (permanently disabled)")
 async def delete_user(
     user_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_permission("user.action")),
+    current_user: CurrentUser = Depends(require_any_permission("user.action", "user.manage")),
 ) -> dict:
     """User deletion has been permanently disabled; users must only be deactivated."""
     raise BadRequestException(

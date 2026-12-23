@@ -37,7 +37,7 @@ import {
   downloadExport,
   toQueryString,
 } from "@/lib/api";
-import { createNameResolver } from "@/lib/nameResolver";
+import { createMasterBatchFetcher, createNameResolver } from "@/lib/nameResolver";
 import { useAuth, useSrNoJump, isSrNoQuery, usePendingGuard, useModalHistorySync } from "@/lib/hooks";
 import { useOptions, optionValues } from "@/lib/options";
 import {
@@ -98,25 +98,6 @@ const COMPANY_IMPORT_HEADERS: ImportHeader[] = [
   { key: "Overall Remarks", label: "Overall Remarks" },
   { key: "Status", label: "Status" },
 ];
-
-const COMPANY_SECTORS = [
-  "Automobile",
-  "Bakery",
-  "Beverage",
-  "Chemical",
-  "Confectionary",
-  "Dairy",
-  "Electrical",
-  "Electronics",
-  "Hardware",
-  "Mechanical Items",
-  "Other Food",
-  "Others (Misc.)",
-  "Pharmaceutical",
-  "Snacks",
-  "Textile",
-];
-
 
 const GST_STATE_CODE_MAP: Record<string, string> = {
   "01": "Jammu and Kashmir",
@@ -1228,14 +1209,16 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   const POTENTIAL_BUSINESS_OPTIONS = optionValues(companyOptionGroups, "company.potential_business_per_month");
   const DIRECT_IMPORT_OPTIONS = optionValues(companyOptionGroups, "company.direct_import_from_china");
   const IMPORT_VOLUME_OPTIONS = optionValues(companyOptionGroups, "company.monthly_import_volume");
-  const canCreate = hasPermission("company.create") || hasPermission("supplier.create");
-  const canUpdate = hasPermission("company.update") || hasPermission("supplier.update");
-  const canDelete = hasPermission("company.delete") || hasPermission("supplier.delete");
-  const canExport = hasPermission("company.export") || hasPermission("supplier.export");
-  const canImport = hasPermission("company.import") || hasPermission("supplier.import");
-  const canBulkAction = hasPermission("company.bulk_action") || hasPermission("supplier.bulk_action");
-  const canEditGrade = hasPermission("company.grade_edit") || hasPermission("supplier.grade_edit") || canUpdate;
-  const canEditPotential = hasPermission("company.potential_edit") || hasPermission("supplier.potential_edit") || canUpdate;
+  const canManageAll = hasPermission("company.manage");
+  const canQuickAdd = canManageAll || hasPermission("company.quick_add");
+  const canCreate = canManageAll || hasPermission("company.create");
+  const canUpdate = canManageAll || hasPermission("company.update");
+  const canDelete = canManageAll || hasPermission("company.delete");
+  const canExport = canManageAll || hasPermission("company.export");
+  const canImport = canManageAll || hasPermission("company.import");
+  const canBulkAction = canManageAll || hasPermission("company.bulk_action");
+  const canEditGrade = canManageAll || hasPermission("company.grade_edit");
+  const canEditPotential = canManageAll || hasPermission("company.potential_edit");
 
   const [rows, setRows] = useState<Company[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta | undefined>();
@@ -1305,6 +1288,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   const [filterDistricts, setFilterDistricts] = useState<Array<{ id: string; name: string; state_id?: string }>>([]);
   const [filterCities, setFilterCities] = useState<Array<{ id: string; name: string; state_id?: string; district_id?: string }>>([]);
   const [companyCategories, setCompanyCategories] = useState<Array<{ id: string; name: string; business_type?: string }>>([]);
+  const [companySectors, setCompanySectors] = useState<string[]>([]);
   const [filterSalesPersons, setFilterSalesPersons] = useState<Array<{ id: string; display_name?: string | null; full_name: string; username: string }>>([]);
   const [salesPersons, setSalesPersons] = useState<Array<{ id: string; display_name?: string | null; full_name: string; username: string }>>([]);
   const [filterBusinessTypes] = useState<Array<{ value: string; label: string }>>([
@@ -1334,6 +1318,19 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
       .then((res) => {
         if (res?.data) {
           setCompanyCategories(res.data);
+        }
+      })
+      .catch(() => { });
+
+    void apiGet<Array<{ id: string; name: string }>>("/masters/company-sectors/lookup")
+      .then((res) => {
+        if (res?.data && Array.isArray(res.data)) {
+          setCompanySectors(
+            res.data
+              .map((s) => (s.name || "").trim())
+              .filter(Boolean)
+              .sort((a, b) => a.localeCompare(b))
+          );
         }
       })
       .catch(() => { });
@@ -1530,8 +1527,12 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   const [alertPopup, setAlertPopup] = useState<{ title: string; message: string } | null>(null);
   const [drawerCompany, setDrawerCompany] = useState<Company | null>(null);
   const displayOrder = useMemo(() => {
-    return Array.from({ length: COMPANY_TABLE_COLUMNS.length }, (_, i) => i);
-  }, []);
+    return Array.from({ length: COMPANY_TABLE_COLUMNS.length }, (_, i) => i).filter((idx) => {
+      if (idx === 0 && !canBulkAction) return false;
+      if (idx === 14 && !canUpdate) return false;
+      return true;
+    });
+  }, [canBulkAction, canUpdate]);
 
   const getFreezeStyle = useCallback((_colIdx: number, isHeader = false): React.CSSProperties => {
     return isHeader
@@ -1576,10 +1577,10 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   useModalHistorySync(isImportPageOpen, () => setIsImportPageOpen(false));
 
   useEffect(() => {
-    if (defaultAdd || isAddParam) {
+    if ((defaultAdd || isAddParam) && canCreate) {
       void openModal(null, "full");
     }
-  }, [defaultAdd, isAddParam]);
+  }, [defaultAdd, isAddParam, canCreate]);
 
   /* Quick Add Drawer state */
   const [quickDrawerOpen, setQuickDrawerOpen] = useState(false);
@@ -1653,6 +1654,9 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
     setQuickDrawerOpen(true);
   }, [getLoggedInSalesPersonId]);
 
+  const getLoggedInSalesPersonIdRef = useRef(getLoggedInSalesPersonId);
+  getLoggedInSalesPersonIdRef.current = getLoggedInSalesPersonId;
+
   const [defaultIndiaId, setDefaultIndiaId] = useState<string>("bf5a75c1-34e6-48ab-8a52-b537806107e0");
 
   useEffect(() => {
@@ -1677,7 +1681,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
         .then((res) => {
           if (res?.data && res.data.length > 0) {
             setSalesPersons(res.data);
-            const defaultSpId = getLoggedInSalesPersonId();
+            const defaultSpId = getLoggedInSalesPersonIdRef.current();
             if (defaultSpId) {
               setQuickForm((prev) => (!prev.sales_person_id ? { ...prev, sales_person_id: defaultSpId } : prev));
             }
@@ -1699,7 +1703,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
             .catch(() => { });
         });
     }
-  }, [quickDrawerOpen, modalOpen, profile, getLoggedInSalesPersonId]);
+  }, [quickDrawerOpen, modalOpen, profile]);
 
   useEffect(() => {
     if (profile && quickDrawerOpen && !quickForm.sales_person_id) {
@@ -2431,10 +2435,13 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
       return;
     }
     let cancelled = false;
-    apiGet<{ phone_code?: string | null }>(`/masters/countries/${contactCountryId}`)
+    apiGet<Array<{ id: string; name: string; phone_code?: string | null }>>("/masters/countries/lookup")
       .then(({ data }) => {
         if (!cancelled) {
-          const code = data.phone_code ? (data.phone_code.startsWith("+") ? data.phone_code : `+${data.phone_code}`) : "";
+          const matched = (data || []).find((c) => c.id === contactCountryId);
+          const code = matched?.phone_code
+            ? (matched.phone_code.startsWith("+") ? matched.phone_code : `+${matched.phone_code}`)
+            : "";
           setContactPhoneCode(code);
         }
       })
@@ -2477,85 +2484,15 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
     }
   };
 
-  /* --- Bounded name resolver with fast batch lookup and global memory cache --- */
+  /* --- Bounded name resolver with persistent batch lookup and global memory cache --- */
   const resolver = useMemo(() => {
-    const loadedBatchEndpoints = new Set<string>();
-
-    const fetchNamesBatch = async (
-      apiBase: string,
-      ids: string[],
-      labelFn?: (d: Record<string, unknown>) => string
-    ): Promise<[string, string][]> => {
-      const results: [string, string][] = [];
-
-      // 1. Bulk-load the master endpoint on first encounter (1 single request for up to 250 records)
-      if (!loadedBatchEndpoints.has(apiBase)) {
-        loadedBatchEndpoints.add(apiBase);
-        try {
-          let data: Record<string, unknown>[] | undefined;
-          try {
-            const lookupRes = await apiGet<Record<string, unknown>[]>(`${apiBase}/lookup`);
-            if (Array.isArray(lookupRes?.data)) {
-              data = lookupRes.data;
-            }
-          } catch {
-            /* fall back to standard list endpoint */
-          }
-
-          if (!data) {
-            const listRes = await apiGet<Record<string, unknown>[]>(
-              `${apiBase}${toQueryString({ page: 1, page_size: 250, sort_order: "asc" })}`
-            );
-            if (Array.isArray(listRes?.data)) {
-              data = listRes.data;
-            }
-          }
-
-          if (Array.isArray(data)) {
-            for (const item of data) {
-              const itemId = String(item.id || "");
-              const itemLabel = labelFn ? labelFn(item) : String(item.name || item.code || "");
-              if (itemId && itemLabel) {
-                results.push([itemId, itemLabel]);
-              }
-            }
-          }
-        } catch {
-          // If bulk load fails, fallback to individual resolution
-        }
-      }
-
-      // 2. Resolve any specific requested ID not present in the batch load
-      const foundMap = new Map(results);
-      const missingIds = ids.filter((id) => !foundMap.has(id));
-
-      if (missingIds.length > 0) {
-        const individual = await Promise.all(
-          missingIds.map(async (id): Promise<[string, string | null]> => {
-            try {
-              const { data } = await apiGet<Record<string, unknown>>(`${apiBase}/${id}`);
-              return [id, labelFn ? labelFn(data) : (data.name as string)];
-            } catch {
-              return [id, null];
-            }
-          })
-        );
-        for (const [id, label] of individual) {
-          if (label) results.push([id, label]);
-        }
-      }
-
-      return results;
-    };
-
     return createNameResolver({
-      countries: (ids) => fetchNamesBatch("/masters/countries", ids),
-      states: (ids) => fetchNamesBatch("/masters/states", ids),
-      cities: (ids) => fetchNamesBatch("/masters/cities", ids),
-      categories: (ids) => fetchNamesBatch("/masters/product-categories", ids),
-      subCategories: (ids) => fetchNamesBatch("/masters/product-sub-categories", ids),
-      products: (ids) =>
-        fetchNamesBatch("/masters/products", ids, (d) => d.product_name as string),
+      countries: createMasterBatchFetcher("/masters/countries"),
+      states: createMasterBatchFetcher("/masters/states"),
+      cities: createMasterBatchFetcher("/masters/cities"),
+      categories: createMasterBatchFetcher("/masters/product-categories"),
+      subCategories: createMasterBatchFetcher("/masters/product-sub-categories"),
+      products: createMasterBatchFetcher("/masters/products", (d) => (d.product_name ?? d.name ?? "") as string),
     });
   }, []);
 
@@ -3226,9 +3163,10 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   /* ------------------------------------------------------------------------- */
   /* RENDER: DEDICATED FULL-PAGE IMPORT SUPPLIERS VIEW                         */
   /* ------------------------------------------------------------------------- */
-  if (isImportPageOpen) {
+  if (isImportPageOpen && canImport) {
     return (
-      <AppShell activeKey="companies" pageClassName="page-suppliers">
+      <AppShell activeKey="companies" pageClassName="page-suppliers mob-fix-companies">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-companies .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page">
           <Breadcrumb trail={["Company Profiles", "Import Companies"]} />
 
@@ -3682,7 +3620,8 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
   };
 
   return (
-    <AppShell activeKey="companies" pageClassName="page-suppliers">
+    <AppShell activeKey="companies" pageClassName="page-suppliers mob-fix-companies">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-companies .main-column { max-width: calc(100vw - 72px); } }`}</style>
       {modalOpen ? (
         <main className="page">
           {/* Header Bar with Back Button */}
@@ -4404,8 +4343,8 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                         >
                           <option value="">Select</option>
                           {[
-                            ...(form.sector && !(COMPANY_SECTORS as readonly string[]).includes(form.sector) ? [form.sector] : []),
-                            ...COMPANY_SECTORS,
+                            ...(form.sector && !companySectors.includes(form.sector) ? [form.sector] : []),
+                            ...companySectors,
                           ].map((v) => (
                             <option key={v} value={v}>
                               {v}
@@ -5945,7 +5884,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                   <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
                 </svg>
               </button>
-              {canCreate && (
+              {canQuickAdd && (
                 <button className="btn btn-quick-add" onClick={openQuickAdd}>
                   + QUICK ADD
                 </button>
@@ -5975,8 +5914,8 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
               {canBulkAction && (
                 <BulkActionsDropdown
                   selectedCount={selectedIds.length}
-                  onBulkActivate={canUpdate && statusTab === "inactive" ? handleBulkActivate : undefined}
-                  onBulkDeactivate={canUpdate && statusTab === "active" ? handleBulkDeactivate : undefined}
+                  onBulkActivate={statusTab === "inactive" ? handleBulkActivate : undefined}
+                  onBulkDeactivate={statusTab === "active" ? handleBulkDeactivate : undefined}
                   onBulkDelete={canDelete ? handleBulkDelete : undefined}
                 />
               )}
@@ -6323,7 +6262,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                       }}
                     >
                       <option value="">All</option>
-                      {COMPANY_SECTORS.map((sec) => (
+                      {companySectors.map((sec) => (
                         <option key={sec} value={sec}>
                           {sec}
                         </option>
@@ -6528,13 +6467,13 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                 </div>
               </div>
 
-              <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+              <div style={{ position: "relative", display: "inline-flex", alignItems: "center", width: "320px", maxWidth: "100%", minWidth: 0 }}>
                 <input
                   type="text"
                   placeholder="Search..."
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  style={{ width: "320px", padding: "8px 36px 8px 14px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                  style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "8px 36px 8px 14px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
                 />
                 {searchInput && (
                   <button
@@ -6666,7 +6605,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                   {loading ? (
                     <CompanySkeletonRows count={8} displayOrder={displayOrder} getFreezeStyle={getFreezeStyle} />
                   ) : sortedRows.length === 0 ? (
-                    <TableMessageRow colSpan={COMPANY_TABLE_COLUMNS.length}>No Data</TableMessageRow>
+                    <TableMessageRow colSpan={displayOrder.length}>No Data</TableMessageRow>
                   ) : (
                     sortedRows.map((s, index) => (
                       <tr key={s.id}>
@@ -7376,6 +7315,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                   id="quick_tax_id_number"
                   data-testid="quick-tax-id"
                   type="text"
+                  maxLength={15}
                   autoComplete="off"
                   style={{
                     flex: 1,
@@ -7391,7 +7331,7 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
                   }}
                   value={quickForm.tax_id_number}
                   onChange={(e) => {
-                    setQuickForm((p) => ({ ...p, tax_id_number: e.target.value.toUpperCase() }));
+                    setQuickForm((p) => ({ ...p, tax_id_number: e.target.value.toUpperCase().slice(0, 15) }));
                     if (quickErrors.tax_id_number) setQuickErrors((p) => ({ ...p, tax_id_number: "" }));
                   }}
                 />
@@ -7699,25 +7639,27 @@ export function CompaniesPage({ defaultAdd, defaultFilterOpen = false }: { defau
               zIndex: 10,
             }}
           >
-            <button
-              type="button"
-              disabled={quickSaving}
-              onClick={() => handleQuickSave(false)}
-              style={{
-                flex: 1,
-                background: "#0061f2",
-                color: "#ffffff",
-                border: "none",
-                borderRadius: "4px",
-                padding: "10px 16px",
-                fontWeight: 600,
-                fontSize: "13.5px",
-                cursor: quickSaving ? "not-allowed" : "pointer",
-                opacity: quickSaving ? 0.7 : 1,
-              }}
-            >
-              {quickSaving ? "Saving..." : "Save & Continue"}
-            </button>
+            {canUpdate && (
+              <button
+                type="button"
+                disabled={quickSaving}
+                onClick={() => handleQuickSave(false)}
+                style={{
+                  flex: 1,
+                  background: "#0061f2",
+                  color: "#ffffff",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "10px 16px",
+                  fontWeight: 600,
+                  fontSize: "13.5px",
+                  cursor: quickSaving ? "not-allowed" : "pointer",
+                  opacity: quickSaving ? 0.7 : 1,
+                }}
+              >
+                {quickSaving ? "Saving..." : "Save & Continue"}
+              </button>
+            )}
             <button
               type="button"
               disabled={quickSaving}

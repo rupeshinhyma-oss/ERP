@@ -24,6 +24,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side  # type: 
 from openpyxl.utils import get_column_letter  # type: ignore
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.buyers.models import Buyer
 from app.common.currency import get_active_rates
@@ -729,7 +730,12 @@ class SaleService:
             order_date=payload.order_date,
             delivery_date=payload.delivery_date,
             currency=payload.currency or "RMB",
-            status=payload.status or "pending",
+            # Allow only pre-dispatch workflow states on create; never allow spoofing 'dispatched'/'lr' (AUD-045)
+            status=(
+                (payload.status or "pending").strip().lower()
+                if (payload.status or "pending").strip().lower() in ("pending", "confirmed", "sales_confirmed", "admin_approved")
+                else "pending"
+            ),
             total_basic=round(total_basic, 2),
             total_tax=round(total_tax, 2),
             total_amount=round(total_amount, 2),
@@ -758,7 +764,8 @@ class SaleService:
             from app.notifications.service import NotificationService
             sender_id = getattr(current_user, "id", None)
             buyer_label = created_order.buyer_name or "Buyer"
-            amt_str = f"₹{created_order.total_amount:,.2f}"
+            curr_label = (created_order.currency or "RMB").upper()
+            amt_str = f"{curr_label} {created_order.total_amount:,.2f}"
             await NotificationService.dispatch_event(
                 self.session,
                 event_key="sale_process_created",
@@ -776,7 +783,14 @@ class SaleService:
         order_id: uuid.UUID,
         payload: SaleOrderUpdate,
     ) -> SaleOrder:
-        order = await self.repo.get_by_id(order_id)
+        order_stmt = (
+            select(SaleOrder)
+            .options(selectinload(SaleOrder.items))
+            .where(SaleOrder.id == order_id, SaleOrder.deleted_at.is_(None))
+        )
+        if self.session.bind and self.session.bind.dialect.name != "sqlite":
+            order_stmt = order_stmt.with_for_update()
+        order = (await self.session.execute(order_stmt)).scalars().first()
         if not order:
             raise NotFoundException(f"Sale order {order_id} not found.")
 
@@ -910,6 +924,19 @@ class SaleService:
 
         return await self.repo.update(order)
 
+    async def delete_order(self, order_id: uuid.UUID, deleted_by: str | None = None) -> bool:
+        """Soft delete a sale order only if it has not been dispatched into stock movements (AUD-045)."""
+        order = await self.repo.get_by_id(order_id)
+        if not order:
+            return False
+        st = (order.status or "").strip().lower()
+        if order.stock_movement_id is not None or st in ("dispatched", "lr"):
+            raise BadRequestException(
+                f"Cannot delete sale order {order.order_no}: status is {st.upper()} and stock has already been dispatched. "
+                "Cancel or reverse the outward stock movement first."
+            )
+        return await self.repo.soft_delete(order_id, deleted_by=deleted_by)
+
     async def update_status(
         self,
         order_id: uuid.UUID,
@@ -917,7 +944,14 @@ class SaleService:
         remarks: str | None = None,
         lr_no: str | None = None,
     ) -> SaleOrder:
-        order = await self.repo.get_by_id(order_id)
+        order_stmt = (
+            select(SaleOrder)
+            .options(selectinload(SaleOrder.items))
+            .where(SaleOrder.id == order_id, SaleOrder.deleted_at.is_(None))
+        )
+        if self.session.bind and self.session.bind.dialect.name != "sqlite":
+            order_stmt = order_stmt.with_for_update()
+        order = (await self.session.execute(order_stmt)).scalars().first()
         if not order:
             raise NotFoundException(f"Sale order {order_id} not found.")
 
@@ -965,7 +999,88 @@ class SaleService:
         updated_order = await self.repo.update(order)
         if st_val == "lr":
             await self._delete_planning_consignment_column_if_present(updated_order)
+
+        if self._is_inhyma_buyer(updated_order):
+            if st_val == "confirmed":
+                await self._sync_inhyma_import_purchase(updated_order, "import_purchase.created")
+            elif st_val in ("pending", "cancelled") and current == "confirmed":
+                await self._sync_inhyma_import_purchase(updated_order, "import_purchase.deleted")
+
         return updated_order
+
+    @staticmethod
+    def _is_inhyma_buyer(order: SaleOrder) -> bool:
+        buyer = (order.buyer_name or "").lower()
+        branch = (getattr(order, "buyer_branch_name", None) or "").lower()
+        return "inhyma" in buyer or "inhyma" in branch
+
+    async def _sync_inhyma_import_purchase(self, order: SaleOrder, event_type: str) -> None:
+        """Publish and immediately dispatch an import_purchase sync event to Inhyma_ERP."""
+        import time
+        from app.integration.repository import IntegrationOutboxRepository
+        from app.integration.service import IntegrationService
+
+        try:
+            fx_rate = float(order.usd_exchange_rate or 6.70) or 6.70
+            items_payload: list[dict[str, Any]] = []
+            total_usd = 0.0
+            total_cbm = float(order.total_container_cbm or 0.0)
+            computed_cbm = 0.0
+
+            for it in order.items or []:
+                qty = float(it.quantity or 0.0)
+                unit_usd = float(it.cfr_price_usd or 0.0) or float(it.fob_price_usd or 0.0)
+                if unit_usd <= 0 and float(it.unit_rate or 0.0) > 0:
+                    if (order.currency or "RMB").upper() == "USD":
+                        unit_usd = float(it.unit_rate or 0.0)
+                    else:
+                        unit_usd = round(float(it.unit_rate or 0.0) / fx_rate, 4)
+
+                item_cbm = float(it.total_cbm or 0.0)
+                cbm_per_unit = float(it.cbm_per_unit or 0.0)
+                if cbm_per_unit <= 0 and item_cbm > 0 and qty > 0:
+                    cbm_per_unit = item_cbm / qty
+                computed_cbm += item_cbm
+                total_usd += qty * unit_usd
+
+                items_payload.append({
+                    "product_name": it.product_name,
+                    "product_code": it.product_code,
+                    "quantity": qty,
+                    "unit_price_usd": round(unit_usd, 4),
+                    "pkg_unit_cbm": round(cbm_per_unit, 6),
+                    "pkg_qty": 1.0,
+                })
+
+            payload: dict[str, Any] = {
+                "order_no": order.order_no,
+                "consignment_code": order.consignment_code,
+                "buyer_name": order.buyer_name,
+                "branch_name": getattr(order, "buyer_branch_name", None),
+                "order_date": order.order_date.isoformat() if order.order_date else None,
+                "etd_origin_date": order.etd_origin_date.isoformat() if order.etd_origin_date else None,
+                "eta_port_date": order.eta_port_date.isoformat() if order.eta_port_date else None,
+                "total_cbm": round(total_cbm if total_cbm > 0 else computed_cbm, 4),
+                "total_amount_usd": round(total_usd, 2),
+                "remarks": order.remarks,
+                "version": int(time.time() - 1700000000),
+                "items": items_payload,
+            }
+
+            outbox_repo = IntegrationOutboxRepository(self.session)
+            int_service = IntegrationService(outbox_repo)
+            event = int_service.publish_event(
+                event_type=event_type,
+                aggregate_type="import_purchase",
+                aggregate_id=order.id,
+                payload=payload,
+                target="inhyma",
+                event_version=1,
+            )
+            await self.session.flush()
+            await int_service.dispatch_event(event.id)
+        except Exception as exc:
+            logger.warning("Inhyma import_purchase sync dispatch failed (queued in outbox): %s", exc)
 
     async def dispatch_order(
         self,
@@ -979,7 +1094,14 @@ class SaleService:
         Creates an official outward Stock Movement (OUT-YYYY-XXXX), validates stock availability,
         decreases warehouse stock balances, and sets order status to 'dispatched'.
         """
-        order = await self.repo.get_by_id(order_id)
+        order_stmt = (
+            select(SaleOrder)
+            .options(selectinload(SaleOrder.items))
+            .where(SaleOrder.id == order_id, SaleOrder.deleted_at.is_(None))
+        )
+        if self.session.bind and self.session.bind.dialect.name != "sqlite":
+            order_stmt = order_stmt.with_for_update()
+        order = (await self.session.execute(order_stmt)).scalars().first()
         if not order:
             raise NotFoundException(f"Sale order {order_id} not found.")
 

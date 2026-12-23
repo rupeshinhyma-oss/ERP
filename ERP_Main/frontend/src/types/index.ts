@@ -30,6 +30,7 @@ export interface GlobalUser {
   display_name: string;
   primary_email: string;
   email?: string;
+  phone?: string | null;
   status: GlobalUserStatus;
   is_active?: boolean;
   is_suspended?: boolean;
@@ -124,6 +125,7 @@ export interface PlatformAdmin {
   id: string;
   email: string;
   display_name: string;
+  phone?: string | null;
   role: string;
   is_active: boolean;
   permissions?: string[];
@@ -306,13 +308,17 @@ export interface ExportJob {
 }
 
 export interface ApiResponse<T> {
-
   success: boolean;
   data: T;
   error?: {
     code: string;
     message: string;
     details?: unknown;
+  };
+  meta?: {
+    request_id?: string;
+    timestamp?: string;
+    pagination?: PaginationMeta;
   };
   request_id?: string;
   message?: string;
@@ -348,6 +354,7 @@ export interface GlobalUserProfile {
   display_name: string;
   primary_email: string;
   email?: string;
+  phone?: string | null;
   status: string;
   metadata?: Record<string, unknown> | null;
   role?: string | null;

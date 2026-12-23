@@ -27,7 +27,7 @@ from app.masters.company_sectors.schemas import (
     ImportSummaryRead,
 )
 from app.masters.company_sectors.service import CompanySectorService
-from app.rbac.dependencies import require_permission
+from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/masters/company-sectors", tags=["Masters - Company Sectors"])
 
@@ -89,7 +89,7 @@ async def create_company_sector(
     payload: CompanySectorCreate,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.create")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.create", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -122,7 +122,7 @@ async def list_company_sectors(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: CompanySectorService = Depends(get_company_sector_service),
-    _current_user: CurrentUser = Depends(require_permission("companysector.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("companysector.view", "companysector.manage")),
 ) -> dict:
     """List company sectors, with search/sort/filter/pagination."""
     items, total = await service.list_paginated(query)
@@ -136,7 +136,7 @@ async def export_company_sectors(
     request: Request,
     format: str = "csv",
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.export")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.export", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every company sector entry as a CSV or XLSX file."""
@@ -166,7 +166,7 @@ async def import_company_sectors(
     request: Request,
     file: UploadFile = File(...),
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.import")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.import", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import company sectors from an uploaded CSV or XLSX file."""
@@ -212,7 +212,7 @@ async def get_company_sector(
     company_sector_id: uuid.UUID,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    _current_user: CurrentUser = Depends(require_permission("companysector.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("companysector.view", "companysector.update", "companysector.manage")),
 ) -> dict:
     """Fetch a company sector entry by its UUID."""
     item = await service.get_by_id_or_raise(company_sector_id)
@@ -226,7 +226,7 @@ async def update_company_sector(
     payload: CompanySectorUpdate,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.update")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.update", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -260,7 +260,7 @@ async def activate_company_sector(
     company_sector_id: uuid.UUID,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.update")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.update", "companysector.bulk_action", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -293,7 +293,7 @@ async def deactivate_company_sector(
     company_sector_id: uuid.UUID,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.update")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.update", "companysector.bulk_action", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -325,7 +325,7 @@ async def delete_company_sector(
     company_sector_id: uuid.UUID,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.delete", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -356,7 +356,7 @@ async def bulk_status(
     payload: dict,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.bulk_action", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk update status for a list of company sector IDs."""
@@ -389,7 +389,7 @@ async def bulk_delete(
     payload: dict,
     request: Request,
     service: CompanySectorService = Depends(get_company_sector_service),
-    current_user: CurrentUser = Depends(require_permission("companysector.bulk_action")),
+    current_user: CurrentUser = Depends(require_any_permission("companysector.delete", "companysector.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Bulk soft-delete for a list of company sector IDs."""

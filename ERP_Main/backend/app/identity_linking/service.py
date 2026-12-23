@@ -67,6 +67,26 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+def _provision_extra_kwargs(adapter: Any, global_user: GlobalUser) -> dict[str, Any]:
+    """Build optional `password` and `phone` kwargs supported by the target ERP adapter."""
+    pwd = (global_user.metadata_json or {}).get("default_password") or (global_user.metadata_json or {}).get("password")
+    extra_kwargs: dict[str, Any] = {}
+    if not pwd and not global_user.phone:
+        return extra_kwargs
+    import inspect
+
+    try:
+        sig = inspect.signature(adapter.provision_local_user)
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if pwd and ("password" in sig.parameters or accepts_var_kw):
+            extra_kwargs["password"] = pwd
+        if global_user.phone and ("phone" in sig.parameters or accepts_var_kw):
+            extra_kwargs["phone"] = global_user.phone
+    except Exception:
+        pass
+    return extra_kwargs
+
+
 class IdentityLinkingService:
     """Core domain service for bidirectional identity linking and conflict management."""
 
@@ -430,8 +450,7 @@ class IdentityLinkingService:
                     erp_instance.key,
                 )
                 adapter = self.adapter_registry.get_adapter(erp_instance)
-                pwd = (global_user.metadata_json or {}).get("default_password") or (global_user.metadata_json or {}).get("password")
-                extra_kwargs = {"password": pwd} if pwd else {}
+                extra_kwargs = _provision_extra_kwargs(adapter, global_user)
                 try:
                     await adapter.provision_local_user(
                         erp_instance,
@@ -468,16 +487,7 @@ class IdentityLinkingService:
                 base_delay=base_delay,
             )
 
-            pwd = (global_user.metadata_json or {}).get("default_password") or (global_user.metadata_json or {}).get("password")
-            extra_kwargs: dict[str, Any] = {}
-            if pwd:
-                import inspect
-                try:
-                    sig = inspect.signature(adapter.provision_local_user)
-                    if "password" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-                        extra_kwargs["password"] = pwd
-                except Exception:
-                    pass
+            extra_kwargs = _provision_extra_kwargs(adapter, global_user)
 
             if existing_local and "local_user_id" in existing_local:
                 local_user_id = str(existing_local["local_user_id"])

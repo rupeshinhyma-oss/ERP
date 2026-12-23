@@ -19,10 +19,23 @@ from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, or_, and_, not_
+from sqlalchemy import func, select, or_, and_, not_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def get_current_ist_date() -> date:
+    """Return current business date in application IST timezone (UTC+05:30)."""
+    return datetime.now(IST).date()
+
+
+def get_current_ist_year() -> int:
+    """Return current business year in application IST timezone (UTC+05:30)."""
+    return get_current_ist_date().year
 
 from app.hrms.models import (
     HrmsAttendancePolicy,
@@ -54,8 +67,12 @@ from app.hrms.schemas import (
     LeaveTypeRead,
     LeaveTypeUpdate,
 )
-from app.hrms.notifications import notify_leave_decision, notify_leave_requested
-from app.rbac.models import Permission, Role, RolePermission, UserRole
+from app.hrms.notifications import (
+    notify_leave_cancelled,
+    notify_leave_decision,
+    notify_leave_requested,
+)
+from app.rbac.models import Permission, Role, RoleAssignmentStatus, RolePermission, UserPermission, UserRole
 from app.users.models import User
 
 
@@ -66,10 +83,13 @@ class HrmsLeaveService:
     # -----------------------------------------------------------------------
     # Bootstrap Seeds
     # -----------------------------------------------------------------------
-    async def ensure_seeds(self) -> None:
+    async def ensure_seeds(self, *, commit: bool = True) -> None:
         """
         Idempotent bootstrap for Leave Types, sample Holidays, and Default Plan.
         """
+        seeded_any = False
+        seed_year = get_current_ist_year()
+
         # 1. Leave Types (all 8 standard corporate types + Privilege Leave)
         existing_types_res = await self.db.execute(
             select(HrmsLeaveType.name)
@@ -191,6 +211,7 @@ class HrmsLeaveService:
         if to_add_types:
             self.db.add_all(to_add_types)
             await self.db.flush()
+            seeded_any = True
 
         # 2. Default Holidays
         holiday_count_res = await self.db.execute(
@@ -200,34 +221,35 @@ class HrmsLeaveService:
             sample_holidays = [
                 HrmsHoliday(
                     name="Republic Day",
-                    holiday_date=date(2026, 1, 26),
+                    holiday_date=date(seed_year, 1, 26),
                     number_of_days=1,
                     branch_applicability="All Branches",
                     is_active=True,
                 ),
                 HrmsHoliday(
                     name="Independence Day",
-                    holiday_date=date(2026, 8, 15),
+                    holiday_date=date(seed_year, 8, 15),
                     number_of_days=1,
                     branch_applicability="All Branches",
                     is_active=True,
                 ),
                 HrmsHoliday(
                     name="Mahatma Gandhi Jayanti",
-                    holiday_date=date(2026, 10, 2),
+                    holiday_date=date(seed_year, 10, 2),
                     number_of_days=1,
                     branch_applicability="All Branches",
                     is_active=True,
                 ),
                 HrmsHoliday(
                     name="Diwali",
-                    holiday_date=date(2026, 11, 8),
+                    holiday_date=date(seed_year, 11, 8),
                     number_of_days=1,
                     branch_applicability="All Branches",
                     is_active=True,
                 ),
             ]
             self.db.add_all(sample_holidays)
+            seeded_any = True
 
         # 3. Default Leave Plan
         plan_count_res = await self.db.execute(
@@ -235,9 +257,9 @@ class HrmsLeaveService:
         )
         if (plan_count_res.scalar() or 0) == 0:
             default_plan = HrmsLeavePlan(
-                name="Employee Standard Leave Plan 2026",
-                effective_from=date(2026, 1, 1),
-                effective_to=date(2026, 12, 31),
+                name=f"Employee Standard Leave Plan {seed_year}",
+                effective_from=date(seed_year, 1, 1),
+                effective_to=date(seed_year, 12, 31),
                 branch="All Branches",
                 department="All Departments",
                 is_active=True,
@@ -251,8 +273,13 @@ class HrmsLeaveService:
             )
             for lt in all_lts.all():
                 self.db.add(HrmsLeavePlanType(plan_id=default_plan.id, leave_type_id=lt.id))
+            seeded_any = True
 
-        await self.db.commit()
+        if seeded_any:
+            if commit:
+                await self.db.commit()
+            else:
+                await self.db.flush()
 
     # -----------------------------------------------------------------------
     # Helper: Resolve Employee Branch & Department
@@ -274,11 +301,15 @@ class HrmsLeaveService:
         )
         branch = loc_res.scalar_one_or_none() or "Thane"
 
-        # Department via primary or first assigned role
+        # Department via primary or first active non-deleted assigned role
         role_res = await self.db.execute(
             select(Role.name)
             .join(UserRole, UserRole.role_id == Role.id)
-            .where(UserRole.user_id == employee_id)
+            .where(
+                UserRole.user_id == employee_id,
+                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                Role.deleted_at.is_(None),
+            )
             .order_by(Role.is_system.asc(), UserRole.is_primary.desc())
             .limit(1)
         )
@@ -289,20 +320,50 @@ class HrmsLeaveService:
     # -----------------------------------------------------------------------
     # Applicable Leave Types for Employee
     # -----------------------------------------------------------------------
+    @staticmethod
+    def _parse_applicability_tokens(raw_value: Optional[str]) -> list[str]:
+        if raw_value is None:
+            return []
+        normalized = str(raw_value).replace(";", ",")
+        return [tok.strip().lower() for tok in normalized.split(",") if tok.strip()]
+
     def _is_leave_type_applicable(self, lt: HrmsLeaveType, branch: str, department: str) -> bool:
-        app_to = (getattr(lt, "applicable_to", "ALL") or "ALL").upper()
+        app_to = (getattr(lt, "applicable_to", "ALL") or "ALL").strip().upper()
         if app_to == "ALL":
             return True
-        elif app_to == "DEPARTMENT":
-            dept_rule = (getattr(lt, "applicable_departments", "ALL") or "ALL").strip().lower()
-            if "all" in dept_rule or (department and department.lower() in [d.strip() for d in dept_rule.split(",")]):
+
+        def _matches_scope(raw_rule: Optional[str], emp_val: Optional[str], wildcard_tokens: set[str]) -> bool:
+            tokens = self._parse_applicability_tokens(raw_rule)
+            if not tokens:
+                return False
+            if any(t in wildcard_tokens for t in tokens):
                 return True
-            return False
+            if not emp_val or not emp_val.strip():
+                return False
+            return emp_val.strip().lower() in tokens
+
+        if app_to == "DEPARTMENT":
+            return _matches_scope(
+                getattr(lt, "applicable_departments", None),
+                department,
+                {"all", "all departments"},
+            )
         elif app_to == "BRANCH":
-            branch_rule = (getattr(lt, "applicable_branches", "ALL") or "ALL").strip().lower()
-            if "all" in branch_rule or (branch and branch.lower() in [b.strip() for b in branch_rule.split(",")]):
-                return True
-            return False
+            return _matches_scope(
+                getattr(lt, "applicable_branches", None),
+                branch,
+                {"all", "all branches"},
+            )
+        elif app_to == "CUSTOM":
+            dept_raw = getattr(lt, "applicable_departments", None)
+            branch_raw = getattr(lt, "applicable_branches", None)
+            dept_tokens = self._parse_applicability_tokens(dept_raw)
+            branch_tokens = self._parse_applicability_tokens(branch_raw)
+            if not dept_tokens and not branch_tokens:
+                return False
+            dept_ok = True if not dept_tokens else _matches_scope(dept_raw, department, {"all", "all departments"})
+            branch_ok = True if not branch_tokens else _matches_scope(branch_raw, branch, {"all", "all branches"})
+            return dept_ok and branch_ok
         return True
 
     async def get_applicable_leave_types(
@@ -314,7 +375,7 @@ class HrmsLeaveService:
         """
         await self.ensure_seeds()
         branch, department = await self.get_employee_org_context(employee_id)
-        ref_date = target_date or date.today()
+        ref_date = target_date or get_current_ist_date()
 
         applicable_plans = (
             await self.db.scalars(
@@ -344,8 +405,17 @@ class HrmsLeaveService:
             ).all()
             applicable_lt_ids.update(plan_types)
 
+        # Only exclude leave types that are bound to an ACTIVE, NON-DELETED leave plan (HRMS-BUG-16)
+        active_plan_lt_subq = (
+            select(HrmsLeavePlanType.leave_type_id)
+            .join(HrmsLeavePlan, HrmsLeavePlan.id == HrmsLeavePlanType.plan_id)
+            .where(
+                HrmsLeavePlan.deleted_at.is_(None),
+                HrmsLeavePlan.is_active.is_(True),
+            )
+        )
         filter_cond = and_(
-            HrmsLeaveType.id.notin_(select(HrmsLeavePlanType.leave_type_id)),
+            HrmsLeaveType.id.notin_(active_plan_lt_subq),
             not_(func.lower(HrmsLeaveType.name).like("%unassigned%")),
         )
         if applicable_plans and applicable_lt_ids:
@@ -389,6 +459,30 @@ class HrmsLeaveService:
                 detail=f"Leave type '{payload.name}' already exists.",
             )
 
+        raw_app_to = (payload.applicable_to or "ALL").strip().upper()
+        raw_depts = (payload.applicable_departments or "").strip()
+        raw_branches = (payload.applicable_branches or "").strip()
+        dept_tokens = self._parse_applicability_tokens(raw_depts)
+        branch_tokens = self._parse_applicability_tokens(raw_branches)
+        has_specific_depts = bool(dept_tokens) and not all(t in ("all", "all departments") for t in dept_tokens)
+        has_specific_branches = bool(branch_tokens) and not all(t in ("all", "all branches") for t in branch_tokens)
+
+        # If caller omitted applicable_to while supplying explicit department/branch restrictions, honor them
+        if "applicable_to" not in payload.model_fields_set and raw_app_to == "ALL":
+            if has_specific_depts and has_specific_branches:
+                raw_app_to = "CUSTOM"
+            elif has_specific_depts:
+                raw_app_to = "DEPARTMENT"
+            elif has_specific_branches:
+                raw_app_to = "BRANCH"
+
+        if raw_app_to == "ALL":
+            norm_depts = "ALL"
+            norm_branches = "ALL"
+        else:
+            norm_depts = raw_depts or None
+            norm_branches = raw_branches or None
+
         leave_type = HrmsLeaveType(
             name=payload.name.strip(),
             code=payload.code.strip() if payload.code else None,
@@ -413,9 +507,9 @@ class HrmsLeaveService:
             min_working_days=payload.min_working_days,
             allocation_unit=payload.allocation_unit or "DAYS",
             accrual_frequency=payload.accrual_frequency or "MONTHLY",
-            applicable_to=payload.applicable_to or "ALL",
-            applicable_departments=payload.applicable_departments or "ALL",
-            applicable_branches=payload.applicable_branches or "ALL",
+            applicable_to=raw_app_to,
+            applicable_departments=norm_depts,
+            applicable_branches=norm_branches,
             count_weekends_as_leave=payload.count_weekends_as_leave,
             count_holidays_as_leave=payload.count_holidays_as_leave,
             allow_negative_balance=payload.allow_negative_balance,
@@ -502,11 +596,26 @@ class HrmsLeaveService:
         if payload.accrual_frequency is not None:
             leave.accrual_frequency = payload.accrual_frequency
         if payload.applicable_to is not None:
-            leave.applicable_to = payload.applicable_to
+            leave.applicable_to = payload.applicable_to.strip().upper() or "ALL"
         if payload.applicable_departments is not None:
             leave.applicable_departments = payload.applicable_departments
         if payload.applicable_branches is not None:
             leave.applicable_branches = payload.applicable_branches
+        if (leave.applicable_to or "ALL").upper() == "ALL":
+            if "applicable_to" in payload.model_fields_set:
+                leave.applicable_departments = "ALL"
+                leave.applicable_branches = "ALL"
+            else:
+                d_toks = self._parse_applicability_tokens(leave.applicable_departments)
+                b_toks = self._parse_applicability_tokens(leave.applicable_branches)
+                has_d = bool(d_toks) and not all(t in ("all", "all departments") for t in d_toks)
+                has_b = bool(b_toks) and not all(t in ("all", "all branches") for t in b_toks)
+                if has_d and has_b:
+                    leave.applicable_to = "CUSTOM"
+                elif has_d:
+                    leave.applicable_to = "DEPARTMENT"
+                elif has_b:
+                    leave.applicable_to = "BRANCH"
         if payload.count_weekends_as_leave is not None:
             leave.count_weekends_as_leave = payload.count_weekends_as_leave
         if payload.count_holidays_as_leave is not None:
@@ -801,13 +910,20 @@ class HrmsLeaveService:
         to_date: date,
         employee_id: Optional[uuid.UUID] = None,
         leave_type_id: Optional[uuid.UUID] = None,
+        is_half_day: bool = False,
     ) -> float:
         """
         Calculates working leave duration between from_date and to_date inclusive.
-        Evaluates holidays by employee branch and weekly off days.
+        Evaluates holidays by employee branch, weekly off days, and half-day policy.
         """
         if from_date > to_date:
             raise HTTPException(status_code=400, detail="From Date cannot be after To Date.")
+
+        if is_half_day and from_date != to_date:
+            raise HTTPException(
+                status_code=400,
+                detail="Half-day leave can only be applied for a single date.",
+            )
 
         # Resolve employee branch
         branch = "Thane"
@@ -824,6 +940,11 @@ class HrmsLeaveService:
             is_paid = lt.is_paid
             max_consecutive = lt.max_consecutive_days
             is_special = lt.leave_type == "SPECIAL" or not is_paid
+            if is_half_day and not getattr(lt, "allow_half_day", True):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Half-day leave is not permitted for {lt.name}.",
+                )
 
         # Weekly off (default Sunday)
         policy_res = await self.db.execute(select(HrmsAttendancePolicy).limit(1))
@@ -882,6 +1003,20 @@ class HrmsLeaveService:
                 )
             leave_days = float(working_days)
 
+        if is_half_day:
+            # For special/unpaid single-day half-day leave, still block weekly off/holiday unless policy allows
+            if is_special:
+                count_weekends = getattr(lt, "count_weekends_as_leave", False) if lt else False
+                count_holidays = getattr(lt, "count_holidays_as_leave", False) if lt else False
+                if (from_date.weekday() == off_day_idx and not count_weekends) or (
+                    from_date in holiday_dates and not count_holidays
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="The selected date falls on a holiday or weekly off day.",
+                    )
+            leave_days = 0.5
+
         if max_consecutive and max_consecutive > 0 and leave_days > max_consecutive:
             lt_name = lt.name if lt else "this leave type"
             raise HTTPException(
@@ -892,16 +1027,151 @@ class HrmsLeaveService:
         return leave_days
 
     # -----------------------------------------------------------------------
-    # Employee Leave Balances
+    # Employee Leave Balances & Year-End Rollover
     # -----------------------------------------------------------------------
+    async def _compute_year_rollover_carry_forward(
+        self,
+        user: User,
+        lt: HrmsLeaveType,
+        target_year: int,
+    ) -> tuple[float, Optional[HrmsLeaveAdjustment]]:
+        """
+        Compute prior-year carry-forward when initializing a missing target_year balance.
+        Enforces:
+        - carry_forward_allowed must be True with a positive carry_forward_days cap.
+        - If carry_forward_allowed is True without a positive cap, logs a warning and carries 0.0
+          rather than assuming unlimited carry-forward.
+        - Employees joining in or after target_year receive 0.0 carry-forward.
+        - Idempotent against existing YEAR_ROLLOVER audit entries for (employee, leave_type, target_year).
+        """
+        carry_allowed = bool(getattr(lt, "carry_forward_allowed", False))
+        if not carry_allowed:
+            return 0.0, None
+
+        raw_cap = getattr(lt, "carry_forward_days", 0.0)
+        if raw_cap is None or float(raw_cap) <= 0.0:
+            logger.warning(
+                "Leave type %s (%s) has carry_forward_allowed=True without a positive carry_forward_days cap (%r); "
+                "defaulting rollover carry-forward to 0.0.",
+                getattr(lt, "code", None),
+                getattr(lt, "id", None),
+                raw_cap,
+            )
+            return 0.0, None
+
+        doj = getattr(user, "date_of_joining", None)
+        if isinstance(doj, date) and doj.year >= target_year:
+            return 0.0, None
+
+        rollover_date = date(target_year, 1, 1)
+        existing_rollover = await self.db.scalar(
+            select(HrmsLeaveAdjustment).where(
+                HrmsLeaveAdjustment.employee_id == user.id,
+                HrmsLeaveAdjustment.leave_type_id == lt.id,
+                HrmsLeaveAdjustment.source == "YEAR_ROLLOVER",
+                HrmsLeaveAdjustment.effective_date == rollover_date,
+            )
+        )
+        if isinstance(existing_rollover, HrmsLeaveAdjustment):
+            return round(max(0.0, float(existing_rollover.amount or 0.0)), 2), None
+
+        prev_bal = await self.db.scalar(
+            select(HrmsEmployeeLeaveBalance).where(
+                HrmsEmployeeLeaveBalance.employee_id == user.id,
+                HrmsEmployeeLeaveBalance.leave_type_id == lt.id,
+                HrmsEmployeeLeaveBalance.year == target_year - 1,
+            )
+        )
+        if not isinstance(prev_bal, HrmsEmployeeLeaveBalance):
+            return 0.0, None
+
+        prev_avail = round(
+            float(prev_bal.allocated or 0.0)
+            + float(prev_bal.adjusted or 0.0)
+            - float(prev_bal.consumed or 0.0),
+            2,
+        )
+        cap = float(raw_cap)
+        carry_days = round(min(max(0.0, prev_avail), cap), 2)
+        if carry_days <= 0.0:
+            return 0.0, None
+
+        annual_alloc = round(float(lt.annual_balance or 0.0), 2)
+        rollover_adj = HrmsLeaveAdjustment(
+            employee_id=user.id,
+            leave_type_id=lt.id,
+            adjustment_type="CARRY_FORWARD",
+            amount=carry_days,
+            previous_balance=annual_alloc,
+            new_balance=round(annual_alloc + carry_days, 2),
+            reason=f"Year-end carry-forward from {target_year - 1} (unused {prev_avail}, cap {cap})",
+            source="YEAR_ROLLOVER",
+            effective_date=rollover_date,
+        )
+        return carry_days, rollover_adj
+
+    async def _insert_initial_balance_safely(
+        self,
+        user: User,
+        lt: HrmsLeaveType,
+        target_year: int,
+    ) -> tuple[HrmsEmployeeLeaveBalance, bool]:
+        """
+        Insert initial (employee_id, leave_type_id, year) balance row with optional rollover
+        inside a SAVEPOINT so concurrent first-time initialization never raises IntegrityError 500
+        or invalidates an outer FOR UPDATE transaction.
+        """
+        carry_days, rollover_adj = await self._compute_year_rollover_carry_forward(user, lt, target_year)
+        annual_alloc = float(lt.annual_balance or 0.0)
+        new_bal = HrmsEmployeeLeaveBalance(
+            employee_id=user.id,
+            leave_type_id=lt.id,
+            year=target_year,
+            allocated=annual_alloc,
+            consumed=0.0,
+            adjusted=carry_days,
+            available=round(annual_alloc + carry_days, 2),
+        )
+
+        if type(self.db) is AsyncSession:
+            try:
+                async with self.db.begin_nested():
+                    self.db.add(new_bal)
+                    if rollover_adj is not None:
+                        self.db.add(rollover_adj)
+                    await self.db.flush()
+                return new_bal, True
+            except IntegrityError:
+                concurrent_bal = await self.db.scalar(
+                    select(HrmsEmployeeLeaveBalance).where(
+                        HrmsEmployeeLeaveBalance.employee_id == user.id,
+                        HrmsEmployeeLeaveBalance.leave_type_id == lt.id,
+                        HrmsEmployeeLeaveBalance.year == target_year,
+                    )
+                )
+                if concurrent_bal is not None:
+                    return concurrent_bal, False
+                raise
+        else:
+            self.db.add(new_bal)
+            if rollover_adj is not None:
+                self.db.add(rollover_adj)
+            await self.db.flush()
+            return new_bal, True
+
     async def get_or_create_employee_balances(
-        self, employee_id: uuid.UUID, year: int = 2026
+        self,
+        employee_id: uuid.UUID,
+        year: Optional[int] = None,
+        *,
+        commit: bool = True,
     ) -> List[EmployeeLeaveBalanceRead]:
         """
         Retrieves or initializes employee leave balances for the given year.
         Applicable leave types are derived from matching Leave Plan for branch + dept.
         """
-        await self.ensure_seeds()
+        target_year = year if year is not None else get_current_ist_year()
+        await self.ensure_seeds(commit=commit)
 
         user = await self.db.scalar(select(User).where(User.id == employee_id))
         if not user:
@@ -910,7 +1180,7 @@ class HrmsLeaveService:
         branch, department = await self.get_employee_org_context(employee_id)
 
         # Match applicable leave plans
-        today = date.today()
+        today = get_current_ist_date()
         applicable_plans = (
             await self.db.scalars(
                 select(HrmsLeavePlan).where(
@@ -953,7 +1223,7 @@ class HrmsLeaveService:
             await self.db.scalars(
                 select(HrmsEmployeeLeaveBalance).where(
                     HrmsEmployeeLeaveBalance.employee_id == employee_id,
-                    HrmsEmployeeLeaveBalance.year == year,
+                    HrmsEmployeeLeaveBalance.year == target_year,
                 )
             )
         ).all()
@@ -961,22 +1231,13 @@ class HrmsLeaveService:
 
         has_mutations = False
 
-        # Initialize any missing leave balance records
+        # Initialize any missing leave balance records (with rollover carry-forward & SAVEPOINT safety)
         for lt in target_lts:
             if lt.id not in bal_by_lt:
-                new_bal = HrmsEmployeeLeaveBalance(
-                    employee_id=employee_id,
-                    leave_type_id=lt.id,
-                    year=year,
-                    allocated=lt.annual_balance,
-                    consumed=0.0,
-                    adjusted=0.0,
-                    available=lt.annual_balance,
-                )
-                self.db.add(new_bal)
-                await self.db.flush()
-                bal_by_lt[lt.id] = new_bal
-                has_mutations = True
+                bal_row, created = await self._insert_initial_balance_safely(user, lt, target_year)
+                bal_by_lt[lt.id] = bal_row
+                if created:
+                    has_mutations = True
 
         # Map all leave types by id to resolve policy rules (including allow_negative_balance)
         lt_map = {lt.id: lt for lt in all_lts}
@@ -1021,7 +1282,10 @@ class HrmsLeaveService:
                 has_mutations = True
 
         if has_mutations:
-            await self.db.commit()
+            if commit:
+                await self.db.commit()
+            else:
+                await self.db.flush()
         emp_name = user.display_name or f"{user.first_name or ''} {user.last_name or ''}".strip() or user.username or "Employee"
 
         out: List[EmployeeLeaveBalanceRead] = []
@@ -1060,7 +1324,7 @@ class HrmsLeaveService:
     # -----------------------------------------------------------------------
     async def get_leave_adjustment_matrix(
         self,
-        year: int = 2026,
+        year: Optional[int] = None,
         search: Optional[str] = None,
         department: Optional[str] = None,
         branch: Optional[str] = None,
@@ -1071,6 +1335,7 @@ class HrmsLeaveService:
         """
         Generates employee-wise balance matrix for Leave Adjustment screen with role scoping.
         """
+        year = year if year is not None else get_current_ist_year()
         await self.ensure_seeds()
 
         # Role scoping
@@ -1078,20 +1343,25 @@ class HrmsLeaveService:
             user_is_admin = await self.is_user_admin(user_id)
             if not user_is_admin:
                 managed_ids = await self.get_managed_employee_ids(user_id)
-                perm_codes = (
-                    await self.db.scalars(
-                        select(Permission.code)
-                        .join(RolePermission, RolePermission.permission_id == Permission.id)
-                        .join(UserRole, UserRole.role_id == RolePermission.role_id)
-                        .where(UserRole.user_id == user_id)
+                perm_set = await self._get_effective_permissions(user_id)
+                if "deny:hrms.leave" in perm_set or "block:hrms.leave" in perm_set:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Permission denied. You do not have access to the Leave module.",
                     )
-                ).all()
-                perm_set = set(perm_codes)
-                can_adjust = any(p in perm_set for p in ("hrms.adjust", "hrms.manage", "hrms:admin", "hrms.approve"))
+                can_adjust = (
+                    any(p in perm_set for p in ("hrms.adjust", "hrms.manage", "hrms:admin", "hrms.approve"))
+                    and "deny:hrms.adjust" not in perm_set
+                )
                 if not can_adjust and managed_ids == {user_id}:
                     raise HTTPException(
                         status_code=403,
                         detail="Employees cannot access organization-wide Leave Adjustment.",
+                    )
+                if employee_id and not can_adjust and employee_id not in managed_ids:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="You cannot view leave balances outside your authorized team scope.",
                     )
                 emp_query = (
                     select(User)
@@ -1157,25 +1427,17 @@ class HrmsLeaveService:
         ).all()
 
         bal_by_emp_lt = {(b.employee_id, b.leave_type_id): b for b in existing_balances}
-        to_create: List[HrmsEmployeeLeaveBalance] = []
+        created_any = False
 
         for emp in filtered_employees:
             for lt in all_lts:
                 if (emp.id, lt.id) not in bal_by_emp_lt:
-                    new_bal = HrmsEmployeeLeaveBalance(
-                        employee_id=emp.id,
-                        leave_type_id=lt.id,
-                        year=year,
-                        allocated=lt.annual_balance,
-                        consumed=0.0,
-                        adjusted=0.0,
-                        available=lt.annual_balance,
-                    )
-                    to_create.append(new_bal)
-                    bal_by_emp_lt[(emp.id, lt.id)] = new_bal
+                    bal_row, created = await self._insert_initial_balance_safely(emp, lt, year)
+                    bal_by_emp_lt[(emp.id, lt.id)] = bal_row
+                    if created:
+                        created_any = True
 
-        if to_create:
-            self.db.add_all(to_create)
+        if created_any:
             await self.db.commit()
 
         # Batch load departments for all filtered employees
@@ -1282,7 +1544,7 @@ class HrmsLeaveService:
                 HrmsEmployeeLeaveBalance.employee_id == payload.employee_id,
                 HrmsEmployeeLeaveBalance.leave_type_id == payload.leave_type_id,
                 HrmsEmployeeLeaveBalance.year == payload.year,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         )
         if not balance:
             lt = await self.get_leave_type(payload.leave_type_id)
@@ -1347,7 +1609,7 @@ class HrmsLeaveService:
             reason=payload.reason.strip(),
             remarks=payload.remarks.strip() if payload.remarks else None,
             source="MANUAL",
-            effective_date=payload.effective_date or date.today(),
+            effective_date=payload.effective_date or get_current_ist_date(),
             adjusted_by=adjusted_by,
         )
         self.db.add(audit)
@@ -1445,6 +1707,31 @@ class HrmsLeaveService:
     # -----------------------------------------------------------------------
     # Leave Requests & Approvals
     # -----------------------------------------------------------------------
+    async def _acquire_employee_leave_lock_and_recheck_overlap(
+        self, employee_id: uuid.UUID, overlap_stmt
+    ) -> None:
+        """
+        Acquire a per-employee PostgreSQL transaction-scoped advisory lock and
+        re-verify bounded overlap existence so concurrent leave submissions for
+        the same employee cannot bypass overlap validation. No-op on non-PG
+        engines or mocked sessions.
+        """
+        if not isinstance(self.db, AsyncSession):
+            return
+        bind = self.db.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"hrms_leave_req:{employee_id}"},
+        )
+        locked_overlap = await self.db.execute(overlap_stmt)
+        if locked_overlap.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="You already have an overlapping leave request covering part of this period.",
+            )
+
     async def create_leave_request(
         self, employee_id: uuid.UUID, payload: LeaveRequestCreate, user_id: uuid.UUID
     ) -> LeaveRequestRead:
@@ -1460,23 +1747,58 @@ class HrmsLeaveService:
                 detail="This leave type is not currently available under your active leave plan.",
             )
 
-        # Overlapping leave validation
-        overlap_res = await self.db.execute(
-            select(HrmsLeaveRequest).where(
+        # Overlapping leave validation (bounded to 1 row so multiple overlapping
+        # PENDING/APPROVED requests return 400 instead of MultipleResultsFound 500)
+        overlap_stmt = (
+            select(HrmsLeaveRequest.id)
+            .where(
                 HrmsLeaveRequest.employee_id == employee_id,
                 HrmsLeaveRequest.status.in_(["PENDING", "APPROVED"]),
                 HrmsLeaveRequest.from_date <= payload.to_date,
                 HrmsLeaveRequest.to_date >= payload.from_date,
             )
+            .limit(1)
         )
-        if overlap_res.scalar_one_or_none():
+        overlap_res = await self.db.execute(overlap_stmt)
+        if overlap_res.scalar_one_or_none() is not None:
             raise HTTPException(
                 status_code=400,
                 detail="You already have an overlapping leave request covering part of this period.",
             )
 
+        req_is_half_day = bool(getattr(payload, "is_half_day", False))
+        explicit_days = getattr(payload, "number_of_days", None)
+        if explicit_days is not None:
+            import math as _math
+            if not _math.isfinite(explicit_days) or explicit_days <= 0:
+                raise HTTPException(status_code=400, detail="Number of leave days must be a positive number.")
+            if abs(explicit_days - 0.5) < 1e-6:
+                req_is_half_day = True
+            elif req_is_half_day:
+                raise HTTPException(status_code=400, detail="Half-day leave requires number_of_days to be 0.5.")
+            elif not float(explicit_days).is_integer():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Fractional leave days other than 0.5 (half-day) are not supported.",
+                )
+
+        raw_session = getattr(payload, "half_day_session", None)
+        if raw_session is not None and str(raw_session).strip():
+            norm_session = str(raw_session).strip().upper()
+            if norm_session not in ("FIRST_HALF", "SECOND_HALF"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid half_day_session. Expected 'FIRST_HALF' or 'SECOND_HALF'.",
+                )
+            if not req_is_half_day:
+                req_is_half_day = True
+
         num_days = await self.calculate_leave_days(
-            payload.from_date, payload.to_date, employee_id=employee_id, leave_type_id=payload.leave_type_id
+            payload.from_date,
+            payload.to_date,
+            employee_id=employee_id,
+            leave_type_id=payload.leave_type_id,
+            is_half_day=req_is_half_day,
         )
 
         lt = await self.get_leave_type(payload.leave_type_id)
@@ -1484,7 +1806,7 @@ class HrmsLeaveService:
         # Configurable leave rules validation
         is_admin_caller = await self.is_user_admin(user_id)
         if not is_admin_caller:
-            today = date.today()
+            today = get_current_ist_date()
             if getattr(lt, "allow_backdated", True) is False and payload.from_date < today:
                 raise HTTPException(
                     status_code=400,
@@ -1511,12 +1833,18 @@ class HrmsLeaveService:
                     detail=f"No leave balance record found for {lt.name}.",
                 )
 
+            # Serialize concurrent submissions per employee on PostgreSQL inside the
+            # final transaction (after any balance-init commit) so overlapping leave
+            # requests cannot race past validation.
+            await self._acquire_employee_leave_lock_and_recheck_overlap(employee_id, overlap_stmt)
+
             # Serialize reservation: acquire an exclusive row lock on HrmsEmployeeLeaveBalance
             # inside the current transaction before summing pending requests and inserting the request.
             lock_stmt = (
                 select(HrmsEmployeeLeaveBalance)
                 .where(HrmsEmployeeLeaveBalance.id == cur_bal_read.id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             locked_bal = (await self.db.execute(lock_stmt)).scalar_one_or_none()
             if not locked_bal:
@@ -1548,6 +1876,8 @@ class HrmsLeaveService:
                     status_code=400,
                     detail=f"Insufficient {lt.name} balance. Available: {avail_disp} days (including pending requests).",
                 )
+        else:
+            await self._acquire_employee_leave_lock_and_recheck_overlap(employee_id, overlap_stmt)
 
         req = HrmsLeaveRequest(
             employee_id=employee_id,
@@ -1571,6 +1901,7 @@ class HrmsLeaveService:
             to_date=req.to_date.isoformat(),
             number_of_days=num_days,
             actor_id=user_id,
+            request_id=req.id,
         )
         await self.db.commit()
         await self.db.refresh(req)
@@ -1584,16 +1915,52 @@ class HrmsLeaveService:
         return await self._to_leave_request_read(req)
 
     async def list_leave_requests(
-        self, employee_id: Optional[uuid.UUID] = None, status_filter: Optional[str] = None
+        self,
+        employee_id: Optional[uuid.UUID] = None,
+        status_filter: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 200,
     ) -> List[LeaveRequestRead]:
         query = select(HrmsLeaveRequest).order_by(HrmsLeaveRequest.created_at.desc())
         if employee_id:
             query = query.where(HrmsLeaveRequest.employee_id == employee_id)
         if status_filter and status_filter.upper() != "ALL":
             query = query.where(HrmsLeaveRequest.status == status_filter.upper())
+        query = query.offset(skip).limit(limit)
 
-        requests = (await self.db.scalars(query)).all()
-        return [await self._to_leave_request_read(r) for r in requests]
+        requests = list((await self.db.scalars(query)).all())
+        return await self._to_leave_request_reads_batch(requests)
+
+    async def _get_effective_permissions(self, user_id: uuid.UUID) -> set[str]:
+        """Resolve effective permissions including active role grants and UserPermission overrides/denies."""
+        role_perms = set(
+            (
+                await self.db.scalars(
+                    select(Permission.code)
+                    .join(RolePermission, RolePermission.permission_id == Permission.id)
+                    .join(UserRole, UserRole.role_id == RolePermission.role_id)
+                    .join(Role, Role.id == RolePermission.role_id)
+                    .where(
+                        UserRole.user_id == user_id,
+                        UserRole.status == RoleAssignmentStatus.ACTIVE,
+                        Role.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+        )
+        user_perm_rows = (
+            await self.db.execute(
+                select(Permission.code, UserPermission.is_granted)
+                .join(UserPermission, UserPermission.permission_id == Permission.id)
+                .where(UserPermission.user_id == user_id)
+            )
+        ).all()
+        grants = {code for code, is_granted in user_perm_rows if is_granted}
+        denies = {code for code, is_granted in user_perm_rows if not is_granted}
+        effective = (role_perms | grants) - denies
+        for d in denies:
+            effective.add(f"deny:{d}")
+        return effective
 
     async def is_user_admin(self, user_id: uuid.UUID) -> bool:
         user = await self.db.scalar(select(User).where(User.id == user_id))
@@ -1602,24 +1969,21 @@ class HrmsLeaveService:
         uname = (user.username or "").lower()
         if getattr(user, "is_super_admin", False) or uname in ("admin", "super_admin") or uname.startswith("admin"):
             return True
-        # Check permissions via user's roles
-        perm_codes = (
-            await self.db.scalars(
-                select(Permission.code)
-                .join(RolePermission, RolePermission.permission_id == Permission.id)
-                .join(UserRole, UserRole.role_id == RolePermission.role_id)
-                .where(UserRole.user_id == user_id)
-            )
-        ).all()
-        perm_set = set(perm_codes)
+        perm_set = await self._get_effective_permissions(user_id)
+        if "deny:hrms.leave" in perm_set or "block:hrms.leave" in perm_set:
+            return False
         if any(p in perm_set for p in ("*", "hrms.manage", "hrms:admin")):
             return True
-        # Check role names
+        # Check active non-deleted role names
         role_names = (
             await self.db.scalars(
                 select(Role.name)
                 .join(UserRole, UserRole.role_id == Role.id)
-                .where(UserRole.user_id == user_id)
+                .where(
+                    UserRole.user_id == user_id,
+                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    Role.deleted_at.is_(None),
+                )
             )
         ).all()
         if any(r.lower() in ("admin", "super_admin", "super admin", "hrms admin") for r in role_names):
@@ -1627,21 +1991,24 @@ class HrmsLeaveService:
         return False
 
     async def is_user_authorized_to_adjust(self, user_id: uuid.UUID) -> bool:
+        perm_set = await self._get_effective_permissions(user_id)
+        if (
+            "deny:hrms.leave" in perm_set
+            or "block:hrms.leave" in perm_set
+            or "deny:hrms.adjust" in perm_set
+            or "deny:hrms.leave.configure" in perm_set
+            or "block:hrms.leave.configure" in perm_set
+        ):
+            return False
         if await self.is_user_admin(user_id):
             return True
-        perm_codes = (
-            await self.db.scalars(
-                select(Permission.code)
-                .join(RolePermission, RolePermission.permission_id == Permission.id)
-                .join(UserRole, UserRole.role_id == RolePermission.role_id)
-                .where(UserRole.user_id == user_id)
-            )
-        ).all()
-        perm_set = set(perm_codes)
-        return any(p in perm_set for p in ("hrms.adjust", "hrms.manage", "hrms:admin"))
+        return any(
+            p in perm_set
+            for p in ("hrms.leave.configure", "hrms.adjust", "hrms.manage", "hrms.setup", "hrms.setup.manage", "hrms:admin")
+        )
 
     async def get_managed_employee_ids(self, manager_user_id: uuid.UUID) -> set[uuid.UUID]:
-        """Return IDs of employees reporting to this manager or in their department."""
+        """Return IDs of employees reporting to this manager (or in their department ONLY if caller is a manager)."""
         direct_reports = (
             await self.db.scalars(
                 select(User.id).where(User.manager_id == manager_user_id, User.deleted_at.is_(None))
@@ -1649,41 +2016,68 @@ class HrmsLeaveService:
         ).all()
         managed_ids = set(direct_reports)
 
-        _, dept = await self.get_employee_org_context(manager_user_id)
-        if dept and dept.lower() != "general":
-            dept_roles = (
-                await self.db.scalars(
-                    select(Role.id).where(func.lower(Role.name) == dept.lower())
+        role_names = (
+            await self.db.scalars(
+                select(Role.name)
+                .join(UserRole, UserRole.role_id == Role.id)
+                .where(
+                    UserRole.user_id == manager_user_id,
+                    UserRole.status == RoleAssignmentStatus.ACTIVE,
+                    Role.deleted_at.is_(None),
                 )
-            ).all()
-            if dept_roles:
-                dept_users = (
+            )
+        ).all()
+        # ONLY expand to department peers when caller holds an explicit Department Manager role
+        # or active DepartmentLeadershipAssignment (preserves RBAC-BUG-014 — never substring 'manager')
+        is_dept_manager = any(r.lower() == "department_manager" for r in role_names)
+
+        if is_dept_manager:
+            dept = None
+            for r in role_names:
+                if r.lower() not in ("user", "super_admin", "admin", "department_manager", "employee") and "manager" not in r.lower():
+                    dept = r
+                    break
+            if not dept:
+                _, dept = await self.get_employee_org_context(manager_user_id)
+            if dept and dept.lower() not in ("general", "unassigned", "user", "employee", "department_manager"):
+                dept_roles = (
                     await self.db.scalars(
-                        select(UserRole.user_id).where(UserRole.role_id.in_(dept_roles))
+                        select(Role.id).where(func.lower(Role.name) == dept.lower(), Role.deleted_at.is_(None))
                     )
                 ).all()
-                managed_ids.update(dept_users)
+                if dept_roles:
+                    dept_users = (
+                        await self.db.scalars(
+                            select(UserRole.user_id).where(
+                                UserRole.role_id.in_(dept_roles),
+                                UserRole.status == RoleAssignmentStatus.ACTIVE,
+                            )
+                        )
+                    ).all()
+                    managed_ids.update(dept_users)
 
         managed_ids.add(manager_user_id)
         return managed_ids
 
     async def is_reviewer_authorized_for_employee(self, reviewer_id: uuid.UUID, employee_id: uuid.UUID) -> bool:
+        perm_set = await self._get_effective_permissions(reviewer_id)
+        if "deny:hrms.leave" in perm_set or "block:hrms.leave" in perm_set:
+            return False
+
         emp = await self.db.scalar(select(User).where(User.id == employee_id))
         if emp and emp.manager_id == reviewer_id:
             return True
-        managed_ids = await self.get_managed_employee_ids(reviewer_id)
-        if employee_id in managed_ids:
-            return True
-        perm_codes = (
-            await self.db.scalars(
-                select(Permission.code)
-                .join(RolePermission, RolePermission.permission_id == Permission.id)
-                .join(UserRole, UserRole.role_id == RolePermission.role_id)
-                .where(UserRole.user_id == reviewer_id)
-            )
-        ).all()
-        perm_set = set(perm_codes)
-        if any(p in perm_set for p in ("hrms.approve", "hrms:approval", "hrms.manage")):
+
+        if employee_id != reviewer_id:
+            managed_ids = await self.get_managed_employee_ids(reviewer_id)
+            if employee_id in managed_ids:
+                return True
+
+        if (
+            any(p in perm_set for p in ("hrms.leave.approve", "hrms.approve", "hrms:approval", "hrms.manage"))
+            and "deny:hrms.approve" not in perm_set
+            and "deny:hrms.leave.approve" not in perm_set
+        ):
             return True
         return False
 
@@ -1696,6 +2090,8 @@ class HrmsLeaveService:
         to_date: Optional[date] = None,
         reviewer_id: Optional[uuid.UUID] = None,
         is_admin: bool = True,
+        skip: int = 0,
+        limit: int = 200,
     ) -> List[LeaveRequestRead]:
         query = select(HrmsLeaveRequest).order_by(HrmsLeaveRequest.created_at.desc())
 
@@ -1716,9 +2112,94 @@ class HrmsLeaveService:
             query = query.where(HrmsLeaveRequest.to_date >= from_date)
         if to_date:
             query = query.where(HrmsLeaveRequest.from_date <= to_date)
+        query = query.offset(skip).limit(limit)
 
-        requests = (await self.db.scalars(query)).all()
-        return [await self._to_leave_request_read(r) for r in requests]
+        requests = list((await self.db.scalars(query)).all())
+        return await self._to_leave_request_reads_batch(requests)
+
+    async def _verify_leave_reviewer_authorization(
+        self,
+        reviewer_id: uuid.UUID,
+        employee_id: uuid.UUID,
+        action_label: str,
+        is_admin: Optional[bool] = None,
+    ) -> None:
+        """
+        Service-layer defense-in-depth enforcing Manager-First Approval with HR Fallback:
+        - True Admin / Super Admin has organization-wide approval authority (except self).
+        - Assigned manager / department manager can approve/reject for their team.
+        - HR fallback (hrms.approve / hrms.manage without deny) can act ONLY when the
+          assigned manager is unassigned, inactive, or unavailable (on approved leave).
+        """
+        if is_admin is True:
+            return
+
+        perm_set = await self._get_effective_permissions(reviewer_id)
+
+        if is_admin is None:
+            reviewer_user = await self.db.scalar(select(User).where(User.id == reviewer_id))
+            uname = (getattr(reviewer_user, "username", None) or "").lower()
+            role_names = (
+                await self.db.scalars(
+                    select(Role.name)
+                    .join(UserRole, UserRole.role_id == Role.id)
+                    .where(
+                        UserRole.user_id == reviewer_id,
+                        UserRole.status == RoleAssignmentStatus.ACTIVE,
+                        Role.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+            if (
+                bool(getattr(reviewer_user, "is_super_admin", False))
+                or uname in ("admin", "super_admin")
+                or "*" in perm_set
+                or "admin" in perm_set
+                or any(r.lower() in ("admin", "super_admin", "super admin", "hrms admin") for r in role_names)
+            ):
+                return
+
+        if "deny:hrms.leave" in perm_set or "block:hrms.leave" in perm_set:
+            raise HTTPException(
+                status_code=403,
+                detail=f"You do not have permission to {action_label} this leave request.",
+            )
+
+        emp = await self.db.scalar(select(User).where(User.id == employee_id))
+        if emp and emp.manager_id == reviewer_id:
+            return
+
+        if employee_id != reviewer_id:
+            managed_ids = await self.get_managed_employee_ids(reviewer_id)
+            if employee_id in managed_ids:
+                return
+
+        has_hr_approval = (
+            any(p in perm_set for p in ("hrms.leave.approve", "hrms.approve", "hrms:approval", "hrms.manage"))
+            and "deny:hrms.approve" not in perm_set
+            and "deny:hrms.leave.approve" not in perm_set
+            and "block:hrms.leave.approve" not in perm_set
+            and "deny:hrms.leave" not in perm_set
+            and "block:hrms.leave" not in perm_set
+        )
+        if not has_hr_approval:
+            raise HTTPException(
+                status_code=403,
+                detail=f"You do not have permission to {action_label} this leave request.",
+            )
+
+        if isinstance(emp, User) and emp.manager_id:
+            from app.hrms.rbac import check_manager_availability
+
+            mgr_available, _ = await check_manager_availability(self.db, emp.manager_id)
+            if mgr_available:
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "This request is routed to the responsible manager first. "
+                        "HR fallback can only act if the manager is unassigned or unavailable."
+                    ),
+                )
 
     async def approve_leave_request(
         self,
@@ -1726,37 +2207,47 @@ class HrmsLeaveService:
         reviewer_id: uuid.UUID,
         remarks: Optional[str] = None,
         is_admin: Optional[bool] = None,
+        can_self_approve: bool = False,
     ) -> LeaveRequestRead:
-        req = await self.db.scalar(select(HrmsLeaveRequest).where(HrmsLeaveRequest.id == request_id))
+        req = await self.db.scalar(
+            select(HrmsLeaveRequest)
+            .where(HrmsLeaveRequest.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if not req:
             raise HTTPException(status_code=404, detail="Leave request not found.")
 
-        # Check admin or authorization
-        if is_admin is not None:
-            reviewer_is_admin = is_admin
-        else:
-            reviewer_is_admin = await self.is_user_admin(reviewer_id)
+        # Self-approval is strictly forbidden unless explicitly authorized (even for admins)
+        if req.employee_id == reviewer_id and not can_self_approve:
+            raise HTTPException(status_code=400, detail="Employees cannot approve their own leave request.")
 
-        if not reviewer_is_admin:
-            # Non-admin cannot self-approve
-            if req.employee_id == reviewer_id:
-                raise HTTPException(status_code=400, detail="Employees cannot approve their own leave request.")
-            # Verify manager authorization for this employee
-            is_authorized = await self.is_reviewer_authorized_for_employee(reviewer_id, req.employee_id)
-            if not is_authorized:
-                raise HTTPException(status_code=403, detail="You do not have permission to approve this leave request.")
+        await self._verify_leave_reviewer_authorization(
+            reviewer_id=reviewer_id,
+            employee_id=req.employee_id,
+            action_label="approve",
+            is_admin=is_admin,
+        )
 
-        if req.approval_status == "APPROVED":
-            return await self._to_leave_request_read(req)
+        if req.approval_status != "PENDING" or req.status != "PENDING":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Leave request is already {req.approval_status}.",
+            )
 
-        # Deduct balance on approval: increase consumed
-        balances = await self.get_or_create_employee_balances(req.employee_id, year=req.from_date.year)
+        # Deduct balance on approval within the same locked transaction (commit=False preserves FOR UPDATE lock)
+        # Re-read the locked balance with populate_existing=True so concurrent competing leave approvals
+        # serialize cleanly and never inspect stale identity-map values.
+        balances = await self.get_or_create_employee_balances(
+            req.employee_id, year=req.from_date.year, commit=False
+        )
         bal = next((b for b in balances if b.leave_type_id == req.leave_type_id), None)
         if bal:
             raw_bal = await self.db.scalar(
                 select(HrmsEmployeeLeaveBalance)
                 .where(HrmsEmployeeLeaveBalance.id == bal.id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if raw_bal:
                 lt = await self.get_leave_type(req.leave_type_id)
@@ -1799,6 +2290,7 @@ class HrmsLeaveService:
             to_date=req.to_date.isoformat(),
             number_of_days=req.number_of_days,
             actor_id=reviewer_id,
+            request_id=req.id,
         )
         await self.db.commit()
         await self.db.refresh(req)
@@ -1810,51 +2302,33 @@ class HrmsLeaveService:
         reviewer_id: uuid.UUID,
         remarks: Optional[str] = None,
         is_admin: Optional[bool] = None,
+        can_self_approve: bool = False,
     ) -> LeaveRequestRead:
-        req = await self.db.scalar(select(HrmsLeaveRequest).where(HrmsLeaveRequest.id == request_id))
+        req = await self.db.scalar(
+            select(HrmsLeaveRequest)
+            .where(HrmsLeaveRequest.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if not req:
             raise HTTPException(status_code=404, detail="Leave request not found.")
 
-        if is_admin is not None:
-            reviewer_is_admin = is_admin
-        else:
-            reviewer_is_admin = await self.is_user_admin(reviewer_id)
+        # Self-rejection is strictly forbidden unless explicitly authorized (even for admins)
+        if req.employee_id == reviewer_id and not can_self_approve:
+            raise HTTPException(status_code=400, detail="Employees cannot reject their own leave request.")
 
-        if not reviewer_is_admin:
-            if req.employee_id == reviewer_id:
-                raise HTTPException(status_code=400, detail="Employees cannot reject their own leave request.")
-            is_authorized = await self.is_reviewer_authorized_for_employee(reviewer_id, req.employee_id)
-            if not is_authorized:
-                raise HTTPException(status_code=403, detail="You do not have permission to reject this leave request.")
+        await self._verify_leave_reviewer_authorization(
+            reviewer_id=reviewer_id,
+            employee_id=req.employee_id,
+            action_label="reject",
+            is_admin=is_admin,
+        )
 
-        # If previously APPROVED, reverse consumed balance
-        if req.approval_status == "APPROVED":
-            raw_bal = await self.db.scalar(
-                select(HrmsEmployeeLeaveBalance).where(
-                    HrmsEmployeeLeaveBalance.employee_id == req.employee_id,
-                    HrmsEmployeeLeaveBalance.leave_type_id == req.leave_type_id,
-                    HrmsEmployeeLeaveBalance.year == req.from_date.year,
-                )
+        if req.approval_status != "PENDING" or req.status != "PENDING":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Leave request is already {req.approval_status}.",
             )
-            if raw_bal:
-                prev_available = raw_bal.available
-                raw_bal.consumed = max(0.0, round(raw_bal.consumed - req.number_of_days, 2))
-                raw_bal.available = round(raw_bal.allocated + raw_bal.adjusted - raw_bal.consumed, 2)
-
-                reversal_audit = HrmsLeaveAdjustment(
-                    employee_id=req.employee_id,
-                    leave_type_id=req.leave_type_id,
-                    adjustment_type="LEAVE_REVERSED",
-                    amount=req.number_of_days,
-                    previous_balance=prev_available,
-                    new_balance=raw_bal.available,
-                    reason=f"Reversal of approved Leave Request #{req.id} (Rejected)",
-                    remarks=remarks,
-                    source="LEAVE_REVERSAL",
-                    effective_date=req.from_date,
-                    adjusted_by=reviewer_id,
-                )
-                self.db.add(reversal_audit)
 
         req.approval_status = "REJECTED"
         req.status = "REJECTED"
@@ -1870,6 +2344,7 @@ class HrmsLeaveService:
             to_date=req.to_date.isoformat(),
             number_of_days=req.number_of_days,
             actor_id=reviewer_id,
+            request_id=req.id,
         )
         await self.db.commit()
         await self.db.refresh(req)
@@ -1878,7 +2353,12 @@ class HrmsLeaveService:
     async def cancel_leave_request(
         self, request_id: uuid.UUID, user_id: uuid.UUID, is_admin: bool = False
     ) -> LeaveRequestRead:
-        req = await self.db.scalar(select(HrmsLeaveRequest).where(HrmsLeaveRequest.id == request_id))
+        req = await self.db.scalar(
+            select(HrmsLeaveRequest)
+            .where(HrmsLeaveRequest.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if not req:
             raise HTTPException(status_code=404, detail="Leave request not found.")
 
@@ -1894,13 +2374,14 @@ class HrmsLeaveService:
             raise HTTPException(status_code=400, detail="Cannot cancel an approved leave request.")
 
         # If previously approved, restore consumed balance
-        if req.approval_status == "APPROVED":
+        was_approved = req.approval_status == "APPROVED"
+        if was_approved:
             raw_bal = await self.db.scalar(
                 select(HrmsEmployeeLeaveBalance).where(
                     HrmsEmployeeLeaveBalance.employee_id == req.employee_id,
                     HrmsEmployeeLeaveBalance.leave_type_id == req.leave_type_id,
                     HrmsEmployeeLeaveBalance.year == req.from_date.year,
-                )
+                ).with_for_update().execution_options(populate_existing=True)
             )
             if raw_bal:
                 prev_available = raw_bal.available
@@ -1925,12 +2406,26 @@ class HrmsLeaveService:
         req.status = "CANCELLED"
         req.approval_status = "CANCELLED"
         req.updated_by = user_id
+        await self.db.flush()
+        await notify_leave_cancelled(
+            self.db,
+            employee_id=req.employee_id,
+            from_date=req.from_date.isoformat(),
+            to_date=req.to_date.isoformat(),
+            number_of_days=req.number_of_days,
+            actor_id=user_id,
+            request_id=req.id,
+            was_approved=was_approved,
+        )
         await self.db.commit()
         await self.db.refresh(req)
         return await self._to_leave_request_read(req)
 
     async def evaluate_attendance_based_accrual(
-        self, employee_id: Optional[uuid.UUID] = None, year: int = 2026, month: int = 10
+        self,
+        employee_id: Optional[uuid.UUID] = None,
+        year: Optional[int] = None,
+        month: Optional[int] = None,
     ) -> dict:
         """
         Evaluate configurable attendance-based leave accrual (e.g. +1 extra leave for full month present).
@@ -1938,6 +2433,10 @@ class HrmsLeaveService:
         """
         import calendar
         from app.hrms.models import HrmsAttendance
+
+        today_ist = get_current_ist_date()
+        year = year if year is not None else today_ist.year
+        month = month if month is not None else today_ist.month
 
         _, num_days = calendar.monthrange(year, month)
         start_date = date(year, month, 1)
@@ -2073,6 +2572,103 @@ class HrmsLeaveService:
             "awarded_count": awarded_total,
             "details": details,
         }
+
+    async def _to_leave_request_reads_batch(self, reqs: List[HrmsLeaveRequest]) -> List[LeaveRequestRead]:
+        """Batch-hydrate LeaveRequestRead DTOs in 4 constant SQL queries (eliminates 5*N N+1 storm)."""
+        if not reqs:
+            return []
+
+        emp_ids = {r.employee_id for r in reqs}
+        all_user_ids = set(emp_ids)
+        for r in reqs:
+            if r.created_by:
+                all_user_ids.add(r.created_by)
+            if r.updated_by:
+                all_user_ids.add(r.updated_by)
+            if r.approved_by:
+                all_user_ids.add(r.approved_by)
+        lt_ids = {r.leave_type_id for r in reqs}
+
+        # 1. Batch users
+        users_map = {
+            u.id: u
+            for u in (await self.db.scalars(select(User).where(User.id.in_(all_user_ids)))).all()
+        }
+        # 2. Batch leave types
+        lts_map = {
+            lt.id: lt
+            for lt in (await self.db.scalars(select(HrmsLeaveType).where(HrmsLeaveType.id.in_(lt_ids)))).all()
+        }
+        # 3. Batch branches (primary location first)
+        loc_rows = (
+            await self.db.execute(
+                select(HrmsEmployeeLocation.user_id, HrmsLocation.name)
+                .join(HrmsLocation, HrmsLocation.id == HrmsEmployeeLocation.location_id)
+                .where(
+                    HrmsEmployeeLocation.user_id.in_(emp_ids),
+                    HrmsLocation.deleted_at.is_(None),
+                )
+                .order_by(HrmsEmployeeLocation.is_primary.desc(), HrmsLocation.name.asc())
+            )
+        ).all()
+        branch_map: dict[uuid.UUID, str] = {}
+        for uid, lname in loc_rows:
+            if uid not in branch_map:
+                branch_map[uid] = lname
+
+        # 4. Batch departments (non-system & primary role first)
+        role_rows = (
+            await self.db.execute(
+                select(UserRole.user_id, Role.name)
+                .join(Role, Role.id == UserRole.role_id)
+                .where(UserRole.user_id.in_(emp_ids))
+                .order_by(Role.is_system.asc(), UserRole.is_primary.desc())
+            )
+        ).all()
+        dept_map: dict[uuid.UUID, str] = {}
+        for uid, rname in role_rows:
+            if uid not in dept_map:
+                dept_map[uid] = "Admin" if rname == "super_admin" else ("User" if rname == "user" else (rname or "General"))
+
+        def _fmt_user(u: User | None, default: str) -> str:
+            if not u:
+                return default
+            return u.display_name or f"{u.first_name or ''} {u.last_name or ''}".strip() or u.username or default
+
+        results: List[LeaveRequestRead] = []
+        for req in reqs:
+            emp = users_map.get(req.employee_id)
+            lt = lts_map.get(req.leave_type_id)
+            results.append(
+                LeaveRequestRead(
+                    id=req.id,
+                    employee_id=req.employee_id,
+                    employee_name=_fmt_user(emp, "Employee"),
+                    employee_code=emp.employee_code if emp else None,
+                    branch=branch_map.get(req.employee_id, "Thane"),
+                    department=dept_map.get(req.employee_id, "General"),
+                    leave_type_id=req.leave_type_id,
+                    leave_type_name=lt.name if lt else "Leave",
+                    leave_type_code=lt.code if lt else None,
+                    from_date=req.from_date,
+                    to_date=req.to_date,
+                    number_of_days=req.number_of_days,
+                    reason=req.reason,
+                    attachment=req.attachment,
+                    status=req.status,
+                    approval_status=req.approval_status,
+                    created_by=req.created_by,
+                    created_by_name=_fmt_user(users_map.get(req.created_by), "User") if req.created_by else None,
+                    updated_by=req.updated_by,
+                    updated_by_name=_fmt_user(users_map.get(req.updated_by), "User") if req.updated_by else None,
+                    approved_by=req.approved_by,
+                    approved_by_name=_fmt_user(users_map.get(req.approved_by), "User") if req.approved_by else None,
+                    approval_remarks=req.approval_remarks,
+                    created_at=req.created_at,
+                    updated_at=req.updated_at,
+                )
+            )
+        return results
 
     async def _to_leave_request_read(self, req: HrmsLeaveRequest) -> LeaveRequestRead:
         emp = await self.db.scalar(select(User).where(User.id == req.employee_id))

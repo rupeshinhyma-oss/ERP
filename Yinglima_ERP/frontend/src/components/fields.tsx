@@ -250,9 +250,18 @@ export function PhoneGroupField({
     if (spaceIdx !== -1) {
       prefix = trimmed.slice(0, spaceIdx);
       number = trimmed.slice(spaceIdx + 1).trim();
-    } else {
+    } else if (/^\+\d{1,4}$/.test(trimmed)) {
       prefix = trimmed;
       number = "";
+    } else {
+      const defP = defaultPrefix || "+86";
+      if (trimmed.startsWith(defP) && trimmed.length > defP.length) {
+        prefix = defP;
+        number = trimmed.slice(defP.length);
+      } else {
+        prefix = trimmed.slice(0, 3);
+        number = trimmed.slice(3);
+      }
     }
   } else if (trimmed) {
     prefix = defaultPrefix || "+86";
@@ -278,7 +287,20 @@ export function PhoneGroupField({
   };
 
   const handleNumberChange = (newNumber: string) => {
-    const cleanNum = newNumber.replace(/[^\d\s-]/g, "").slice(0, maxSubscriberDigits);
+    let rawInput = newNumber.trim();
+    if (rawInput.startsWith("+")) {
+      const spaceIdx = rawInput.indexOf(" ");
+      if (spaceIdx !== -1) {
+        const pastedPrefix = rawInput.slice(0, spaceIdx);
+        const pastedSub = rawInput.slice(spaceIdx + 1).replace(/[^\d\s-]/g, "");
+        onChange(pastedSub ? `${pastedPrefix} ${pastedSub}` : pastedPrefix);
+        return;
+      }
+      if (prefix && rawInput.startsWith(prefix) && rawInput.length > prefix.length) {
+        rawInput = rawInput.slice(prefix.length);
+      }
+    }
+    const cleanNum = rawInput.replace(/[^\d\s-]/g, "").slice(0, maxSubscriberDigits);
     const combined = prefix ? `${prefix} ${cleanNum}` : cleanNum;
     onChange(combined);
   };
@@ -312,7 +334,7 @@ export function PhoneGroupField({
           id={id}
           type="text"
           value={number}
-          maxLength={maxSubscriberDigits}
+          maxLength={maxSubscriberDigits + 6}
           placeholder={placeholder}
           onChange={(e) => handleNumberChange(e.target.value)}
           style={{
@@ -1404,15 +1426,19 @@ export function SelectField({
   children,
   hint,
   style,
+  triggerStyle,
   disabled = false,
   hasError = false,
   errorMessage,
   error,
-}: BaseFieldProps & {
+}: Omit<BaseFieldProps, "id" | "label"> & {
+  id?: string;
+  label?: ReactNode;
   value: string;
   onChange: (value: string) => void;
   required?: boolean;
   disabled?: boolean;
+  triggerStyle?: React.CSSProperties;
   children: ReactNode;
 }) {
   const isErr = Boolean(hasError || errorMessage || error);
@@ -1501,8 +1527,8 @@ export function SelectField({
   };
 
   return (
-    <div className="field" style={{ ...style, position: "relative" }} ref={containerRef}>
-      <label htmlFor={id}>{renderLabel(label)}</label>
+    <div className={label ? "field" : undefined} style={{ ...style, position: "relative" }} ref={containerRef}>
+      {label ? <label htmlFor={id}>{renderLabel(label)}</label> : null}
 
       <div
         id={id}
@@ -1529,6 +1555,7 @@ export function SelectField({
           alignItems: "center",
           justifyContent: "space-between",
           userSelect: "none",
+          ...triggerStyle,
         }}
       >
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

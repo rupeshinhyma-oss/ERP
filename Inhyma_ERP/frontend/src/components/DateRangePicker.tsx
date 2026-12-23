@@ -100,7 +100,7 @@ export function DateRangePicker({
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Reference base date (current date)
-  const baseDate = useMemo(() => (import.meta.env.MODE === "test" ? new Date(2026, 8, 19) : new Date()), []);
+  const baseDate = useMemo(() => new Date(), []);
 
   const parsed = useMemo(() => parseRange(value), [value]);
 

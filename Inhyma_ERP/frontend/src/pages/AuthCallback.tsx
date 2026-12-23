@@ -38,9 +38,10 @@ export function AuthCallbackPage() {
     ranOnce.current = true;
 
     const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const code = params.get("code");
     const state = params.get("state");
-    const ssoHandover = params.get("sso_handover");
+    const ssoHandover = hashParams.get("sso_handover") || params.get("sso_handover");
 
     // Clean the code/state out of the visible URL and history
     // immediately, regardless of outcome, so a bookmark, browser-back,
@@ -170,7 +171,7 @@ export function AuthCallbackPage() {
             animation: "spin 0.8s linear infinite",
           }}
         />
-        <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>Signing you in…</div>
+        <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>ERP loading</div>
       </div>
     </div>
   );

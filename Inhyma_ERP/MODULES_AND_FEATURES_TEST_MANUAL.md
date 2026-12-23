@@ -4,7 +4,7 @@
 > **Location:** Root Workspace (`/MODULES_AND_FEATURES_TEST_MANUAL.md`)  
 > **Purpose:** Exhaustive reference catalog detailing every single module, page layout, table column, action button, modal window, drawer, form tab, and form field across the entire ERP. Designed for developers, QA testers, and autonomous AI agents to execute manual and automated regression tests before and after code changes.  
 > **Strict Policy:** When developing or modifying features, no existing module, form, or field listed in this document may be removed, broken, or regressed.  
-> **Last Updated:** November 4, 2026
+> **Last Updated:** December 16, 2026
 
 ---
 
@@ -23,7 +23,7 @@
 11. [INVENTORY: Supplier Types Master Module](#11-inventory-supplier-types-master-module)
 12. [INVENTORY: Buyer Types Master Module](#12-inventory-buyer-types-master-module)
 13. [SALE: Inquiries & Proforma Workflow Module](#13-sale-inquiries--proforma-workflow-module)
-14. [PLANNING: Master Shipment Planning Grid Module](#14-planning-master-shipment-planning-grid-module)
+14. [PLANNING: Master Shipment Planning Grid Module *(Removed in `Inhyma_ERP` — `z6e7f8a9b0c1`)*](#14-planning-master-shipment-planning-grid-module-removed-in-inhyma_erp--z6e7f8a9b0c1)
 15. [USER MANAGEMENT: Users Module](#15-user-management-users-module)
 16. [USER MANAGEMENT: Departments & Permissions (RBAC) Module](#16-user-management-departments--permissions-rbac-module)
 17. [CONFIGURATIONS: HSN Codes Master Module](#17-configurations-hsn-codes-master-module)
@@ -88,7 +88,11 @@
 76. [PLATFORM GOVERNANCE: System-Wide Active-Only Cross-Module Extraction & Inactive Isolation](#76-platform-governance-system-wide-active-only-cross-module-extraction--inactive-isolation)
 77. [IDENTITY & UX GOVERNANCE: Display Name Primary Across All Modules & Removal of Username from UI](#77-identity--ux-governance-display-name-primary-across-all-modules--removal-of-username-from-ui)
 78. [TASK: Technician Ops & Wallet — Spare Parts Gatepass Stock Conservation, Sales Process Bridge, Wallet Voucher Ledger & Machine Warranty Registry](#78-task-technician-ops--wallet--spare-parts-gatepass-stock-conservation-sales-process-bridge-wallet-voucher-ledger--machine-warranty-registry)
-79. [REPORTS: Financial Planning Report & Cargo Overview Module Shells](#79-reports-financial-planning-report--cargo-overview-module-shells)
+79. [REPORTS: Financial Planning Report & Cargo Overview Modules](#79-reports-financial-planning-report--cargo-overview-modules)
+80. [PLATFORM GOVERNANCE: Zero-Hardcoded Cross-Module Master Data, Live Error Integrity & Fallback Purge](#80-platform-governance-zero-hardcoded-cross-module-master-data-live-error-integrity--fallback-purge)
+81. [INVENTORY: Stock Transfer Granular RBAC Matrix & Viewport-Aware Action Menu Portal](#81-inventory-stock-transfer-granular-rbac-matrix--viewport-aware-action-menu-portal)
+82. [NOTIFICATIONS & DEEP-LINKS: HRMS, CRM Leads, Enterprise Tasks & Feed Notification Bell](#82-notifications--deep-links-hrms-crm-leads-enterprise-tasks--feed-notification-bell)
+83. [HARDENING & MEDIA: Feed Private Voice Notes/Attachments, Tasks Assignment History & Kanban On Hold/Pending Approval Retirement, Waves 1–6 Security & Multi-Credential SSO Fallback](#83-hardening--media-feed-private-voice-notesattachments-tasks-assignment-history--kanban-on-holdpending-approval-retirement-waves-16-security--multi-credential-sso-fallback)
 
 ---
 
@@ -108,46 +112,45 @@
 | **DASHBOARD** | Dashboard | `/dashboard` | `dashboard` | `dashboard` | Public Authenticated |
 | **CONTACT** | Companies | `/companies` | `companies` | `building` | `company.view` |
 | **CONTACT** | Buyers | `/buyers` | `buyers` | `shoppingBag` | `buyer.view` |
-| **INVENTORY** | Product Stock | `/product-stock/list` | `product-stock` | `stock` | `product.view` |
-| **INVENTORY** | Stock Adjustment | `/stock-adjustment` | `stock-adjustment` | `sliders` | `product.view` |
-| **INVENTORY** | Stock Transfer | `/stock-transfer` | `stock-transfer` | `truck` | `product.view` |
-| **INVENTORY** | Product Master | `/masters/products` | `masters-products` | `box` | `product.view` |
+| **INVENTORY** | Product Stock | `/product-stock/list` | `product-stock` | `stock` | `product_stock.view` (or `product_stock.manage`) |
+| **INVENTORY** | Stock Adjustment | `/stock-adjustment` | `stock-adjustment` | `sliders` | `stock_adjustment.view` (or `stock_adjustment.manage`) |
+| **INVENTORY** | Stock Transfer | `/stock-transfer` | `stock-transfer` | `truck` | Any of `stock_transfer.view`, `stock_transfer.{pending,confirmed,received,cancel}.view`, `stock_transfer.manage` |
+| **INVENTORY** | Product Master | `/product/list` (`/masters/products`) | `masters-products` | `box` | `product.view` (or `product.manage`) |
 | **INVENTORY** | Product Gallery | `/product-gallery` | `product-gallery` | `image` | `productgallery.view` |
-| **INVENTORY** | Categories | `/masters/categories` | `masters-categories` | `layers` | `category.view` |
-| **INVENTORY** | Sub Categories | `/masters/subcategories` | `masters-subcategories` | `folderTree` | `subcategory.view` |
-| **INVENTORY** | Brands | `/masters/brands` | `masters-brands` | `award` | `brand.view` |
+| **INVENTORY** | Categories | `/masters/categories` | `masters-categories` | `layers` | `category.view` (or `category.manage`) |
+| **INVENTORY** | Sub Categories | `/masters/subcategories` | `masters-subcategories` | `folderTree` | `subcategory.view` (or `subcategory.manage`) |
+| **INVENTORY** | Brands | `/masters/brands` | `masters-brands` | `award` | `brand.view` (or `brand.manage`) |
 | **INVENTORY** | Supplier Types | `/masters/supplier-types` | `masters-supplier-types` | `network` | `suppliertype.view` |
 | **INVENTORY** | Buyer Types | `/masters/buyer-types` | `masters-buyer-types` | `idCard` | `buyertype.view` |
-| **SALE** | Inquiries | `/inquiries` | `inquiries` | `fileText` | Public Authenticated / `inquiry.view` |
-| **SALE** | Proforma Invoices | `/proforma-invoice/list` | `proforma` | `fileText` | `sale.pi.view` |
-| **SALE** | Sales Process | `/sales/process` | `sale-process` | `shoppingCart` | `saleorder.view` |
-| **SALE** | Add Sales Order | `/sales/process/add` | `sale-process-add` | `plusCircle` | `saleorder.create` |
-| **SALE** | Discount Payments | `/discount-payments` | `discount-payments` | `creditCard` | `saleorder.view` |
-| **CRM** | Leads & Pipelines | `/crm/leads` | `crm-leads` | `users` | `crm.view` |
-| **CRM** | Sales Quotations | `/crm/quotations` | `crm-quotations` | `fileText` | `crm.quotation.view` |
-| **COMMUNICATION** | Feed & Announcements | `/feed` | `feed` | `messageSquare` | Authenticated |
-| **PURCHASE** | Local Purchase | `/purchase/localpurchase` | `local-purchases` | `shoppingBag` | `purchase.view` |
-| **PURCHASE** | Import Purchase | `/purchase/importpurchase` | `import-purchases` | `ship` | `purchase.view` |
-| **PURCHASE** | Suppliers | `/purchase/suppliers` (`/suppliers` redirect) | `purchase-suppliers` | `factory` | `supplier.view` |
-| **REPORTS** | Re-Order | `/reports/re-order` (`/product-reorder/list`) | `reports-reorder` | `refreshCw` | `product.view` |
-| **REPORTS** | Stock Transactions | `/reports/stock-transactions` (`/transaction-report/list`) | `reports-stock-transactions` | `activity` | `product.view` |
-| **REPORTS** | Stock Transaction Detail | `/stock-transaction/list/:id` | `reports-stock-transactions` | `activity` | `product.view` |
-| **REPORTS** | Deleted Orders | `/reports/deleted-orders` | `reports-deleted-orders` | `fileX` | `saleorder.view` |
-| **REPORTS** | General Reports | `/reports/general` | `reports-general` | `pieChart` | Authenticated |
-| **REPORTS** | Financial Planning Report | `/reports/financial-planning` (`/financial-planning-report` redirect) | `reports-financial-planning` | `barChart` | `report.view` |
-| **REPORTS** | Cargo Overview | `/reports/cargo-overview` (`/cargo-overview` redirect) | `reports-cargo-overview` | `anchor` | `report.view` |
-| **TASK** | Tasks | `/tasks` | `tasks` | `task` | `task.view` |
+| **SALE** | Proforma Invoices | `/proforma-invoice/list` | `proforma` | `fileText` | `proforma.view` / `proforma.<stage>.view` / `proforma.manage` (note: `/inquiries` redirects to `/proforma-invoice/list`) |
+| **SALE** | Sales Process | `/sales/process` | `sales-process` | `shoppingCart` | Any of `saleorder.view`, `saleorder.<stage>.view` (9 stages), `saleorder.approve`, `saleorder.accounts`, `saleorder.warehouse`, `saleorder.manage` |
+| **SALE** | Add Sales Order | `/sales/process/add` | `sale-process-add` | `plusCircle` | `saleorder.create` \| `saleorder.duplicate` \| `saleorder.manage` \| `technician_operations.{gatepass.create_so,manage}` |
+| **SALE** | Discount Payments | `/discount-payments/list` (`/sale-discount/list`) | `discount-payments` | `creditCard` | `discount_payment.view` \| `discount_payment.pending.view` \| `discount_payment.completed.view` \| `discount_payment.manage` (strictly separated from `saleorder.*` & `proforma.*`) |
+| **CRM** | Lead Database | `/crm/leads` | `crm-leads` | `lead` | `crm.leads.view` (or active configured salesperson via `allowActiveSalesperson: "leads"`) |
+| **CRM** | Pipeline Setup | `/crm/pipelines` | `crm-pipelines` | `pipeline` | `crm.pipelines.{view,manage}` (or active configured salesperson via `allowActiveSalesperson: "pipelines"`) |
+| **COMMUNICATION** | Feed & Announcements | `/feed` | `feed` | `messageSquare` | Authenticated (explicit `deny:feed.*` overrides respected) |
+| **PURCHASE** | Local Purchase | `/purchase/localpurchase` | `local-purchases` | `shoppingBag` | `localpurchase.view` \| `localpurchase.manage` (strictly separated from `importpurchase.*`, Migration `z9t8d9e0f1a2`) |
+| **PURCHASE** | Import Purchase | `/purchase/importpurchase` | `import-purchases` | `ship` | `importpurchase.view` \| `importpurchase.{pending,confirmed,received,closed}.view` \| `importpurchase.manage` (strictly separated from `localpurchase.*`, Migration `z9u9e0f1a2b3`) |
+| **PURCHASE** | Suppliers | `/purchase/suppliers` (`/suppliers` redirect) | `purchase-suppliers` | `factory` | `supplier.view` \| `supplier.manage` (10 permissions, Migration `z9v0f1a2b3c4`, isolated from `company.*`) |
+| **REPORTS** | Re-Order | `/reports/re-order` (`/product-reorder/list`) | `reports-re-order` | `refreshCw` | `reorder.view` \| `reorder.manage` (3 permissions, Migration `z9w1a2b3c4d5`) |
+| **REPORTS** | Stock Transactions | `/reports/stock-transactions` (`/transaction-report/list`) | `reports-stock-transactions` | `activity` | `stock_transactions.view` \| `stock_transactions.manage` (3 permissions, Migration `z9x2b3c4d5e6`) |
+| **REPORTS** | Stock Transaction Detail | `/stock-transaction/list/:id` | `reports-stock-transactions` | `activity` | `stock_transactions.view` \| `stock_transactions.manage` |
+| **REPORTS** | Deleted Orders | `/reports/deleted-orders` (`/delete_order_report/list`) | `reports-deleted-orders` | `fileX` | `deleted_orders.{view,download,restore,manage}` \| `trash.view` \| `saleorder.{view,approve,delete,manage}` (4 permissions, Migration `z9y3c4d5e6f7`) |
+| **REPORTS** | General Reports | `/reports/general` | `reports-general` | `pieChart` | `general_reports.{view,call_logs.view,monthly_summary.view,manage}` \| `technicaltask.{view,call_logs.view,manage}` (4 permissions, Migration `z9y3c4d5e6f7`) |
+| **REPORTS** | Financial Planning Report | `/reports/financial-planning` (`/financial-planning-report` redirect) | `reports-financial-planning` | `barChart` | `financial_planning.{view,cleared.view,export,update_terms,record_payment,attach_invoice,manage}` \| `importpurchase.{view,manage}` \| `localpurchase.{view,manage}` \| `purchase.view` \| `saleorder.{view,accounts,approve,manage}` (7 permissions, Migrations `z9y3c4d5e6f7`, `a0a1b2c3d4e5`, `b1b2c3d4e5f6`) |
+| **REPORTS** | Cargo Overview | `/reports/cargo-overview` & `/reports/cargo-overview/detail/:key` (`/cargo-overview` redirect) | `reports-cargo-overview` | `anchor` | `cargo_overview.{view,export,finance.view,gallery.view,gallery.upload,gallery.delete,cargo_status.view,cargo_status.edit,product_summary.view}` (9 permissions, Migration `c2c3d4e5f6a7`) |
+| **TASK** | Tasks | `/tasks` | `tasks` | `task` | Authenticated (`require_task_action`; explicit `deny:` overrides & read-only `task.{department_view,all_view}` enforced) |
 | **TASK** | Technical Tasks | `/technical-task/list` (`/technical-tasks` redirect) | `technical-tasks` | `wrench` | `technicaltask.view` |
-| **TASK** | Technical Task Call & Task Logs | `/technical-task/detail/:id` | `technical-tasks` | `wrench` | `technicaltask.view` |
-| **TASK** | Payments | `/payments` | `payments` | `currency` | `technicaltask.view` |
-| **TASK** | Technician Ops & Wallet | `/technician-operations` | `technician-operations` | `truck` | Authenticated |
-| **USER MANAGEMENT** | Users | `/users` | `users` | `user` | `user.view` |
-| **USER MANAGEMENT** | Positions | `/positions` | `positions` | `briefcase` | `position.view` |
-| **USER MANAGEMENT** | Organization Chart | `/org-chart` | `org-chart` | `orgChart` | `reporting.view` |
-| **USER MANAGEMENT** | Departments & Permissions | `/rbac` | `rbac` | `shield` | `roles_permissions.view` |
+| **TASK** | Technical Task Call & Task Logs | `/technical-task/detail/:id` | `technical-tasks` | `wrench` | `technicaltask.view` + `technicaltask.call_logs.view` |
+| **TASK** | Payments | `/payments` | `payments` | `currency` | `payment.view` |
+| **TASK** | Technician Ops & Wallet | `/technician-operations` | `technician-operations` | `truck` | `technician_operations.view` |
+| **USER MANAGEMENT** | Users | `/users` | `users` | `user` | `user.view` \| `user.manage` |
+| **USER MANAGEMENT** | Positions | `/positions` | `positions` | `briefcase` | `position.view` \| `position.manage` |
+| **USER MANAGEMENT** | Organization Chart *(Retired — redirects to `/users`)* | `/org-chart` | `org-chart` | `orgChart` | *(Retired; `reporting.*` removed in `aa11bb22cc33`)* |
+| **USER MANAGEMENT** | Departments & Permissions | `/rbac` | `rbac` | `shield` | `roles_permissions.view` \| `roles_permissions.manage` |
 | **CONFIGURATIONS** | HSN Codes | `/masters/hsn` | `masters-hsn` | `barcode` | `hsn.view` |
 | **CONFIGURATIONS** | Countries | `/masters/countries` | `masters-countries` | `globe` | `country.view` |
-| **CONFIGURATIONS** | Provinces | `/masters/states` | `masters-states` | `map` | `state.view` |
+| **CONFIGURATIONS** | States & Provinces | `/masters/states` | `masters-states` | `map` | `state.view` \| `state.manage` |
 | **CONFIGURATIONS** | City | `/masters/cities` | `masters-cities` | `pin` | `city.view` |
 | **CONFIGURATIONS** | Currencies | `/masters/currencies` | `masters-currencies` | `coins` | `currency.view` |
 | **CONFIGURATIONS** | Units of Measurement | `/masters/uom` | `masters-uom` | `ruler` | `uom.view` |
@@ -159,7 +162,6 @@
 | **CONFIGURATIONS** | Company Sectors | `/masters/company-sectors` | `masters-company-sectors` | `layers` | `companysector.view` |
 | **CONFIGURATIONS** | Warehouses | `/masters/warehouses` | `masters-warehouses` | `home` | `warehouse.view` |
 | **CONFIGURATIONS** | Billing Company | `/masters/billing-company` | `masters-billing-company` | `building` | `billingcompany.view` |
-| **CONFIGURATIONS** | Technicians | `/masters/technicians` | `masters-technicians` | `user` | `technician.view` |
 | **CONFIGURATIONS** | ERP Settings | `/organization` | `organization` | `settings` | `organization.manage` |
 | **CONFIGURATIONS** | Organization List | `/masters/company-list` | `masters-company-list` | `building` | `organizationlist.view` |
 | **CONFIGURATIONS** | Audit Log | `/audit` | `audit` | `clock` | `audit.view` |
@@ -325,6 +327,9 @@ Manage complete vendor team directory:
 - [ ] Click `+ ADD NEW`, navigate all 3 tabs, upload factory visit photo, add contact person, and save.
 - [ ] Test Country Dial Code Auto-Update: Change Country (e.g. China -> India) and verify Calling Number, WhatsApp Number, and WeChat Number dialing codes automatically update (e.g. `+86` -> `+91`) while resetting Province/City dropdowns.
 - [ ] Test 1-Way Status Lock: Change status to `Existing`, save, edit again and verify `New` cannot be chosen.
+- [ ] Verify **Suppliers Granular RBAC (`10` Permissions)**:
+  - Grant `supplier.view` only -> verify `+ ADD NEW`, `Imp / Exp`, `Bulk Actions`, selection checkboxes, and `ACTION` column are hidden, and `GRADE` / `POTENTIAL` cells render read-only text.
+  - Grant `supplier.import` -> verify `Imp / Exp` exposes `SAMPLE FILE` and `IMPORT` without `EXPORT`; grant `supplier.export` -> verify `EXPORT` appears without `IMPORT`; grant `supplier.create` -> verify `+ ADD NEW` appears; grant `supplier.grade_edit` / `supplier.potential_edit` -> verify respective inline `<select>` unlocks; grant `supplier.update` -> verify `ACTION` edit button & detail-drawer `Edit Supplier` appear; grant `supplier.bulk_action` -> verify checkboxes and `Bulk Inactive` / `Bulk Active` unlock without `Bulk Delete` (which requires `supplier.delete`); grant `supplier.manage` -> verify full access across all controls and `/purchase/suppliers*` routes.
 - [ ] Verify soft-delete moves vendor to `/trash`.
 
 ---
@@ -509,6 +514,7 @@ Manage complete vendor team directory:
 - [ ] Create a product, enter Length: `100`, Width: `50`, Height: `40`. Verify CBM calculates to `0.200000`.
 - [ ] Select HSN code with 13% Refund VAT and confirm Refund VAT % field auto-populates with `13`.
 - [ ] Click "Download PDF Datasheet" (`GET /api/v1/products/{id}/datasheet-pdf`) and verify ReportLab PDF generates.
+- [ ] Verify granular RBAC gating on `/product/list` (`/masters/products`): with `product.view` only, `+ ADD NEW`, `Imp / Exp`, `Bulk Actions`, row checkboxes, and the `Action` column (`Edit Product` button + detail drawer `Edit Product` + machine-spare `SELECT DATA`/`REMOVE DATA`) are all hidden; `product.create` reveals `+ ADD NEW`; `product.import` reveals `Import` (`SAMPLE FILE` + `IMPORT`); `product.export` reveals `Export` (`EXPORT`); `product.import` + `product.export` renders `Imp / Exp`; `product.bulk_action` reveals selection checkboxes and `Bulk Actions` (`Bulk Activate` / `Bulk Inactive`, with `Bulk Delete` gated additionally by `product.delete`); `product.update` reveals `Action` > `Edit`; and `product.manage` grants all Product Master controls and endpoints.
 - [ ] Open Product Master table and verify the `ACTION` column contains View (`👁️`), Edit (`✏️`), and Datasheet (`📄`), with no `Delete` button present.
 - [ ] Open a Machine product's detail drawer and verify:
   - `Edit Product` button is rendered at the top-right header next to the close (`✕`) button.
@@ -530,8 +536,8 @@ Manage complete vendor team directory:
 
 ### Visual Elements & Actions
 1. **View Tabs:**
-   - 📦 **Product Catalog Media Tab:** Visual card grid of all products with image galleries.
-   - 🏭 **Supplier Factory Media Tab:** Visual card grid of vendor factory inspection photos & videos.
+   - 🌐 **All Combined Media:** Unified card grid of combined gallery media.
+   - 📦 **Product Photos:** Visual card grid of all products with image galleries. *(Dedicated `Supplier Visit Photos` and `Supplier Quotation Sheets / PDFs` filter tab buttons are removed from Inhyma ERP.)*
 2. **Filters & Search:** Category, Sub-Category, Supplier, Country, Status, and Keyword search.
 3. **Product Media Card:**
    - Cover Photo thumbnail with total photo count badge (e.g. `🖼️ 6 Photos`).
@@ -555,6 +561,7 @@ Manage complete vendor team directory:
   - **Category Code**: Unique uppercase code (e.g. `MACH`, `PKG`).
   - **Description**: Text area.
   - **Status**: `Active` / `Inactive`.
+- **Granular RBAC (`z9f4a5b6c7d8`):** Enforces 9 independent `category.*` permissions (`category.view` -> `View`, `category.create` -> `+ Add New (Create)`, `category.import` -> `Import (Sample + Import)`, `category.export` -> `Export`, `category.bulk_action` -> `Bulk Actions`, `category.status_edit` -> `Status`, `category.update` -> `Action: Edit`, `category.delete` -> `Action: Delete` / `Bulk Delete`, `category.manage` -> `Manage All`). With `category.view` only, header CTAs, checkboxes, and `ACTION` column are hidden and the `STATUS` switch is disabled; `/activate` & `/deactivate` accept `category.update | category.status_edit | category.bulk_action | category.manage`.
 
 ---
 
@@ -568,6 +575,7 @@ Manage complete vendor team directory:
   - **Sub Category Code**: Unique code.
   - **Description**: Text area.
   - **Status**: `Active` / `Inactive`.
+- **Granular RBAC (`z9g5a6b7c8d9`):** Enforces 9 independent `subcategory.*` permissions (`subcategory.view` -> `View`, `subcategory.create` -> `+ Add New (Create)`, `subcategory.import` -> `Import (Sample + Import)`, `subcategory.export` -> `Export`, `subcategory.bulk_action` -> `Bulk Actions`, `subcategory.status_edit` -> `Status`, `subcategory.update` -> `Action: Edit`, `subcategory.delete` -> `Action: Delete` / `Bulk Delete`, `subcategory.manage` -> `Manage All`). With `subcategory.view` only, header CTAs, checkboxes, and `ACTION` column are hidden and the `STATUS` switch is disabled; `/activate` & `/deactivate` accept `subcategory.update | subcategory.status_edit | subcategory.bulk_action | subcategory.manage`.
 
 ---
 
@@ -575,6 +583,7 @@ Manage complete vendor team directory:
 
 - **Route:** `/masters/brands`
 - **Add / Edit Form Fields:** Brand Name (*Required*), Brand Code, Manufacturer / Country Description, Status (`Active`/`Inactive`).
+- **Granular RBAC (`z9h6a7b8c9d0`):** Enforces 9 independent `brand.*` permissions (`brand.view` -> `View`, `brand.create` -> `+ Add New (Create)`, `brand.import` -> `Import (Sample + Import)`, `brand.export` -> `Export`, `brand.bulk_action` -> `Bulk Actions`, `brand.status_edit` -> `Status`, `brand.update` -> `Action: Edit`, `brand.delete` -> `Action: Delete` / `Bulk Delete`, `brand.manage` -> `Manage All`). With `brand.view` only, header CTAs, checkboxes, and `ACTION` column are hidden and the `STATUS` switch is disabled; `/activate` & `/deactivate` accept `brand.update | brand.status_edit | brand.bulk_action | brand.manage`.
 
 ---
 
@@ -712,10 +721,10 @@ Manage complete vendor team directory:
 
 ---
 
-## 14. PLANNING: Master Shipment Planning Grid Module
+## 14. PLANNING: Master Shipment Planning Grid Module *(Removed in `Inhyma_ERP` — `z6e7f8a9b0c1`)*
 
-- **Route:** `/planning`
-- **Purpose:** Interactive spreadsheet-like shipment planning workbook for branch logistics, dynamic column configuration, container CBM optimization, and audit logging.
+- **Route:** `/planning` *(redirects cleanly to `/dashboard`; Shipment Planning UI (`Planning.tsx`, `types/planning.ts`), API router (`/api/v1/planning/*`), and all `9` `planning.*` RBAC permissions were removed in `Inhyma_ERP`).*
+- **Note:** Only legacy `app/planning` SQLAlchemy models remain referenced internally by `sales/service.py` (`/sales/planning-consignments`) and `trash/service.py` for database schema compatibility.
 
 ### 14.1. Workbook Features & Sheet Architecture
 1. **Branch Sheet Tabs:**
@@ -931,8 +940,9 @@ Manage complete vendor team directory:
 - [ ] **Bi-Directional Password Sync**: Change a user's password locally in Inhyma. Verify that `ERP_Main` receives the update via `POST /api/v1/auth/internal/sync-password` and propagates it to Yinglima without errors.
 - [ ] Click `✏️ Edit Profile` on a user row. Verify:
   - Drawer opens with identity, HR attributes, and dynamically populated **Position** dropdown.
-  - **Department & Role Assignments** section is displayed directly inside the drawer.
-  - Adding or removing departments updates the user's role assignments immediately with live table sync.
+  - **Department & Role Assignments section** is displayed directly inside the drawer.
+  - Adding or removing departments updates the user's role assignments immediately with live table sync and publishes `PERMISSIONS_UPDATED`.
+- [ ] **User Permission Overrides Instant Auto-Save (No Save Button):** Click `🔑 Permission Overrides` for a user -> toggle a single checkbox, click `Select Group` / `Deselect Group`, `Grant All`, `Deny All`, or `Reset to Departments` -> verify no manual Save/Cancel buttons render, `Saving...` transitions to `Auto-saved`, closing via `Done` and reopening preserves every change (`PUT /api/v1/rbac/users/{id}/permissions/bulk`), and if the backend returns an error the checkbox state reverts automatically.
 
 ---
 
@@ -945,7 +955,7 @@ Manage complete vendor team directory:
 - **Columns:** Checkbox, Sr. No., Department Name, Created Date, Actions.
 - **Header Actions:** `+ ADD NEW`, `DELETE` (bulk delete selected custom departments), `Clone Department Permissions`.
 - **Canonical System Roles vs. Custom Organizational Departments:**
-  - Strictly **two** bootstrap roles carry the `SYSTEM` badge (`is_system=True`): **`Admin`** (`super_admin`, full `306/306` permission access, reserved for the bootstrap admin) and **`User`** (`user`, default fallback role). Their row checkboxes are disabled and they cannot be renamed or deleted.
+  - Strictly **three** bootstrap roles carry the `SYSTEM` badge (`is_system=True`): **`Admin`** (`super_admin`, full permission access across all `420` unique bootstrap permissions across `425` entries in `seed.py`, reserved for the bootstrap admin), **`User`** (`user`, default fallback role), and **`Technician`** (`technician`, fixed field-service technician department). Their row checkboxes are disabled and they cannot be renamed or deleted.
   - Zero business departments (`Sales`, `HR`, `Operations`, `Engineering`, `Sales Manager`, etc.) are hardcoded or auto-seeded; every organizational department is created dynamically by administrators (`is_system=False`) and can be edited, nested, or deleted without ever re-creating automatically.
 
 ### 16.2. Department View / Edit Modal
@@ -976,9 +986,11 @@ Manage complete vendor team directory:
 - **Bidirectional Live Auto-Sync:** Connecting a child department under a parent (e.g. Sales under Operations) immediately updates both departments' rosters so Operations lists Sales as a child, and Sales lists Operations as a parent.
 - **DAG Cycle Detection:** Server-side validation prevents circular hierarchies (e.g. A -> B -> A or A -> B -> C -> A) and returns HTTP 409 Conflict with an alert.
 - **Permission Matrix Grid:**
-  - Grouped by module cards (`306` total permissions across all modules, including `Technical Tasks` with `8` permissions: `technicaltask.view`, `technicaltask.create`, `technicaltask.update`, `technicaltask.approve`, `technicaltask.delete`, `technicaltask.export`, `technicaltask.bulk_action`, `technicaltask.manage`).
+  - **Left-Sidebar Navigation Section Alignment & Search (`permissionLabels.ts` -> `NAV_PERMISSION_SECTIONS`, `filterNavPermissionSections`, `pages.css`):** Module cards on `/rbac` (Department editor & Manager overrides modal) and `/users` (User Permission Overrides modal) are grouped under left-sidebar section headings (`DASHBOARD` -> `TASK` -> `CONTACT` -> `CRM` -> `INVENTORY` -> `SALE` -> `PURCHASE` -> `REPORTS` -> `HRMS` -> `USER MANAGEMENT` -> `SETTINGS — MASTERS` -> `SETTINGS — SYSTEM`) matching `nav.ts` item-for-item (with an `OTHER` fallback section if an unmapped module exists in the database), using friendly `MODULE_NAMES` (e.g., `Sale Orders`, `Social Media`, `Local Purchase`), semantic intra-module sorting (`View` -> stage views -> `Create` -> actions/stages -> `Edit` -> `Delete` -> `Import` -> `Export` -> `Bulk Actions` -> `Manage All`), and `min-width: 0` / `overflow-wrap: anywhere` wrapping so long permission codes (e.g. `technician_operations.wallet.balances.view`) stay cleanly inside card bounds. The Department Permissions header renders an inline search bar (`Search module or permission...` with `✕` clear button) right beside `Select All`, filtering sections, module cards, and individual checkboxes in real time just like the Override modals.
+  - Grouped by module cards (`503` unique active bootstrap permissions in `seed.py` across all modules, including structured HRMS Self-Service `hrms.{attendance,leave,expenses,payroll,site_visits,assets}.own_view` vs Module/Config/Approval/Setup permissions with `EXCESSIVE_DEFAULT_USER_HRMS_CODES` stripped from `user` role, CRM `crm.leads.{view,create,update,import,manage}` / `crm.pipelines.{view,manage}` / `crm.distribution.{view,manage}` + active salesperson access, `Users & Accounts` with `3` permissions: `user.view` (`View`), `user.action` (`Actions`), `user.manage` (`Manage All`) [unused `user.create` removed in Migration `d3d4e5f6a7b8` because users are provisioned centrally via `ERP_Main`; `user.manage` added in Migration `bb22cc33dd44`]; `Positions` with `7` permissions: `position.view` (`View`), `position.create` (`Add New`), `position.import` (`Import + Sample`), `position.export` (`Export`), `position.bulk_action` (`Bulk Actions`), `position.action` (`Actions`), `position.manage` (`Manage All`) [replacing retired `position.update` / `position.delete`, Migration `e4e5f6a7b8c9`]; `Departments & Permissions` with `6` permissions: `roles_permissions.view` (`View`), `roles_permissions.create` (`Add New`), `roles_permissions.delete` (`Delete`), `roles_permissions.clone` (`Clone Department Permissions`), `roles_permissions.action` (`Action`), `roles_permissions.manage` (`Manage All`) [replacing retired `roles_permissions.bulk_action`, Migration `f5f6a7b8c9d0`]; all `23` `SETTINGS — MASTERS` modules (`Cities`, `Districts`, `States & Provinces`, `Countries`, `Currencies`, `Taxes & HSN`, `Additional Charges`, `Social Media`, `Agent Types`, `Company Categories`, `Company Sectors`, `Supplier Types`, `Buyer Types`, `Warehouses`, `Units of Measurement`, `Billing Companies`, `Organization List`, `Banks`, `Transport`, `Payment Terms`, `Lead Sources`, `Adjustment Purposes`, `Call Types`) with `<module>.manage` (`Manage All`, Migration `cc33dd44ee55`); unused `Reporting & Org Chart` (`reporting.view`, `reporting.manage`) removed in Migration `aa11bb22cc33`; under `REPORTS`: `Re-Order` with `3` permissions: `reorder.view`, `reorder.export`, `reorder.manage` [replacing removed `report.view` `Reports & Analytics`, Migration `z9w1a2b3c4d5`]; `Stock Transactions` with `3` permissions: `stock_transactions.view`, `stock_transactions.export`, `stock_transactions.manage` [Migration `z9x2b3c4d5e6`, isolated from `product_stock.*`]; `Deleted Orders` with `4` permissions: `deleted_orders.view`, `deleted_orders.download`, `deleted_orders.restore`, `deleted_orders.manage`; `General Reports` with `4` permissions: `general_reports.view`, `general_reports.call_logs.view`, `general_reports.monthly_summary.view`, `general_reports.manage`; `Financial Planning Report` with `7` permissions: `financial_planning.view`, `financial_planning.cleared.view`, `financial_planning.export`, `financial_planning.update_terms`, `financial_planning.record_payment`, `financial_planning.attach_invoice`, `financial_planning.manage` [Migrations `z9y3c4d5e6f7`, `a0a1b2c3d4e5`, `b1b2c3d4e5f6`]; `Cargo Overview` with `9` permissions: `cargo_overview.view`, `cargo_overview.export`, `cargo_overview.finance.view`, `cargo_overview.gallery.view`, `cargo_overview.gallery.upload`, `cargo_overview.gallery.delete`, `cargo_overview.cargo_status.view`, `cargo_overview.cargo_status.edit`, `cargo_overview.product_summary.view` [Migration `c2c3d4e5f6a7`]; `Product Master` with `8` permissions: `product.view`, `product.create`, `product.update`, `product.delete`, `product.export`, `product.import`, `product.bulk_action`, `product.manage`; `Categories` (Product Categories) with `9` permissions: `category.view`, `category.create`, `category.update`, `category.delete`, `category.export`, `category.import`, `category.bulk_action`, `category.status_edit`, `category.manage`; `Sub-Categories` (Product Sub-Categories) with `9` permissions: `subcategory.view`, `subcategory.create`, `subcategory.update`, `subcategory.delete`, `subcategory.export`, `subcategory.import`, `subcategory.bulk_action`, `subcategory.status_edit`, `subcategory.manage`; `Brands` with `9` permissions: `brand.view`, `brand.create`, `brand.update`, `brand.delete`, `brand.export`, `brand.import`, `brand.bulk_action`, `brand.status_edit`, `brand.manage`; `Proforma Invoices` with `15` permissions: `proforma.view`, `proforma.pending.view`, `proforma.admin_approved.view`, `proforma.confirmed.view`, `proforma.cancelled.view`, `proforma.create`, `proforma.action.view`, `proforma.download`, `proforma.details.view`, `proforma.update`, `proforma.approve`, `proforma.confirm`, `proforma.cancel`, `proforma.delete`, `proforma.manage`; `Sales Process & Orders` with `25` permissions: `saleorder.view`, `saleorder.pending.view`, `saleorder.sales_confirmed.view`, `saleorder.admin_approved.view`, `saleorder.acc_confirmed.view`, `saleorder.gatepass_created.view`, `saleorder.dispatched.view`, `saleorder.gatepass_cancelled.view`, `saleorder.lr.view`, `saleorder.cancelled.view`, `saleorder.create`, `saleorder.export`, `saleorder.details.view`, `saleorder.action.view`, `saleorder.update`, `saleorder.duplicate`, `saleorder.download`, `saleorder.files`, `saleorder.confirm`, `saleorder.approve`, `saleorder.accounts`, `saleorder.warehouse`, `saleorder.cancel`, `saleorder.delete`, `saleorder.manage`; `Discount Payments` with `6` independent permissions: `discount_payment.view`, `discount_payment.pending.view`, `discount_payment.completed.view`, `discount_payment.adjust`, `discount_payment.payments.view`, `discount_payment.manage`; `Local Purchase` with `10` independent permissions: `localpurchase.view`, `localpurchase.create`, `localpurchase.import`, `localpurchase.export`, `localpurchase.bulk_action`, `localpurchase.download`, `localpurchase.update`, `localpurchase.confirm`, `localpurchase.delete`, `localpurchase.manage`; `Import Purchase` with `16` independent permissions: `importpurchase.view`, `importpurchase.pending.view`, `importpurchase.confirmed.view`, `importpurchase.received.view`, `importpurchase.closed.view`, `importpurchase.create`, `importpurchase.import`, `importpurchase.export`, `importpurchase.bulk_action`, `importpurchase.download`, `importpurchase.update`, `importpurchase.confirm`, `importpurchase.receive`, `importpurchase.close`, `importpurchase.delete`, `importpurchase.manage`; `Suppliers` with `10` independent permissions: `supplier.view`, `supplier.create`, `supplier.import`, `supplier.export`, `supplier.bulk_action`, `supplier.grade_edit`, `supplier.potential_edit`, `supplier.update`, `supplier.delete`, `supplier.manage`; `Product Stock` with `3` permissions: `product_stock.view`, `product_stock.export`, `product_stock.manage`; `Stock Adjustment` with `6` permissions: `stock_adjustment.view`, `stock_adjustment.create`, `stock_adjustment.export`, `stock_adjustment.delete`, `stock_adjustment.download`, `stock_adjustment.manage`; `Stock Transfer` with `14` permissions: `stock_transfer.view`, `stock_transfer.create`, `stock_transfer.export`, `stock_transfer.bulk_action`, `stock_transfer.cancel`, `stock_transfer.download`, `stock_transfer.pending.view`, `stock_transfer.confirmed.view`, `stock_transfer.received.view`, `stock_transfer.cancel.view`, `stock_transfer.pending`, `stock_transfer.confirmed`, `stock_transfer.received`, `stock_transfer.manage`; `Companies` with `11` permissions: `company.view`, `company.quick_add`, `company.create`, `company.update`, `company.delete`, `company.export`, `company.import`, `company.bulk_action`, `company.grade_edit`, `company.potential_edit`, `company.manage`; `Technical Tasks` with `16` permissions: `technicaltask.view`, `technicaltask.pending.view`, `technicaltask.approved.view`, `technicaltask.completed.view`, `technicaltask.cancel.view`, `technicaltask.create`, `technicaltask.bulk_action`, `technicaltask.action.view`, `technicaltask.call_logs.view`, `technicaltask.approve`, `technicaltask.complete`, `technicaltask.cancel`, `technicaltask.reopen`, `technicaltask.update`, `technicaltask.delete`, `technicaltask.manage`; `Payments` with `9` independent permissions: `payment.view`, `payment.pending.view`, `payment.completed.view`, `payment.create`, `payment.delete`, `payment.action.view`, `payment.details.view`, `payment.update`, `payment.manage`; and `Technician Gatepass & Wallet Management` with `20` independent permissions: `technician_operations.view`, `technician_operations.gatepasses.view`, `technician_operations.gatepass.create`, `technician_operations.gatepass.return`, `technician_operations.gatepass.draft_so`, `technician_operations.gatepass.create_so`, `technician_operations.gatepass.link_so`, `technician_operations.gatepass.print`, `technician_operations.gatepass.details`, `technician_operations.wallets.view`, `technician_operations.wallet.create`, `technician_operations.wallet.balances.view`, `technician_operations.wallet.collect`, `technician_operations.wallet.handover`, `technician_operations.wallet.expense`, `technician_operations.warranty.view`, `technician_operations.warranty.create`, `technician_operations.warranty.validate`, `technician_operations.update`, `technician_operations.manage`; the `Technicians` Master module (`technician.*`), the unused `Shipment Planning` module (`planning.*`, migration `z6e7f8a9b0c1`), the unused `Inquiries & Quotations` module (`inquiry.*` / `quotation.*`, migration `z9r6b7c8d9e0`), `discount_payment.action.view` (`z9s7c8d9e0f1`), redundant `technician_operations.create` (`z7f8a9b0c1d2`), and unused `user.create` (`d3d4e5f6a7b8`) have been removed).
   - `Select All` / `Select Group` toggles per module.
   - Checkboxes for granular permissions (`.view`, `.create`, `.update`, `.approve`, `.delete`, `.export`, `.import`, `.bulk_action`, `.manage`, etc.).
+  - **Instant Auto-Save (No Save Button Needed):** When editing an existing department on `/rbac` or managing **User Permission Overrides** (in `/users` -> `🔑 Permission Overrides` or `/rbac` -> Manager `🔑 Edit permissions`), every single-checkbox toggle, `Select Group`/`Deselect Group`, `Select All`/`Deselect All`, `Grant All`, `Deny All`, and `Reset to Departments` persists immediately to the backend with a live `Saving...` / `Auto-saved` badge, automatic bounded retry (`{ idempotent: true }`) on transient errors for `POST /rbac/roles/{id}/permissions` and `PUT /rbac/roles/{id}/permissions/bulk`, and automatic server rollback on persistent error; Department Details (`Name`, `Description`, `Code`) on existing departments also auto-save cleanly, and both `Save Department` and `Cancel` buttons are hidden when editing an existing department (`Create Department` appears only when creating a new department; Overrides modals close via `Done`).
 - **Clone Department Button:** Creates a copy of the department with all permissions pre-checked.
 - **Safe Delete with Reassignment Modal:** If users exist in a department scheduled for deletion, prompts administrator to select a replacement department to reassign those employees before deletion proceeds.
 
@@ -993,7 +1005,12 @@ Manage complete vendor team directory:
 - [ ] In `Sales`, select another parent department (e.g. `Executive Management`) and click `+ Add Parent`. Verify `Sales` now lists multiple parents (`Operations` and `Executive Management`).
 - [ ] Attempt to add `Operations` as a child department of `Sales`. Verify cycle detection triggers and rejects the circular connection with the error: *"This would create a circular department hierarchy."*
 - [ ] In `Operations` -> Child Departments, click `Remove` next to `Sales`. Verify `Sales` is unlinked and no longer appears under Child Departments or as Sales's parent.
-- [ ] In any department on `/rbac` (and in User Direct Permission Overrides), verify the **TECHNICAL TASKS** permission group (`0 / 8 active`) is displayed with all 8 checkboxes: `View` (`technicaltask.view`), `Create` (`technicaltask.create`), `Edit` (`technicaltask.update`), `Approve` (`technicaltask.approve`), `Delete` (`technicaltask.delete`), `Export` (`technicaltask.export`), `Bulk Actions` (`technicaltask.bulk_action`), and `Manage All` (`technicaltask.manage`), and that total assigned permissions denominator reflects `306`.
+- [ ] In any department on `/rbac` (and in User Direct Permission Overrides), verify the **PRODUCT MASTER** permission group (`0 / 8 active`: `View` `product.view`, `+ Add New (Create)` `product.create`, `Action: Edit` `product.update`, `Delete (Bulk)` `product.delete`, `Export` `product.export`, `Import (Sample + Import)` `product.import`, `Bulk Actions` `product.bulk_action`, `Manage All` `product.manage`), the **CATEGORIES** permission group (`0 / 9 active`: `View` `category.view`, `+ Add New (Create)` `category.create`, `Action: Edit` `category.update`, `Action: Delete` `category.delete`, `Export` `category.export`, `Import (Sample + Import)` `category.import`, `Bulk Actions` `category.bulk_action`, `Status` `category.status_edit`, `Manage All` `category.manage`), the **SUB-CATEGORIES** permission group (`0 / 9 active`: `View` `subcategory.view`, `+ Add New (Create)` `subcategory.create`, `Action: Edit` `subcategory.update`, `Action: Delete` `subcategory.delete`, `Export` `subcategory.export`, `Import (Sample + Import)` `subcategory.import`, `Bulk Actions` `subcategory.bulk_action`, `Status` `subcategory.status_edit`, `Manage All` `subcategory.manage`), the **BRANDS** permission group (`0 / 9 active`: `View` `brand.view`, `+ Add New (Create)` `brand.create`, `Action: Edit` `brand.update`, `Action: Delete` `brand.delete`, `Export` `brand.export`, `Import (Sample + Import)` `brand.import`, `Bulk Actions` `brand.bulk_action`, `Status` `brand.status_edit`, `Manage All` `brand.manage`), the **PROFORMA INVOICES** permission group (`0 / 15 active`: `View` `proforma.view`, `View Pending Stage` `proforma.pending.view`, `View Admin Approved Stage` `proforma.admin_approved.view`, `View Confirmed Stage` `proforma.confirmed.view`, `View Cancelled Stage` `proforma.cancelled.view`, `+ Add New (Create)` `proforma.create`, `View Action Column (⋮)` `proforma.action.view`, `Action: Download / View PDF` `proforma.download`, `Action: View Details` `proforma.details.view`, `Action: Edit` `proforma.update`, `Stage: Admin Approved (Approve)` `proforma.approve`, `Stage: Confirmed (Confirm & Create SO)` `proforma.confirm`, `Stage: Cancelled (Cancel)` `proforma.cancel`, `Action: Delete` `proforma.delete`, `Manage All` `proforma.manage`), the **SALES PROCESS & ORDERS** permission group (`0 / 25 active`: `View` `saleorder.view`, `View Pending Stage` `saleorder.pending.view` .. `View Cancelled Stage` `saleorder.cancelled.view`, `+ Add New (Create)` `saleorder.create`, `Export` `saleorder.export`, `Action: View Details` `saleorder.details.view`, `View Action Column (⋮)` `saleorder.action.view`, `Action: Edit` `saleorder.update`, `Action: Duplicate` `saleorder.duplicate`, `Action: Download Gatepass / PDF` `saleorder.download`, `Action: SO Files` `saleorder.files`, `Stage: Sales Confirmed` `saleorder.confirm`, `Stage: Admin Approved` `saleorder.approve`, `Stage: Acc. Confirmed` `saleorder.accounts`, `Stage: Gatepass / Dispatch / LR` `saleorder.warehouse`, `Action: Cancel` `saleorder.cancel`, `Action: Delete` `saleorder.delete`, `Manage All` `saleorder.manage`), the **DISCOUNT PAYMENTS** permission group (`0 / 6 active`: `View` `discount_payment.view`, `View Pending` `discount_payment.pending.view`, `View Completed` `discount_payment.completed.view`, `Action: Adjust Discount` `discount_payment.adjust`, `Action: List Payments` `discount_payment.payments.view`, `Manage All` `discount_payment.manage`), the **LOCAL PURCHASE** permission group (`0 / 10 active`: `View` `localpurchase.view`, `+ Add New (Create)` `localpurchase.create`, `Import (Sample + Import)` `localpurchase.import`, `Export` `localpurchase.export`, `Bulk Actions` `localpurchase.bulk_action`, `Action: Download Purchase` `localpurchase.download`, `Action: Confirm (Add Stock)` `localpurchase.confirm`, `Action: Edit` `localpurchase.update`, `Action: Delete` `localpurchase.delete`, `Manage All` `localpurchase.manage`), the **IMPORT PURCHASE** permission group (`0 / 16 active`: `View` `importpurchase.view`, `View Pending Stage` `importpurchase.pending.view`, `View Confirmed Stage` `importpurchase.confirmed.view`, `View Received Stage` `importpurchase.received.view`, `View Closed Stage` `importpurchase.closed.view`, `+ Add New (Create)` `importpurchase.create`, `Import (Sample + Import)` `importpurchase.import`, `Export` `importpurchase.export`, `Bulk Actions` `importpurchase.bulk_action`, `Action: Download Purchase` `importpurchase.download`, `Action: Confirm (Confirmed Stage)` `importpurchase.confirm`, `Action: Receive (Received Stage)` `importpurchase.receive`, `Action: Close (Closed Stage)` `importpurchase.close`, `Action: Edit` `importpurchase.update`, `Action: Delete` `importpurchase.delete`, `Manage All` `importpurchase.manage`), the **SUPPLIERS** permission group (`0 / 10 active`: `View` `supplier.view`, `+ Add New (Create)` `supplier.create`, `Bulk Actions` `supplier.bulk_action`, `Export` `supplier.export`, `Import (Sample + Import)` `supplier.import`, `Edit Grade` `supplier.grade_edit`, `Edit Potential` `supplier.potential_edit`, `Action: Edit` `supplier.update`, `Delete (Bulk)` `supplier.delete`, `Manage All` `supplier.manage`), the **PRODUCT STOCK** permission group (`0 / 3 active`: `View` `product_stock.view`, `Export` `product_stock.export`, `Manage All` `product_stock.manage`), the **STOCK ADJUSTMENT** permission group (`0 / 6 active`: `View` `stock_adjustment.view`, `Add New (Stock In, Stock Out)` `stock_adjustment.create`, `Export` `stock_adjustment.export`, `Delete` `stock_adjustment.delete`, `Downloads` `stock_adjustment.download`, `Manage All` `stock_adjustment.manage`), the **STOCK TRANSFER** permission group (`0 / 14 active`: `View` `stock_transfer.view`, `+ Add New` `stock_transfer.create`, `Export` `stock_transfer.export`, `Bulk Actions` `stock_transfer.bulk_action`, `Action: Cancel` `stock_transfer.cancel`, `Action: Download` `stock_transfer.download`, `View Pending Stage` `stock_transfer.pending.view`, `View Confirmed Stage` `stock_transfer.confirmed.view`, `View Received Stage` `stock_transfer.received.view`, `View Cancel Stage` `stock_transfer.cancel.view`, `Stage: Pending` `stock_transfer.pending`, `Stage: Confirmed` `stock_transfer.confirmed`, `Stage: Received` `stock_transfer.received`, `Manage All` `stock_transfer.manage`), the **TECHNICAL TASKS** permission group (`0 / 16 active`: `View`, `View Pending Tab`, `View Approved Tab`, `View Completed Tab`, `View Cancel Tab`, `+ Add New (Create)`, `Bulk Actions`, `View Action Column (⋮)`, `Action: View Call Logs`, `Action: Approved (Pending Stage)`, `Action: Completed (Approved Stage)`, `Action: Cancel (Approved Stage)`, `Action: Reopen / Reassign (Cancel Stage)`, `Action: Edit`, `Action: Delete`, `Manage All`), the **PAYMENTS** permission group (`0 / 9 active`: `View` `payment.view`, `View Pending Tab` `payment.pending.view`, `View Completed Tab` `payment.completed.view`, `+ Add New (Create)` `payment.create`, `Delete` `payment.delete`, `View Action Column (⋮)` `payment.action.view`, `Action: View Details` `payment.details.view`, `Action: Record Payment` `payment.update`, `Manage All` `payment.manage`), the **TECHNICIAN GATEPASS & WALLET MANAGEMENT** permission group (`0 / 20 active`: `View`, `View Tab: Gatepasses & Returns`, `+ Issue Outward Gatepass`, `Action: Return Parts`, `Action: Draft SO`, `Action: Create SO`, `Action: Link SO`, `Action: Print Slip`, `Action: View Details`, `View Tab: Wallets & Collections`, `Record Wallet Transaction`, `Wallet: View Live Balances`, `Wallet Card: + Collect`, `Wallet Card: Handover`, `Wallet Card: Expense`, `View Tab: Machine Warranty & Validator`, `Register Machine Warranty`, `Warranty: Verify Serial Validator`, `Edit`, `Manage All`), and the **COMPANIES** permission group (`0 / 11 active`: `View`, `+ Quick Add`, `+ Add New (Create)`, `Action: Edit`, `Delete (Bulk)`, `Export`, `Import (Sample + Import)`, `Bulk Actions`, `Grade Edit`, `Potential Edit`, `Manage All`), and the **RE-ORDER** permission group under `REPORTS` (`0 / 3 active`: `View` `reorder.view`, `Export` `reorder.export`, `Manage All` `reorder.manage`), the **STOCK TRANSACTIONS** permission group (`0 / 3 active`: `View` `stock_transactions.view`, `Export` `stock_transactions.export`, `Manage All` `stock_transactions.manage`), the **DELETED ORDERS** permission group (`0 / 4 active`: `View` `deleted_orders.view`, `View / Download PDF` `deleted_orders.download`, `Restore Order` `deleted_orders.restore`, `Manage All` `deleted_orders.manage`), the **GENERAL REPORTS** permission group (`0 / 4 active`: `View` `general_reports.view`, `Tab: Technical Call Log Report` `general_reports.call_logs.view`, `Tab: Open vs Closed Monthly Summary` `general_reports.monthly_summary.view`, `Manage All` `general_reports.manage`), the **FINANCIAL PLANNING REPORT** permission group (`0 / 6 active`: `View` `financial_planning.view`, `Export` `financial_planning.export`, `Action: Update Payment Terms` `financial_planning.update_terms`, `Action: Record Payment` `financial_planning.record_payment`, `Action: Attach Invoice` `financial_planning.attach_invoice`, `Manage All` `financial_planning.manage`), and the **USERS & ACCOUNTS** permission group (`0 / 3 active`: `View` `user.view`, `Actions` `user.action`, `Manage All` `user.manage` — `user.create` removed), the **POSITIONS** permission group (`0 / 7 active`: `View` `position.view`, `Add New` `position.create`, `Import + Sample` `position.import`, `Export` `position.export`, `Bulk Actions` `position.bulk_action`, `Actions` `position.action`, `Manage All` `position.manage` — `position.update` and `position.delete` removed), the **DEPARTMENTS & PERMISSIONS** permission group (`0 / 6 active`: `View` `roles_permissions.view`, `Add New` `roles_permissions.create`, `Delete` `roles_permissions.delete`, `Clone Department Permissions` `roles_permissions.clone`, `Action` `roles_permissions.action`, `Manage All` `roles_permissions.manage` — `roles_permissions.bulk_action` removed), the **STATES & PROVINCES** permission group (`0 / 8 active`: `View` `state.view`, `Add New` `state.create`, `Import + Sample` `state.import`, `Export` `state.export`, `Bulk Actions` `state.bulk_action`, `Edit` `state.update`, `Delete` `state.delete`, `Manage All` `state.manage`), and the **CARGO OVERVIEW** permission group (`0 / 8 active`) are displayed cleanly in exact left-sidebar order, verify the **REPORTING & ORG CHART** (`reporting.*`), **REPORTS & ANALYTICS** (`report.view`), **TECHNICIAN** Master, **SHIPMENT PLANNING**, and **INQUIRIES & QUOTATIONS** groups are absent, verify `Admin` (`super_admin`), `User` (`user`), and `Technician` (`technician`) carry the `SYSTEM` badge (protected from rename/deletion), and verify total assigned permissions denominator reflects `503` unique active bootstrap entries.
+- [ ] Verify **3-Module RBAC Separation**: Grant `technicaltask.view` only to a test user -> verify ONLY `Technical Tasks` appears in the `TASK` sidebar section (not `Payments` or `Technician Ops & Wallet`), and navigating directly to `/payments` or `/technician-operations` redirects to `/403`. Grant `payment.view` only -> verify ONLY `Payments` appears in `TASK`. Grant `technician_operations.view` only -> verify ONLY `Technician Ops & Wallet` appears in `TASK`.
+- [ ] Verify **Department Instant Auto-Save (No `Save Department` / `Cancel` Buttons on Existing Departments):** Open an existing department on `/rbac` -> verify `Save Department` and `Cancel` buttons are absent (`Create Department` appears only for `+ ADD NEW`); toggle individual permission checkboxes, click `Select Group` / `Deselect Group` or `Select All` / `Deselect All`, and edit `Department Name` / `Description` / `Department Code` -> verify `Saving...` / `Auto-saved` status updates cleanly without clicking any Save button (`POST`/`DELETE /rbac/roles/{id}/permissions`, `PUT /rbac/roles/{id}/permissions/bulk`, debounced `PATCH /rbac/roles/{id}`).
+- [ ] Verify **Zero-Permission DB Isolation & Real-Time `PERMISSIONS_UPDATED` Sync:** Sign in as a test user (`User A`) in tab/window 1 while holding an active session; revoke all `company.*` (and all other) permissions from `User A` in Admin tab 2 -> verify `PERMISSIONS_UPDATED` WebSocket (plus focus/`403`/5s navigation `/auth/profile` refresh) immediately hides unpermitted modules in `User A`'s sidebar and redirects active `/companies` or `/user/addEdit` routes to `/403`, and backend API calls with the previously issued JWT return `403` rather than resurrecting stale JWT claims.
+- [ ] Verify **Left-Sidebar Navigation Alignment & Permission Search (`/rbac` & `/users` Overrides):** Open `/rbac` (Department Permissions & Manager Permission Overrides modal) and `/users` -> `🔑 Permission Overrides` -> verify module cards appear under top-to-bottom left-sidebar section headings (`DASHBOARD` -> `TASK` -> `CONTACT` -> `CRM` -> `INVENTORY` -> `SALE` -> `PURCHASE` -> `REPORTS` -> `HRMS` -> `USER MANAGEMENT` -> `SETTINGS — MASTERS` -> `SETTINGS — SYSTEM`) matching `nav.ts`, verify clean module headings and semantic intra-module sorting, and use the `Search module or permission...` bar beside `Select All` on `/rbac` to filter by section name (`inventory`), module name (`Proforma`), or permission code (`proforma.approve`) and clear via `✕` or `Clear search`.
+- [ ] Verify **Sales Process Granular RBAC (25 Permissions):** In `/rbac` under `SALE` -> `SALES PROCESS & ORDERS`, verify all `25` permissions render cleanly (`View`, `View Pending Stage` through `View Cancelled Stage`, `+ Add New (Create)`, `Export`, `Action: View Details`, `View Action Column (⋮)`, `Action: Download Gatepass / PDF`, `Action: SO Files`, `Action: Duplicate`, `Stage: Sales Confirmed`, `Stage: Admin Approved`, `Stage: Acc. Confirmed`, `Stage: Gatepass / Dispatch / LR`, `Action: Cancel`, `Action: Edit`, `Action: Delete`, `Manage All`). Grant `saleorder.view` only -> verify `+ ADD NEW`, `Export`, `Action (⋮)` column, all 9 individual stage tabs, `Update Status` pencil, clickable `Order No.`, and Gatepass PDF links are hidden. Grant single stage view (`saleorder.pending.view`) -> verify only the `Pending` card/tab and pending orders are accessible (`/sales/orders?status=sales_confirmed` returns `403`). Grant individual action buttons (`saleorder.create`, `saleorder.export`, `saleorder.action.view`, `saleorder.update`, `saleorder.duplicate`, `saleorder.download`, `saleorder.files`, `saleorder.cancel`, `saleorder.delete`) and confirm/approve/accounts/warehouse transitions independently and confirm each appears and functions exclusively when granted (or via `saleorder.manage`).
 
 ---
 
@@ -1049,8 +1066,9 @@ Manage complete vendor team directory:
 - **Actions:** `Edit Organization`, `Save Changes`, `Cancel`.
 - **Real-Time Dynamic Sidebar Branding:**
   - Automatically pushes uploaded company logo and brand name across the entire application shell via `resolveBrandInfo()` and `subscribeBrandLogo()`.
-  - AppShell sidebar header immediately extracts the organization logo (`resolveImageUrl(brandLogo)`) with fallback to `/logo.png`.
-  - Multiple browser tabs receive real-time updates via local event subscription without requiring page refresh.
+  - AppShell sidebar header immediately extracts the organization logo (`resolveImageUrl(brandLogo)`) when present, and renders a clean white blank space (no hardcoded `/logo.png`) when no logo is configured or after `Remove Logo` is clicked.
+  - Clicking `Change PNG Logo` preserves the existing logo until a new upload succeeds cleanly; uploading a new logo replaces the old one everywhere and removes the previous file.
+  - Multiple browser tabs receive real-time updates via local listeners and cross-tab `storage` events without requiring page refresh.
 
 
 ### 21.2. Organization List (`/masters/company-list`)
@@ -1158,6 +1176,14 @@ Manage complete vendor team directory:
 ## 30. USER MANAGEMENT: Positions Module
 
 - **Route:** `/positions` (Sidebar Icon: `briefcase`)
+- **Granular RBAC (`e4e5f6a7b8c9` — 7 Independent `position.*` Permissions):**
+  - `position.view` (`View`): View `/positions` list, `/positions/all`, and employee position holders.
+  - `position.create` (`Add New`): Show `+ ADD NEW` button and authorize `POST /api/v1/positions`.
+  - `position.import` (`Import + Sample`): Show `SAMPLE FILE` + `IMPORT` inside `Imp / Exp` and authorize `POST /api/v1/positions/import`.
+  - `position.export` (`Export`): Show `EXPORT` inside `Imp / Exp` and authorize `GET /api/v1/positions/export`.
+  - `position.bulk_action` (`Bulk Actions`): Show row selection checkboxes and `Bulk Actions` (`Bulk Activate`, `Bulk Inactive`, and `Bulk Delete` — authorizing `POST /activate`, `POST /deactivate`, and `DELETE /positions/{id}`).
+  - `position.action` (`Actions`): Show `ACTION` column (`Edit` and `Delete`/lock buttons), unlock inline `Status` toggles, and authorize `GET /positions/{id}` / `PATCH` / `DELETE` and `/positions/assignments` (retired `position.update` and `position.delete` are removed).
+  - `position.manage` (`Manage All`): Full administrative access across all Positions endpoints and UI controls.
 - **Purpose:** Professional designations and job titles (e.g. "Sales Manager", "Marketing Advisor", "Senior Engineer") that employees hold.
 - **Independence:** Holds no reporting-hierarchy or software-permission logic -- designations do not dictate who reports to whom or software access privileges.
 - **Table Columns:** SR. NO., NAME, CODE, EMPLOYEES, STATUS, ACTION (standard master CRUD).
@@ -1600,7 +1626,18 @@ Checklist to execute:
 - **Route:** `/companies`
 - **Add Company Route:** `/companies/add`
 - **Legacy Redirects:** `/user/addEdit`, `/user/addedit`
-- **Required Permission:** `company.view` (Mutations: `company.create`, `company.update`, `company.delete`, `company.import`, `company.export`)
+- **Required Permissions (`z8a9b0c1d2e3` — 11 Granular `company.*` Permissions, Isolated from `supplier.*`):**
+  - `company.view`: View Companies list, filters, contacts & Detail Drawer.
+  - `company.quick_add`: Show `+ QUICK ADD` button & drawer (independent of `company.create`).
+  - `company.create`: Show `+ ADD NEW` button & full Company Add modal (`/companies/add`).
+  - `company.update`: Show `ACTION` column (`Edit Company` icon) & Detail Drawer Edit button (hides `ACTION` column cleanly when omitted; does NOT unlock `Grade Edit` or `Potential Edit`).
+  - `company.grade_edit`: Unlock `GRADE` inline `<select>` (`PATCH /companies/{id}/grade`; read-only text without it).
+  - `company.potential_edit`: Unlock `POTENTIAL` inline `<select>` (`PATCH /companies/{id}/potential`; read-only text without it).
+  - `company.import`: Show `SAMPLE FILE` + `IMPORT` inside `Imp / Exp` menu and authorize `POST /companies/import`.
+  - `company.export`: Show `EXPORT` inside `Imp / Exp` menu and authorize `GET /companies/export` (`Imp / Exp` button renders only when `company.import` OR `company.export` OR `company.manage` is granted).
+  - `company.bulk_action`: Show row selection checkboxes and `Bulk Actions ▾` (`Bulk Activate` / `Bulk Inactive` without requiring `company.update`).
+  - `company.delete`: Enable `Bulk Delete` inside `Bulk Actions` and `DELETE /companies/{id}`.
+  - `company.manage`: Full administrative access across all Companies features.
 - **Purpose:** Comprehensive B2B corporate customer and supplier directory tracking legal identities, commercial credit lines, multi-tier potential ratings, multi-contact directories, and dispatch addresses.
 
 ### Visual Elements & Layout
@@ -1608,9 +1645,10 @@ Checklist to execute:
 2. **Page Title:** `Companies`
 3. **Subtitle:** `Manage corporate business accounts, credit terms, multi-contact directories, and client potential ratings.`
 4. **Action Buttons:**
-   - `+ ADD NEW` (Primary blue button) — Opens company creation drawer or navigates to `/companies/add`.
-   - `Imp / Exp` Dropdown — Amber action dropdown (`ImpExpDropdown`) with professional SVG icon badges for `SAMPLE FILE` (slate document template icon), `IMPORT` (blue upload icon), and `EXPORT` (emerald download icon).
-   - `Bulk Actions` — Bulk status activation, deactivation, and soft-deletion for selected companies.
+   - `+ QUICK ADD` (Secondary button, shown only for `company.quick_add | company.manage`) — Opens Quick Add drawer.
+   - `+ ADD NEW` (Primary blue button, shown only for `company.create | company.manage`) — Opens full company creation drawer or navigates to `/companies/add`.
+   - `Imp / Exp` Dropdown — Amber action dropdown (`ImpExpDropdown`, shown only when `company.import | company.export | company.manage` is granted) with `SAMPLE FILE` + `IMPORT` (`company.import`) and `EXPORT` (`company.export`).
+   - `Bulk Actions` (`company.bulk_action | company.manage` / `company.delete`) — Bulk status activation, deactivation (`company.bulk_action`), and soft-deletion (`company.delete`) for selected companies. Without `company.bulk_action | company.manage`, row selection checkboxes are also hidden.
 5. **Filter Toolbar:**
    - Real-time search bar querying legal name, trade name, GSTIN, PAN, and contact persons.
    - Grade filter dropdown (`All`, `Grade A`, `Grade B`, `Grade C`, `Grade D`).
@@ -1636,10 +1674,17 @@ Checklist to execute:
    - `Activity Timeline Tab`: Chronological audit trail of corporate mutations, status transitions, and RFQ consignments.
 
 ### Test Cases
-- [ ] Verify navigating to `/user/addEdit` or `/user/addedit` seamlessly redirects to `/companies/add`.
+- [ ] Verify navigating to `/user/addEdit` or `/user/addedit` seamlessly redirects to `/companies/add` when permitted (`company.view | company.create | company.update | company.manage`), and redirects to `/403` when the user holds none of those permissions.
+- [ ] Verify **Granular Companies RBAC Isolation (11 `company.*` permissions, isolated from `supplier.*`)**:
+  - User with `company.view` only sees the list without `+ QUICK ADD`, `+ ADD NEW`, `Imp / Exp`, `Bulk Actions`, selection checkboxes, or `ACTION` column; `GRADE` and `POTENTIAL` render as read-only text.
+  - Grant `company.quick_add` -> ONLY `+ QUICK ADD` appears (`+ ADD NEW` stays hidden). Grant `company.create` -> ONLY `+ ADD NEW` appears.
+  - Grant `company.grade_edit` -> ONLY `GRADE` `<select>` unlocks (even without `company.update`). Grant `company.potential_edit` -> ONLY `POTENTIAL` `<select>` unlocks (even without `company.update`).
+  - Grant `company.update` alone -> `ACTION` (`Edit`) appears, while `GRADE` and `POTENTIAL` remain read-only text.
+  - Grant `company.import` -> `Imp / Exp` shows `SAMPLE FILE` + `IMPORT` (no `EXPORT`). Grant `company.export` -> `Imp / Exp` shows `EXPORT` only. Without either `.import`, `.export`, or `.manage`, `Imp / Exp` button is hidden.
+  - Grant `company.bulk_action` -> selection checkboxes and `Bulk Actions` (`Bulk Activate` / `Bulk Inactive`) appear without requiring `company.update` or `company.delete`. Verify `supplier.*` grants no access to Companies.
 - [ ] Verify company list loads with correct pagination, search filters, and grade/potential badges.
 - [ ] Verify changing Grade or Potential directly from the table dropdown updates immediately via PATCH without page reload.
-- [ ] Verify creating a company requires legal name and validates GSTIN/PAN formatting.
+- [ ] Verify creating a company requires legal name and validates GSTIN/PAN formatting, and that `GST No Of Company *` (`quick_tax_id_number`) in the `+ QUICK ADD` drawer enforces a 15-character uppercase limit (`maxLength={15}` and 15-char truncation on change).
 - [ ] Verify creating and editing a company persists all 10 extended intelligence fields:
   - `pincode`: Validates numeric 6-digit postal code.
   - `district_id`: Linked properly via cascading dropdown.
@@ -1676,7 +1721,7 @@ Checklist to execute:
 
 - **Route:** `/product-stock/list`
 - **Legacy Redirects:** `/product-stock`, `/product_stock/list`, `/product_stock`
-- **Required Permission:** `product.view`
+- **Required Permission:** `product_stock.view` or `product_stock.manage` (Export button requires `product_stock.export` or `product_stock.manage`)
 - **Purpose:** Centralized 15-column multi-warehouse inventory matrix (`Mumbai`, `Ahmedabad`, `Indore` physical, transit, and ordered pipelines) outer-joined directly from Product Master (`limit: 2500`, `le=5000`) with live breakup drawers and Product Master detail view.
 
 ### Visual Elements & Layout
@@ -1708,6 +1753,7 @@ Checklist to execute:
 - [ ] Verify `Is Negative Stock` (`Yes` / `No` / `Select`) filters products with any negative warehouse or total balance.
 - [ ] Verify clicking `Product Name (As Per Tally)` on `/product-stock/list` opens the `Product Details` `SideDrawer` displaying real Packaging Quantity, Minimum Price, and `L × W × H cm` CBM dimensions.
 - [ ] Verify clicking `ⓘ` opens live `Sale Order Information` or `Consignment Breakup` (with FIFO booked Sale Orders) and `Export` downloads `Product_Stock_List.xlsx`.
+- [ ] Verify RBAC gating on `/product-stock/list`: with `product_stock.view` only, the page is accessible in sidebar and list loads without `product.view`, while the `Export` button is hidden; with `product_stock.export` or `product_stock.manage`, the `Export` button is visible and downloads `Product_Stock_List.xlsx`.
 
 ---
 
@@ -1716,7 +1762,7 @@ Checklist to execute:
 - **Route:** `/stock-adjustment`
 - **Legacy Redirects:** `/adjustment/list`, `/adjustment`
 - **Order PDF Route:** `/adjustment/adjustment-order-pdf/:id`
-- **Required Permission:** `product.view` (Mutations: `product.create`, `product.delete`)
+- **Required Permission:** `stock_adjustment.view` or `stock_adjustment.manage` (`+ Add New` Stock IN/OUT: `stock_adjustment.create`; `Export`: `stock_adjustment.export`; `Delete`: `stock_adjustment.delete`; `Downloads`: `stock_adjustment.download`)
 - **Purpose:** Formal inventory adjustments, reconciliation of count variances, split order consignments, client return processing, and damage write-offs with automatic warehouse inventory synchronization, left-sliding audit drawer, and official A4 Order PDF generation.
 
 ### Visual Elements & Layout
@@ -1808,6 +1854,7 @@ Checklist to execute:
 - [ ] Verify the Remarks box renders underneath the table with full notes text.
 - [ ] Verify clicking the 3-dots `⋮` action menu displays `Download PDF` and `Delete`.
 - [ ] Verify clicking `Download PDF` triggers `generateStockAdjustmentPdf()` and downloads the formatted A4 PDF.
+- [ ] Verify RBAC gating on `/stock-adjustment`: with `stock_adjustment.view` only, the list and details SideDrawer load while `+ Add New`, `Export`, and the `Action` column (`Delete`, `Download`) are hidden; granting `stock_adjustment.create`, `stock_adjustment.export`, `stock_adjustment.delete`, `stock_adjustment.download`, or `stock_adjustment.manage` selectively enables the corresponding controls and backend routes.
 - [ ] Verify visiting `/adjustment/adjustment-order-pdf/:id` renders or downloads the adjustment order document.
 - [ ] Verify clicking `Delete` opens a confirmation modal and soft-deletes the record upon confirmation.
 
@@ -1817,15 +1864,23 @@ Checklist to execute:
 
 - **Route:** `/technical-task/list`, `/technical-task/detail/:id`
 - **Legacy Redirects:** `/technical-tasks`, `/technical-tasks/detail/:id`
-- **Required Permissions (`module="technicaltask"`, `page="technical-tasks"`):**
-  - `technicaltask.view` (*View* — sidebar link visibility, `/technical-task/list` route guard, list/counts/detail/call-logs read APIs, and `module:technical_tasks` WebSocket channel)
-  - `technicaltask.create` (*Create* — `+ ADD NEW` header button and `POST /api/v1/technical-tasks`)
-  - `technicaltask.update` (*Edit* — row `Edit`, `Completed`, `Cancel`, `Payment Collected`, `/payments` `Record Payment`, Call Log submission, `PATCH /{id}`, `PATCH /{id}/status`, `POST /{id}/record-payment`)
-  - `technicaltask.approve` (*Approve* — row `Approved` action, `Reopen / Reassign`, and `PATCH /{id}/status` to `Approved`)
-  - `technicaltask.delete` (*Delete* — row `Delete` action and `DELETE /{id}`)
-  - `technicaltask.export` (*Export* — `Imp / Exp ▾` header menu and `Export Selected` bulk option)
+- **Required Permissions (`module="technicaltask"`, `page="technical-tasks"` — 16 permissions):**
+  - `technicaltask.view` (*View* — sidebar link visibility, `/technical-task/list` route guard, `All` tab, counts/monthly/serial APIs, and `module:technical_tasks` WebSocket channel)
+  - `technicaltask.pending.view` (*View Pending Tab* — `Pending (N)` tab & `?tab=pending` filter)
+  - `technicaltask.approved.view` (*View Approved Tab* — `Approved (N)` tab & `?tab=approved` filter)
+  - `technicaltask.completed.view` (*View Completed Tab* — `Completed (N)` tab & `?tab=completed` filter)
+  - `technicaltask.cancel.view` (*View Cancel Tab* — `Cancel (N)` tab & `?tab=cancel` filter)
+  - `technicaltask.create` (*+ Add New (Create)* — `+ ADD NEW` header button and `POST /api/v1/technical-tasks`)
   - `technicaltask.bulk_action` (*Bulk Actions* — `Bulk Actions ▾` menu and `POST /api/v1/technical-tasks/bulk-delete`)
-  - `technicaltask.manage` (*Manage All* — grants full administrative access across all Technical Tasks UI actions, non-creator edits on approved tasks, post-Pending deletes, and all API routes)
+  - `technicaltask.action.view` (*View Action Column (⋮)* — `ACTION` column header and `⋮` 3-dot row menu trigger)
+  - `technicaltask.call_logs.view` (*Action: View Call Logs* — `Call Logs` item in `⋮` menu and `/technical-task/detail/:id`)
+  - `technicaltask.approve` (*Action: Approved (Pending Stage)* — row `Approved` action on Pending tasks, `Bulk Mark Approved`, and `PATCH /{id}/status` to `Approved`)
+  - `technicaltask.complete` (*Action: Completed (Approved Stage)* — row `Completed` action on Approved tasks, `Bulk Mark Completed`, and `PATCH /{id}/status` to `Completed`)
+  - `technicaltask.cancel` (*Action: Cancel (Approved Stage)* — row `Cancel` action on Approved tasks and `PATCH /{id}/status` to `Cancel`)
+  - `technicaltask.reopen` (*Action: Reopen / Reassign (Cancel Stage)* — row `Reopen / Reassign` action on Cancel tasks and `POST /{id}/reopen`)
+  - `technicaltask.update` (*Action: Edit* — row `Edit` action, `+ ADD NEW CALL LOG` submission, `PATCH /{id}`, and `POST /{id}/call-logs`)
+  - `technicaltask.delete` (*Action: Delete* — row `Delete` action, `Bulk Delete`, and `DELETE /{id}`)
+  - `technicaltask.manage` (*Manage All* — grants full administrative access across all Technical Tasks tabs, header buttons, `ACTION` column, all `⋮` stage actions, non-creator edits on approved tasks, post-Pending deletes, and all API routes)
 - **Purpose:** Field service ticket management, preventive maintenance scheduling, machine breakdown triage, and service technician engineering dispatch.
 
 ### Visual Elements & Layout
@@ -1834,14 +1889,13 @@ Checklist to execute:
 3. **Header Action Buttons (`.page-header-actions`, 35px Universal Standard):**
    - **Funnel Filter Toggle (`#556987`)** — Expands/collapses the top 10-control filter card above the main table card (default collapsed).
    - **`+ ADD NEW`** (Primary blue button, gated by `technicaltask.create | technicaltask.manage`) — Opens the **Add Technical Task** slide-over drawer.
-   - **`Imp / Exp ▾`** (Golden-amber `#f59e0b`, gated by `technicaltask.export | technicaltask.manage`) — Opens dropdown containing `📤 Export to CSV`.
-   - **`Bulk Actions ▾`** (Emerald button, gated by `technicaltask.bulk_action | technicaltask.manage`) — Multi-row dropdown containing `✓ Bulk Mark Approved (N)` (`technicaltask.approve`), `🏁 Bulk Mark Completed (N)` (`technicaltask.update`), and `🗑️ Bulk Delete (N)` (`technicaltask.delete`).
+   - **`Bulk Actions ▾`** (Emerald button, gated by `technicaltask.bulk_action | technicaltask.manage`) — Multi-row dropdown containing `✓ Bulk Mark Approved (N)` (`technicaltask.approve`), `🏁 Bulk Mark Completed (N)` (`technicaltask.complete`), and `🗑️ Bulk Delete (N)` (`technicaltask.delete`). *(The standalone `Imp / Exp ▾` header button was removed.)*
 4. **Status Workflow Tabs (with Live Counter Badges from `GET /api/v1/technical-tasks/counts`):**
-   - `All (N)` — Total technical service tasks across all stages.
-   - `Pending (N)` — Newly created customer service tickets awaiting approval & technician allotment.
-   - `Approved (N)` — Approved tickets allotted to a field service technician.
-   - `Completed (N)` — Resolved service tickets (both free tasks and chargeable tasks; unpaid chargeable collections are tracked in `/payments`).
-   - `Cancel (N)` — Cancelled service tickets with mandatory cancellation remarks.
+   - `All (N)` — Total technical service tasks across all stages (`technicaltask.view`).
+   - `Pending (N)` — Newly created customer service tickets awaiting approval & technician allotment (`technicaltask.pending.view | technicaltask.manage`).
+   - `Approved (N)` — Approved tickets allotted to a field service technician (`technicaltask.approved.view | technicaltask.manage`).
+   - `Completed (N)` — Resolved service tickets (`technicaltask.completed.view | technicaltask.manage`).
+   - `Cancel (N)` — Cancelled service tickets with mandatory cancellation remarks (`technicaltask.cancel.view | technicaltask.manage`).
 5. **Filter Toolbar & Sub-Toolbar:**
    - **Sub-Toolbar:** `Items/Page` selector (`10`, `20`, `50`, `100`, default `50`) and single unified `Search...` input (`data-testid="filter-serial-number"`) querying Company Name, Machine Model, Serial Number, Task Description, Contact Person, Phone, or City, with 1-click serial badge deep-filtering on table rows.
    - **Collapsible Filter Card (3-column grid with `Reset` and `Search` buttons):**
@@ -1851,7 +1905,7 @@ Checklist to execute:
      - `City` (`TypableCombobox` populated from `/masters/cities` with `/masters/cities/lookup` fallback)
      - `Call Type` (`All`, populated from `/masters/call-types` with `/masters/call-types/lookup` fallback)
      - `Service Type` (`All`, `Free`, `Chargeable`)
-     - `Task Allotted To` (`All`, populated from `/masters/technicians` with `/masters/technicians/lookup` fallback)
+     - `Task Allotted To` (`All`, populated from active `Technician` department users via `/rbac/technicians/lookup`)
      - `Priority` (`All`, `A`, `B`)
      - `Third-Party Site City` (`TypableCombobox`)
      - `Payment Collected` (`All`, `Yes (Collected)`, `Pending`)
@@ -1898,7 +1952,7 @@ Checklist to execute:
      - **`Task Log Summary` Tab:** 3-column table (`Updated By` with display name + italicized `DD-MM-YYYY hh:mm AM/PM` timestamp, `Title`, and `Status` pill badge).
    - **`Add Call Log` Right-Side Slide-Over Drawer:** Header `Add Call Log`, `Task Type` radio buttons (`Telecall` default, `Physical Visit`), `Remarks` textarea, and sticky bottom full-width `Submit` button.
 10. **Technical Tasks Payments Module (`/payments` — `PaymentsPage.tsx`) & Technician Wallet Auto-Sync:**
-    - **Route & RBAC:** `/payments` under `TASK` sidebar (`permission: "technicaltask.view"`); `+ ADD NEW` (`technicaltask.create`), `Record Payment` (`technicaltask.update`), and `DELETE` (`technicaltask.delete`) gated via `useAuth()`.
+    - **Route & RBAC:** `/payments` under `TASK` sidebar (`permission: "payment.view"`, route guard `payment.view | payment.manage`); granular `9`-permission matrix (`payment.view` for `All` tab & KPIs, `payment.pending.view` for `Pending` tab, `payment.completed.view` for `Completed` tab, `payment.create` for `+ ADD NEW`, `payment.delete` for `DELETE`, `payment.action.view` for `Action` `⋮` column, `payment.details.view` for `View Details` & `Payment Details` modal, `payment.update` for `Record Payment` in both `⋮` and `Payment Details` modal footer, and `payment.manage` for full control; `technicaltask.*` does NOT grant access to `/payments`).
     - **KPI Summary Cards:** `TOTAL PAYMENT` (slate `#0f172a`), `PAID` (green `#16a34a`), and `DUE` (red `#dc2626`) aggregated across active (non-cancelled) `Chargeable` tasks (`Cancel` / `Cancelled` tasks are strictly excluded).
     - **Stage Tabs (`Discount.docx`):** `All (<all_count>)`, `Pending (<pending_count>)` (default active), and `Completed (<completed_count>)`.
     - **Table & Filters:** Renders `Chargeable` badge, `Paid: ₹...` / `Due: ₹...`, dynamic `"—"` dashes for unassigned `Task Approved By` / `Task Allotted To` / `Machine & Model` (zero hardcoded mock strings), and collapsible filters for `City`, `Task Type` (`Telecall`, `Onsite Visit - Client Location`, `Onsite Visit - Third-Party Location`, `In-House`), `Priority` (`A`, `B`), `Task Allotted To`, and `Task Create Date Range`.
@@ -1909,7 +1963,7 @@ Checklist to execute:
 - [ ] Verify status tabs render with dynamic badge counts matching database records.
 - [ ] Verify switching between status tabs (`All`, `Pending`, `Approved`, `Completed`, `Cancel`) filters tickets accurately.
 - [ ] Verify clicking `+ ADD NEW` opens the creation drawer with all customer, machine, and technician fields.
-- [ ] Verify technician dropdown populates with active technicians from the Technicians master.
+- [ ] Verify technician dropdown populates with active users assigned to the fixed `Technician` `SYSTEM` department (`/rbac/technicians/lookup`).
 - [ ] Verify status transitions update ticket state and log the action in the audit trail.
 - [ ] Verify soft-deleting a technical task moves it to Trash (`/trash`) with restore capability.
 - [ ] Verify multi-select checkboxes allow bulk deletion of technical service tasks.
@@ -1917,9 +1971,9 @@ Checklist to execute:
 - [ ] Verify clicking a serial number badge on any row filters the table and populates the unified search input.
 - [ ] Verify the table body empty state displays a clean illustration without any redundant '+ Add New Task' button (using the primary '+ ADD NEW' button in the page header).
 - [ ] **RBAC Sidebar & Route Guard (`technicaltask.view`):** Assign a user to a department without `technicaltask.view` (or `technicaltask.manage`). Verify `Technical Tasks` is hidden in the `TASK` sidebar section, direct navigation to `/technical-task/list` redirects to `/403`, and `GET /api/v1/technical-tasks` returns `403 Forbidden`.
-- [ ] **RBAC Granular Action Gating (`technicaltask.*`):** Grant `technicaltask.view` only and verify `+ ADD NEW`, `+ ADD NEW CALL LOG`, `Imp / Exp ▾`, `Bulk Actions ▾`, row `Approved` / `Edit` / `Completed` / `Cancel` / `Delete` are hidden while read-only `Detail` and `/technical-task/detail/:id` (`Call Log Summary` & `Task Log Summary`) remain accessible; then grant `create`, `update`, `approve`, `export`, `bulk_action`, and `delete` individually and verify each corresponding UI button and API endpoint unlocks accurately.
+- [ ] **RBAC Granular Tab, Header, Action Column & Stage-Action Gating (`technicaltask.*`):** Grant `technicaltask.view` only and verify only the `All` tab is shown while `Pending`, `Approved`, `Completed`, `Cancel` tabs, `+ ADD NEW`, `Bulk Actions ▾`, and the `ACTION` column (`⋮`) are hidden; then grant `pending.view`, `approved.view`, `completed.view`, `cancel.view`, `create`, `bulk_action`, `action.view`, `call_logs.view`, `approve`, `complete`, `cancel`, `reopen`, `update`, and `delete` individually and verify each tab, button, and `⋮` stage action (`Call Logs`, Pending→`Approved`, Approved→`Completed`/`Cancel`, Cancel→`Reopen / Reassign`, `Edit`, `Delete`) unlocks independently.
 - [ ] **Call Logs Detail Page & Add Call Log Drawer (`/technical-task/detail/:id`):** Click `⋮` ➔ `Call Logs` on any row in `/technical-task/list`. Verify it navigates to `/technical-task/detail/<number>`, dynamically renders `Task Details` (`Nature Of Complain / Description`, `Task Type`, `Machine & Model`, `Priority`, `Created By`, `Created At`, `Assign To`) and `Company Details`, switches cleanly between `Call Log Summary` and `Task Log Summary` (showing `Create Technical Task` + status transitions), and clicking `+ ADD NEW CALL LOG` opens the right-side `Add Call Log` drawer (`Telecall` / `Physical Visit` + `Remarks` + `Submit`) and appends the new entry immediately.
-- [ ] **Doc-Compliant `Approved` / `Completed` / `Cancel` Centered Modals (`/technical-task/list`):** Click `⋮` ➔ `Approved` on a `Pending` row and verify `Approve & Allot Task` immediately opens centered over the viewport (`position: fixed`), populates active technicians (including via `/masters/technicians/lookup` for non-master viewers), displays an inline red validation banner if saved without `Allot Technician *`, allows overriding `Task Type` / `Service Type` / `Amount *` / `Payment Terms *`, and shows `Scheduled / Visit Date` only for Onsite / Client / Third-Party visits; click `⋮` ➔ `Completed` on a `Chargeable` `Approved` row and verify `No (Pending in Payments)` marks the task `Completed` with `payment_status = "Pending"` (tracked in `/payments`) while `Yes` captures `Company Acc` / `Self collect` + `Amount Collected` and moves it to `Completed` + `Paid`; click `⋮` ➔ `Cancel` and verify blank remarks are blocked with `"Cancellation remarks are strictly mandatory."`.
+- [ ] **Doc-Compliant `Approved` / `Completed` / `Cancel` Centered Modals (`/technical-task/list`):** Click `⋮` ➔ `Approved` on a `Pending` row and verify `Approve & Allot Task` immediately opens centered over the viewport (`position: fixed`), populates active users in the `Technician` department via `/rbac/technicians/lookup`, displays an inline red validation banner if saved without `Allot Technician *`, allows overriding `Task Type` / `Service Type` / `Amount *` / `Payment Terms *`, and shows `Scheduled / Visit Date` only for Onsite / Client / Third-Party visits; click `⋮` ➔ `Completed` on a `Chargeable` `Approved` row and verify `No (Pending in Payments)` marks the task `Completed` with `payment_status = "Pending"` (tracked in `/payments`) while `Yes` captures `Company Acc` / `Self collect` + `Amount Collected` and moves it to `Completed` + `Paid`; click `⋮` ➔ `Cancel` and verify blank remarks are blocked with `"Cancellation remarks are strictly mandatory."`.
 - [ ] **Payments Stage Tabs, Cancelled Exclusion & `Self collect` Wallet Sync (`/payments` & `/technician-operations`):** Open `/payments` and verify `All (N)`, `Pending (N)`, and `Completed (N)` tabs render with `Chargeable` spelling and `"—"` for unassigned fields; cancel a chargeable task and verify its amount is excluded from `TOTAL PAYMENT`, `DUE`, and `/payments` tabs; record a `Self collect` payment and verify a `VERIFIED` `COLLECTION` transaction automatically appears in Technician Wallet (`/technician-operations`).
 
 ---
@@ -2308,7 +2362,7 @@ Checklist to execute:
 
 ### Overview & Visual Specification
 - **Component:** `StatusToggle.tsx` integrated with `MasterPage.tsx`
-- **Location:** All 27 Master Data admin tables (`/masters/payment-terms`, `/masters/cities`, `/masters/districts`, `/masters/states`, `/masters/countries`, `/masters/currencies`, `/masters/taxes`, `/masters/additional-charges`, `/masters/social-media`, `/masters/agent-types`, `/masters/company-categories`, `/masters/company-sectors`, `/masters/supplier-types`, `/masters/buyer-types`, `/masters/warehouses`, `/masters/uom`, `/masters/billing-company`, `/masters/company-list`, `/masters/technicians`, `/masters/banks`, `/masters/transport`, `/masters/lead-sources`, `/masters/adjustment-purpose`, `/masters/call-types`, `/masters/brands`, `/masters/categories`, `/masters/subcategories`).
+- **Location:** All 26 Master Data admin tables (`/masters/payment-terms`, `/masters/cities`, `/masters/districts`, `/masters/states`, `/masters/countries`, `/masters/currencies`, `/masters/taxes`, `/masters/additional-charges`, `/masters/social-media`, `/masters/agent-types`, `/masters/company-categories`, `/masters/company-sectors`, `/masters/supplier-types`, `/masters/buyer-types`, `/masters/warehouses`, `/masters/uom`, `/masters/billing-company`, `/masters/company-list`, `/masters/banks`, `/masters/transport`, `/masters/lead-sources`, `/masters/adjustment-purpose`, `/masters/call-types`, `/masters/brands`, `/masters/categories`, `/masters/subcategories`). *(Note: Technicians was converted into the fixed `Technician` `SYSTEM` department under `/rbac`.)*
 - **Visual Design (Exact Reference Match):**
   - **Pill track:** 42px width, 22px height, 9999px border-radius.
   - **Active State (ON):** Vibrant emerald green (`#10b981`) background, white 16px thumb slid to the right (`translateX(20px)`), tooltip: *"Active — Click to deactivate"*.
@@ -2337,7 +2391,9 @@ Checklist to execute:
 - [ ] Verify network spinner appears inside the thumb during request execution and prevents double-clicking.
 - [ ] Verify sorting by Status column groups active and inactive entries correctly.
 - [ ] Verify the Status toggle switch is also present and fully functional across all other master tables (Cities, Districts, States, Countries, Taxes, Warehouses, Banks, etc.).
-- [ ] Verify users without update permissions see disabled toggles with `not-allowed` cursor.
+- [ ] Verify users without update permissions see disabled toggles with `not-allowed` cursor, while users with `<prefix>.bulk_action` can run `Bulk Activate` and `Bulk Inactive` cleanly across all `23` `SETTINGS — MASTERS` modules (`POST`/`PATCH /{id}/activate` & `/deactivate` accept `.update | .bulk_action | .manage`, while `Bulk Delete` / `/bulk-delete` / `/bulk` with `action="delete"` strictly require `.delete | .manage`).
+- [ ] Verify all `23` `SETTINGS — MASTERS` modules render standardized `/rbac` labels (`View`, `Manage All`, `Add New`, `Export`, `Import + Sample`, `Delete`, `Edit`, `Bulk Actions`), enforce `anyPermissions={["<prefix>.view", "<prefix>.manage"]}` in `App.tsx`, and allow `GET /{id}` for `<prefix>.view | <prefix>.update | <prefix>.manage`.
+- [ ] Verify cross-master parent names and dropdowns (`DISTRICT`, `STATE`, `COUNTRY` in `/masters/cities`, `STATE`/`COUNTRY` in `/masters/districts`, `COUNTRY` in `/masters/states`, `Banks` in `/masters/billing-company`, `Billing Companies` in `/masters/warehouses`, `Adjustment Purposes` in `/stock-adjustment/add`, `phone_code` / `China` in `/companies` and `/purchase/suppliers`, and `Category`/`Brand`/`UOM`/`Tax` in `/masters/subcategories` and `/masters/products`) resolve via permission-free `/lookup` endpoints even when the user lacks `.view` permission on those parent masters.
 - [ ] Verify non-master modules (Leads, Users, Inquiries, Sales, HRMS) remain completely unaffected and retain their standard status badges.
 
 
@@ -2411,7 +2467,7 @@ Checklist to execute:
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/purchase/importpurchase`, `/purchase/importpurchase/addedit`, `/purchase-order/import-purchase-list`.
-- **Primary Permissions:** `purchase.import.view`, `purchase.import.create`, `purchase.import.update`, `purchase.import.delete`, `purchase.import.approve`, `purchase.import.stock_in`.
+- **Primary Permissions (16 Granular `importpurchase.*` Controls — Migration `z9u9e0f1a2b3`):** `importpurchase.view` (*View* / All card & tab), `importpurchase.pending.view` (*View Pending Stage*), `importpurchase.confirmed.view` (*View Confirmed Stage*), `importpurchase.received.view` (*View Received Stage*), `importpurchase.closed.view` (*View Closed Stage*), `importpurchase.create` (*+ Add New (Create)*), `importpurchase.import` (*Import (Sample + Import)*), `importpurchase.export` (*Export*), `importpurchase.bulk_action` (*Bulk Actions*), `importpurchase.download` (*Action: Download Purchase*, clickable Invoice link & PDF viewer), `importpurchase.update` (*Action: Edit* — pending & late inward expenses on received), `importpurchase.confirm` (*Action: Confirm (Confirmed Stage)*), `importpurchase.receive` (*Action: Receive (Received Stage)*), `importpurchase.close` (*Action: Close (Closed Stage)*), `importpurchase.delete` (*Action: Delete*), `importpurchase.manage` (*Manage All*). Strictly isolated from `localpurchase.*`.
 - **Purpose:** End-to-end management of overseas import consignments, international shipping logistics (BL, containers, vessel details), multi-currency conversions, Indian Customs statutory duty assessment (Assessable Value, BCD, SWS, IGST), dual landed cost matrices, and warehouse receipt.
 
 ### Key Visual & Functional Components
@@ -2479,7 +2535,7 @@ Checklist to execute:
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/proforma-invoice/list`, `/proforma-invoice/addedit`, `/sales/proforma-invoices`.
-- **Primary Permissions:** `sale.pi.view`, `sale.pi.create`, `sale.pi.update`, `sale.pi.delete`, `sale.pi.approve`.
+- **Primary Permissions (15 Granular `proforma.*` Controls — Migration `z9i7a8b9c0d1`):** `proforma.view` (*View* / All card & tab), `proforma.pending.view` (*View Pending Stage*), `proforma.admin_approved.view` (*View Admin Approved Stage*), `proforma.confirmed.view` (*View Confirmed Stage*), `proforma.cancelled.view` (*View Cancelled Stage*), `proforma.create` (*+ Add New (Create)*), `proforma.action.view` (*View Action Column (⋮)*), `proforma.download` (*Action: Download / View PDF* & clickable PI link), `proforma.details.view` (*Action: View Details*), `proforma.update` (*Action: Edit* — `pending` stage, plus `admin_approved` with `proforma.approve`/`proforma.manage`), `proforma.approve` (*Stage: Admin Approved (Approve)*), `proforma.confirm` (*Stage: Confirmed (Confirm & Create SO)*), `proforma.cancel` (*Stage: Cancelled (Cancel)*), `proforma.delete` (*Action: Delete*), `proforma.manage` (*Manage All*).
 - **Purpose:** Commercial sales quotations, formal Proforma Invoices (PI), dual address routing (billing vs. shipping), dynamic inter/intra-state tax resolution, commercial payment & delivery terms, and database workflow approval tracking.
 
 ### Key Visual & Functional Components
@@ -2509,6 +2565,7 @@ Checklist to execute:
 - [ ] Verify selecting line items calculates Taxable Value and applies correct GST rates (CGST+SGST or IGST based on states).
 - [ ] Verify selecting a Bank Account embeds correct account number and IFSC into the preview.
 - [ ] Verify status transition buttons reflect permissions and database workflow rules.
+- [ ] Verify **15-Permission Proforma Granular RBAC Matrix (`z9i7a8b9c0d1`)**: With `proforma.view` only, `+ ADD NEW`, stage tabs/cards (`Pending`, `Admin Approved`, `Confirmed`, `Cancelled`), `ACTION` column (`⋮`), and clickable PI PDF links are hidden; granting a stage view only (e.g. `proforma.confirmed.view`) auto-switches to that tab and returns `403` for other `?status=` queries; `proforma.action.view` reveals `⋮`, and each action (`proforma.download`, `proforma.details.view`, `proforma.update`, `proforma.approve`, `proforma.confirm`, `proforma.cancel`, `proforma.delete`) toggles both UI controls and backend endpoints independently; `proforma.manage` grants full access across all tabs, stage edits, and actions; holding any/all `proforma.*` permissions (including `proforma.approve` / `proforma.manage`) never reveals `Discount Payments` in the sidebar or grants `/discount-payments/list` or `/api/v1/sales/discount-payments` access (`403`).
 - [ ] Verify clicking "Download PDF" streams a valid, professional Proforma Invoice PDF.
 - [ ] Verify soft delete and restore actions function properly through the Recycle Bin.
 
@@ -2768,12 +2825,15 @@ The following modules strictly implement the Filter-Above-KPI structure:
 
 ### 1. Module Overview, Routing & RBAC
 - **Route:** `/payments` (`frontend/src/pages/technicalTasks/PaymentsPage.tsx`, `frontend/src/styles/payments.css`)
-- **Navigation Placement:** Left Sidebar under **`TASK`** (`Payments`, `₹` currency icon, `permission: "technicaltask.view"`).
-- **Granular RBAC Gating (`useAuth()`):**
-  - Sidebar & Route Access: `technicaltask.view` (or `technicaltask.manage`).
-  - Header `+ ADD NEW` Button: `technicaltask.create` (or `technicaltask.manage`).
-  - Row `Record Payment` Action: `technicaltask.update` (or `technicaltask.manage`).
-  - Header `DELETE` Button & Bulk Delete Modal: `technicaltask.delete` (or `technicaltask.manage`).
+- **Navigation Placement:** Left Sidebar under **`TASK`** (`Payments`, `₹` currency icon, `permission: "payment.view"`).
+- **Granular 9-Permission RBAC Gating (`useAuth()` — `w0b1c2d3e4f5`, `z4c5d6e7f8a9`, independent of `technicaltask.*`):**
+  - Sidebar, Route & `All` Tab / KPIs: `payment.view` (or `payment.manage`).
+  - Stage Tabs: `payment.pending.view` (`Pending`) and `payment.completed.view` (`Completed`) — auto-selects first permitted tab when `Pending` is hidden.
+  - Header `+ ADD NEW` Button: `payment.create` (or `payment.manage`).
+  - Header `DELETE` Button & Bulk Delete Modal: `payment.delete` (or `payment.manage`).
+  - `Action` (`⋮`) Column: `payment.action.view` (or `payment.manage`).
+  - `View Details`, Clickable Company Name Link & `Payment Details` Modal: `payment.details.view` (or `payment.manage`).
+  - `Record Payment` Action (in `⋮` and `Payment Details` modal footer): `payment.update` (or `payment.manage`).
 - **Core Functionality:** Dedicated field-service collections ledger tracking all active (non-cancelled) `Chargeable` technical tasks across `All`, `Pending`, and `Completed` payment stages with automatic `Self collect` synchronization into Technician Wallet (`/technician-operations`).
 
 ### 2. High-Impact Financial KPI Summary Cards (Filter-Above-KPI Hierarchy)
@@ -2793,12 +2853,19 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
   - `Checkbox`, `Company Name`, `Task Type`, `City`, `Priority`, `Machine & Model`, `Contact Person`, `Task Date & Task By`, `Task Approved By`, `Task Allotted To`, `Total Amount` (green `Chargeable` pill + `₹` charge), `Paid/Due` (`Paid: ₹...` in blue + `Due: ₹...` in red), `Task Status`, and `Action` (`⋮` menu with `View Payment Details` and `Record Payment`).
   - Dynamic `"—"` fallbacks when optional fields (`Task Approved By`, `Task Allotted To`, `Machine & Model`, `Task Type`, `Priority`) are unassigned — zero hardcoded mock strings (`"ABC"`, `"Inhyma Admin"` removed).
 
-### 4. Record Payment Modal & Automatic `Self collect` Technician Wallet Sync
-- **Trigger:** Clicking `Record Payment` in the row `Action` (`⋮`) menu on an unpaid/partially paid ticket.
+### 4. Payment Details, Record Payment, Add New Payment & Delete Modals (`.payment-modal-body` & `.payment-modal-footer`)
+- **Modal Layout Standard (`payments.css`):** All `/payments` centered dialogs (`Payment Details`, `Record Payment`, `Add New Payment`, `Confirm Delete`) use a structured `.payment-modal-body` (`padding: 20px 24px`, `gap: 18px`) paired with a bordered `#f8fafc` footer bar (`.modal-footer.payment-modal-footer`, `padding: 14px 24px`) so summary cards, 2-column detail grids (`.payment-detail-grid`), and action buttons (`Close`, `Record Payment`, `Cancel`, `Save Payment`) maintain clean inner margins without colliding with modal borders.
+- **Payment Details Modal:** Triggered by clicking a `Company Name` link or `View Details` in the row `Action` (`⋮`) menu; displays the inset 3-stat `.payment-summary-box` (`Total Amount`, `Collected`, `Balance Due`), 2-column `.payment-detail-grid` (`Company`, `City`, `Machine & Model`, `Task Type`, `Contact Person`, `Task Date`, `Approved By`, `Allotted To`, `Payment Status`, `Payment Mode`, `Task Status`), receipt preview if uploaded, and footer `Close` / `Record Payment` buttons.
+- **Record Payment Trigger:** Clicking `Record Payment` in the row `Action` (`⋮`) menu or inside the `Payment Details` modal footer.
 - **Fields:**
   - **Amount to Collect (₹)** (*Required*): Pre-filled with remaining due balance; supports partial or full payment entry.
   - **Payment Mode** (*Required*): Dropdown supporting `Company Acc`, `Self collect`, `UPI / QR`, `Cheque`, `Cash`, and `Bank Transfer`.
-  - **Payment Date** (*Required*), **Reference / UTR No**, **Receipt Screenshot / Document Upload** (`POST /api/v1/technical-tasks/upload-screenshot`), and **Remarks**.
+  - **Payment Date** (*Required*), **Reference / UTR No**, and **Remarks**.
+  - **Payment Screenshot / Receipt Dropzone (`.payment-upload-dropzone` & `.payment-receipt-card`):**
+    - High-polish dashed drag-and-drop container (`1.5px dashed #cbd5e1`, hover blue `#007bff`, background `#f8fafc`) with vector upload icon, primary action "Choose file", drag-and-drop hint, and format support indicator ("Supports PNG, JPG, JPEG, WEBP or PDF (max 10MB)").
+    - Validates file format and 10MB file size limit client-side before asynchronous upload via `POST /api/v1/technical-tasks/upload-screenshot`.
+    - Features active spinning loader (`.payment-spin`) and "Uploading receipt..." indicator during network transfer.
+    - Renders `.payment-receipt-card` upon upload completion: image thumbnail preview (or red `PDF` badge for document files), receipt filename, green checkmark "Receipt attached", `View` (opens attachment in new tab), `Change` (triggers file replacement), and `Remove` (clears receipt attachment and resets hidden file input).
 - **Atomic Submission & Wallet Handover:**
   - Submits to `POST /api/v1/technical-tasks/{id}/record-payment`, updating `collected_amount` and `payment_status` (`Paid` when balance reaches `0`), and recording `Payment Collected` / `Record Task Payment` audit logs.
   - When `Payment Mode` is **`Self collect`**, `TechnicalTaskService._sync_self_collect_wallet()` automatically inserts an idempotent `VERIFIED` `COLLECTION` transaction (`TXN-TECH-YYYY-NNNN-XXXX`) in `technician_wallet_transactions` linked via `technical_task_id` so the technician's cash-on-hand balance in `/technician-operations` updates immediately.
@@ -2812,7 +2879,8 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 - [ ] Verify switching between `All (N)`, `Pending (N)`, and `Completed (N)` tabs filters records accurately (`payment_collected=all|pending|completed`), badges spell `Chargeable` accurately, and unassigned columns render `"—"`.
 - [ ] Verify cancelling a `Chargeable` technical task immediately excludes its charge from `TOTAL PAYMENT`, `DUE`, and all `/payments` stage tabs.
 - [ ] Verify recording a payment with `Payment Mode = Self collect` moves fully paid records to `Completed` and automatically logs a `VERIFIED` `COLLECTION` entry in Technician Wallet (`/technician-operations`).
-- [ ] Verify users with `technicaltask.view` only can view `/payments` KPIs and rows, while `+ ADD NEW`, `Record Payment`, and `DELETE` remain hidden unless `create` / `update` / `delete` (or `manage`) are granted.
+- [ ] Verify users with `payment.view` only see KPIs, the `All` tab, and table rows without `+ ADD NEW`, `DELETE`, `Pending`/`Completed` tabs, `Action` (`⋮`) column, or clickable company-name details link; verify `payment.pending.view` / `payment.completed.view`, `payment.action.view`, `payment.details.view` (`View Details` & `Payment Details` modal), `payment.update` (`Record Payment` in `⋮` and modal footer), `payment.create`, and `payment.delete` each unlock only their respective UI elements and backend endpoints.
+- [ ] Verify clicking `Record Payment` renders the modern `.payment-upload-dropzone` with drag-and-drop support, uploading an image or PDF displays the `.payment-receipt-card` with thumbnail/badge, filename, View, Change, and Remove buttons, and removing resets the upload state cleanly.
 
 ---
 
@@ -2820,7 +2888,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/crm/leads`, `/crm/import`, `/crm/pipeline`, `/crm/distribution`.
-- **Primary Permissions:** `crm.leads.view`, `crm.leads.create`, `crm.leads.edit`, `crm.leads.delete`, `crm.leads.assign`, `crm.import`, `crm.pipeline.manage`, `crm.quotation.create`.
+- **Primary Permissions:** `crm.leads.view`, `crm.leads.create`, `crm.leads.update`, `crm.leads.import`, `crm.leads.manage`, `crm.pipelines.{view,manage}`, `crm.distribution.{view,manage}` (+ active `CrmSalespersonConfig` access via `is_active_configured_salesperson`).
 - **Purpose:** Full lifecycle CRM covering lead ingestion via multi-column CSV import, dynamic multi-stage Kanban pipeline with drag-and-drop, rule-based round-robin salesperson lead distribution, 360° lead timeline with follow-ups synced to workforce tasks, and branded quotation PDF generation.
 
 ### Key Visual & Functional Components
@@ -2865,7 +2933,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/tasks` (Recurring tab), `/tasks/calendar`, `/tasks/kanban`.
-- **Primary Permissions:** `task.view`, `task.create`, `task.edit`, `task.delete`, `task.recurring.manage`.
+- **Primary Permissions:** Universal employee access via `require_task_action` (with `deny:`/`block:` overrides), plus `task.department_view`, `task.all_view`, `task.create`, `task.assign`, `task.escalate`, `task.delete`, `task.manage`.
 - **Purpose:** Automation engine for scheduled, repeating operational workforce tasks (daily machine maintenance, weekly stock reconciliation, monthly customer outreach, audit compliance) with automated ticket spawning, pause/resume, and archival lifecycles.
 
 ### Key Visual & Functional Components
@@ -2967,7 +3035,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/feed`, Topbar/Sidebar navigation link.
-- **Primary Permissions:** `feed.view`, `feed.create`, `feed.broadcast`, `feed.comment`, `feed.react`, `feed.moderate`.
+- **Primary Permissions:** Universal active employee read/interaction (`feed.view`, `feed.interact` default-enabled unless denied via `deny:feed.*` / `block:feed.*`), plus `feed.create`, `feed.manage`.
 - **Purpose:** Centralized internal corporate communication channel supporting organization-wide broadcasts, targeted department feeds, interactive emoji reactions, comment threads, and role-based privacy safeguards.
 
 ### Key Visual & Functional Components
@@ -2999,25 +3067,24 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 ## 61. DYNAMIC BRAND LOGO: Real-Time Sidebar Branding from ERP Organization Settings
 
 ### Overview & Route Mapping
-- **Primary Routes:** `/organization` (ERP Settings), Global AppShell Sidebar (`AppShell.tsx`).
+- **Primary Routes:** `/organization` (ERP Settings), Global AppShell Sidebar (`AppShell.tsx`), Login (`Login.tsx`).
 - **Primary Permissions:** `organization.manage`, Public Authenticated.
-- **Purpose:** Seamless corporate white-labeling and visual personalization. Eliminates hardcoded placeholder branding (`/logo.png`) by dynamically resolving the active organization's uploaded company logo in the sidebar header with real-time multi-tab propagation.
+- **Purpose:** Seamless corporate white-labeling and visual personalization. Removes hardcoded placeholder branding (`/logo.png`, `/favicon.svg`) by dynamically resolving the active organization's uploaded company logo in the sidebar header, login header, ERP Settings preview, and browser favicon—rendering clean blank white space when removed or absent.
 
 ### Key Visual & Functional Components
-1. **Dynamic Brand Logo Resolution (`brand.ts` & `AppShell.tsx`):**
-   - On application mount, `AppShell` queries `resolveBrandInfo()` to fetch the active organization profile.
-   - Extracts `logo_data` (Base64 data URI) or `logo_url` (Supabase storage URL).
-   - Sidebar header renders `<img src={resolveImageUrl(brandLogo) || "/logo.png"} alt="IHM Logo" ... />`.
-   - Built-in `onError` event handler: if an image URL fails to load or network error occurs, it gracefully falls back to `/logo.png` with zero visual breakage.
-2. **Real-Time Cross-Tab Subscription (`subscribeBrandLogo`):**
-   - Whenever an administrator uploads and saves a new company logo in **ERP Settings &rarr; Organization**, `setBrandLogo()` emits a localized window event (`ihm_brand_logo_changed`).
-   - The AppShell sidebar listens to this event via `subscribeBrandLogo(setBrandLogo)`, immediately updating the logo in the sidebar header across all active browser windows and tabs without requiring an application reload.
+1. **Dynamic Brand Logo Resolution (`brand.ts`, `AppShell.tsx`, `Login.tsx`, `Organization.tsx`):**
+   - On application mount, `AppShell` and `Login` query `resolveBrandInfo()` / `/organizations/public` and always sync DB state (including clearing stale cached logos when DB `logo_url`/`logo_data` is `null`).
+   - Extracts `logo_data` (Base64 data URI) or `logo_url` (DB-backed endpoint / cloud storage URL).
+   - When no logo is set (or an image fails to load), the sidebar header, login header, ERP Settings preview container, and browser tab favicon (`BLANK_FAVICON_URL`) render blank white without falling back to any hardcoded logo file.
+2. **Safe Replacement & Cross-Tab Synchronization (`subscribeBrandLogo`, `DELETE /organizations/logo`):**
+   - Clicking **Change PNG Logo** opens the file picker while keeping the existing logo intact until a valid new upload completes successfully (`POST /api/v1/organizations/logo`), which then deletes the previous stored file and updates all active UI surfaces immediately.
+   - Clicking **Remove Logo** clears `logo_url` and `logo_data` in PostgreSQL, deletes any stored branding file, clears client caches, and updates all active browser tabs immediately via `subscribeBrandLogo` and `storage` events.
 
 ### QA Verification Test Cases
-- [ ] Verify that opening any ERP page renders the active organization's custom company logo in the sidebar header.
-- [ ] Verify that navigating to `/organization`, uploading a new company logo, and clicking `Save Changes` immediately updates the sidebar header logo in real-time.
-- [ ] Verify that if an invalid or unreachable image URL is returned, the sidebar logo falls back gracefully to `/logo.png`.
-- [ ] Verify that opening a second browser tab and changing the logo in the first tab updates the second tab's sidebar header immediately.
+- [ ] Verify that opening any ERP page with a configured logo renders the active organization's custom company logo in the sidebar header, login header, and browser tab favicon.
+- [ ] Verify that clicking **Remove Logo** clears the logo everywhere (ERP Settings preview, sidebar header, login header, and tab favicon become blank white with no hardcoded `IHM` `/logo.png` fallback, even after page reload).
+- [ ] Verify that clicking **Change PNG Logo** and cancelling the picker or encountering an upload error preserves the existing logo intact.
+- [ ] Verify that uploading a new PNG logo immediately replaces the old logo across ERP Settings, sidebar, login page, favicon, and other open browser tabs.
 
 ---
 
@@ -3025,7 +3092,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/masters/products` (Product Master Catalog), `/masters/products/machine-spares/:machineId`.
-- **Primary Permissions:** `product.view`, `product.create`, `product.update`, `product.delete`.
+- **Primary Permissions:** `product.view`, `product.create`, `product.update`, `product.delete`, `product.export`, `product.import`, `product.bulk_action`, `product.manage`.
 - **Purpose:** High-precision taxonomy representation in the master catalog, direct machine-to-spare navigation, deduplicated drawer specifications, and non-disruptive floating duplicate warnings.
 
 ### Key Visual & Functional Components
@@ -3079,7 +3146,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Overview & Route Mapping
 - **Primary Routes:** `/sales/process/add` (Add Sales Order), `/sales/process/edit/:id` (Edit Sales Order), `/sale-order/add`, `/sale-order/addedit`, `/sale-order/addedit/:id`.
-- **Primary Permissions:** `saleorder.view`, `saleorder.create`, `saleorder.update`.
+- **Primary Permissions (25 Granular `saleorder.*` Controls — Migration `z9j8a9b0c1d2`):** `saleorder.view`, `saleorder.{pending,sales_confirmed,admin_approved,acc_confirmed,gatepass_created,dispatched,gatepass_cancelled,lr,cancelled}.view`, `saleorder.create`, `saleorder.export`, `saleorder.details.view`, `saleorder.action.view`, `saleorder.update`, `saleorder.duplicate`, `saleorder.download`, `saleorder.files`, `saleorder.confirm`, `saleorder.approve`, `saleorder.accounts`, `saleorder.warehouse`, `saleorder.cancel`, `saleorder.delete`, `saleorder.manage` (with `create` / `duplicate` also unlocked by `technician_operations.gatepass.create_so`).
 - **Purpose:** Full feature alignment between Sales Process Add New and Proforma Invoices Add New. Real-time warehouse-aware stock checks, automated tax calculation, entity drawers, grey locked calculation cells, standardized commercial terms, and default status `pending`.
 
 ### Key Visual & Functional Components
@@ -3132,7 +3199,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Overview & Route Mapping
 - **Primary Route:** `/sales/process` (Sales Order List / Sales Process).
-- **Primary Permissions:** `saleorder.view`.
+- **Primary Permissions:** Any of `saleorder.view`, the 9 stage view permissions (`saleorder.<stage>.view`), `saleorder.approve`, `saleorder.accounts`, `saleorder.warehouse`, or `saleorder.manage`.
 - **Purpose:** Provide live, real-time KPI metrics and status tab counts reflecting the actual sales orders in the database. Resolves previous static/zero counts and amounts, ensuring accurate financial overview and instant status breakdown.
 
 ### Key Visual & Functional Components
@@ -3346,31 +3413,34 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 - [ ] **Employee Isolation:** Employee A cannot view Employee B's monthly payroll items or payslips (`HTTP 403 Forbidden`).
 - [ ] **Self-Escalation Prevention:** Restricted HR or normal users cannot grant themselves permissions or alter their roles via `/api/v1/rbac/users/{id}/roles` or `/permissions` (`HTTP 403 Forbidden`).
 - [ ] **Asset Summary & Mutation Admin/HR Gate:** Non-Admin/non-HR employees calling `GET /api/v1/hrms/assets/summary` or `PATCH`/`PUT /api/v1/hrms/assets/{id}` (`/status`) receive `HTTP 403 Forbidden`.
-- [ ] **Self-Action Prohibitions (Attendance, Expenses & Payroll):** Admin attempting `direct_regularize=True` on their own attendance receives `HTTP 400 Bad Request`; user attempting to reimburse their own expense (`POST /hrms/expenses/{id}/reimburse`) receives `HTTP 403 Forbidden`; user attempting to edit their own payroll item (`PATCH /hrms/payroll/items/{id}`) or add a self-adjustment (`POST /hrms/payroll/adjustments`) receives `HTTP 400 Bad Request`.
+- [ ] **Self-Action Prohibitions & Attendance Regularization Self-Approval (`hrms/rbac.py`):** Admin/Super Admin and explicitly authorized HRMS personnel holding `hrms.approve`, `hrms.manage`, `hrms:approval`, or `hrms.attendance.approve` (without explicit `deny:hrms.approve`/`deny:hrms.attendance`) can self-approve/self-reject their own one-day attendance regularization (`can_self_regularize`), whereas regular employees and ordinary managers without explicit approval permission receive `HTTP 400 Bad Request`; user attempting to reimburse their own expense (`POST /hrms/expenses/{id}/reimburse`) receives `HTTP 403 Forbidden`; user attempting to edit their own payroll item (`PATCH /hrms/payroll/items/{id}`) or add a self-adjustment (`POST /hrms/payroll/adjustments`) receives `HTTP 400 Bad Request`.
 - [ ] **Payroll Approval Persistence, Deduplication & Manager `"ALL"` Payslip Scope:** Approving monthly payroll (`POST /hrms/payroll/{month}/approve`) returns deduplicated employee rows with `APPROVED` propagated to every child item, and department managers requesting `GET /hrms/payroll/payslips?employee_id=ALL` see `APPROVED` payslips strictly for their managed employees.
 
 ---
 
-## 69. FEED: Open Broadcasting & 1-to-1 Private Employee Messaging
+## 69. FEED: Internal Feed, RBAC Remediation (`v9a0b1c2d3e4`) & Mounted 1:1 Direct Messaging
 
 ### Overview & Architectural Foundation
-- **Mandatory Requirements:**
-  - Universal announcement publishing for all authenticated ERP employees without requiring `feed.create` or `feed.manage` permissions.
-  - 1-to-1 private messaging module integrated within the Feed page with real-time employee search.
-  - Strict privacy: only conversation participants can view conversation threads and messages. Admins and third parties receive `HTTP 403 Forbidden`.
-  - Author-only edit and soft-delete controls across announcements and direct messages.
-  - Notification integration without leaking message content.
+- **Mandatory Requirements & Remediation (`FEED-AUD-01`..`FEED-AUD-12`):**
+  - Granular RBAC (`backend/app/feed/rbac.py`) across all 23 Feed endpoints using `feed.view`, `feed.create`, and `feed.manage` with strict `deny:feed.*` / `block:feed.*` override precedence.
+  - Dynamic department privacy via `feed_post_recipients.is_explicit` (`v9a0b1c2d3e4`), ensuring former department members lose access after transfer while explicit individual recipients retain access.
+  - Mounted 1:1 private messaging (`FeedDirectMessages.tsx`) inside `/feed` with canonical pair uniqueness (`participant_low_id`, `participant_high_id`, `uq_feed_conversations_active_pair`) and eligible active workforce filtering (`/recipients/eligible`, `/departments/eligible`).
+  - Strict privacy: only conversation participants can view conversation threads and messages (`HTTP 403 Forbidden` for third parties and non-participant Admins).
+  - Author-only edit and soft-delete controls across posts, comments, and direct messages (with `feed.manage` moderation on visible posts/comments), content length bounds, batched O(1) notification fanout, and soft-delete notification privacy.
+  - Private Voice Notes & File Attachments (`z9z5e6f7a8b9`, `feed_media`, `media_validation.py`, `VoiceNoteRecorder.tsx`, `FeedMediaGallery.tsx`, `FeedComposer.tsx`, `FeedEditModal.tsx`, `FeedDirectMessages.tsx`): supports file attachments (`<= 15 MB`) and voice-note recording (`<= 10 MB`, `<= 3600s`, max `10` media items per post/DM) with strict extension/MIME/magic-byte validation (SVG/executables/XSS rejected), authenticated `/api/v1/feed/media/{id}` streaming (`200`/`206`/`416` byte ranges, `Content-Encoding: identity`, `CSP: sandbox`), MP4 codec priority, WebM `Infinity` duration probing, live capture diagnostics, and multi-replay blob playback.
   - Read tracking and unread count badges.
 
 ### QA Verification Test Cases
-- [ ] **Open Broadcasting:** Any authenticated employee with zero special feed permissions can publish company-wide (`ALL`) announcements.
-- [ ] **Targeted Announcements:** Any authenticated employee can target one or more departments (`SELECTED` + `department_ids`), specific employees (`SELECTED` + `recipient_ids`), or combined.
-- [ ] **Author-Only Announcement Management:** Only the post author can edit (`PATCH /api/v1/feed/posts/{id}`) or delete (`DELETE /api/v1/feed/posts/{id}`). Non-authors receive `HTTP 403 Forbidden`.
-- [ ] **Direct Conversation Initialization:** Any employee can start a 1-to-1 conversation with any eligible active employee in the tenant via `POST /api/v1/feed/conversations`. Self-conversations return `HTTP 400 Bad Request`.
+- [ ] **Universal Feed Access & Deny Precedence Enforcement:** Every active authenticated Inhyma user (regardless of custom department role) sees **Feed** in the sidebar, can open `/feed`, view company-wide (`ALL`) and own-department (`SELECTED`) announcements, react, comment, and reply in own DMs; `feed.create` and `feed.manage` remain gated by RBAC; explicit `deny:feed.view` or `deny:feed.interact` blocks access (`HTTP 403 Forbidden`) even when role grants or admin flags exist.
+- [ ] **Company & Department Announcement Notifications (`NotificationBell`):** Publishing a company-wide (`ALL`) announcement creates a `feed_announcement` notification (`Announcement: <Title>`) for all active login users (excluding author / `deny:feed.view`); publishing a department-level (`SELECTED`) announcement creates a `Department Announcement (<Department>): <Title>` notification strictly for active members of the targeted department(s) (not other departments). Clicking the `📢` notification in the bell dropdown navigates to `/feed?post_id=<id>` and highlights the announcement.
+- [ ] **Dynamic Department Privacy (`is_explicit`):** Post targeting a department is visible to current department members; transferring a user out of that department revokes access to department-targeted posts (`is_explicit = FALSE`) while preserving access where `is_explicit = TRUE`.
+- [ ] **Author-Only Announcement Management:** Only the post author can edit (`PATCH /api/v1/feed/posts/{id}`); deletion requires author or `feed.manage` on a visible post (`HTTP 403 Forbidden` otherwise).
+- [ ] **Canonical 1:1 Direct Conversation Initialization:** Starting a 1:1 conversation via `POST /api/v1/feed/conversations` reuses the single canonical `(participant_low_id, participant_high_id)` thread regardless of initiator order. Self-conversations return `HTTP 400 Bad Request`.
 - [ ] **Strict Participant Isolation:** Only participants in the conversation can list messages via `GET /api/v1/feed/conversations/{id}/messages`. Third-party employees receive `HTTP 403 Forbidden`.
 - [ ] **Admin Privacy Enforcement:** Administrators cannot automatically access or inject messages into another employee's private conversation (`HTTP 403 Forbidden`).
 - [ ] **Author-Only Message Lifecycle:** Senders can edit (`PATCH /api/v1/feed/messages/{id}`) and delete (`DELETE /api/v1/feed/messages/{id}`) their own messages. Intended recipients cannot edit or delete the sender's messages (`HTTP 403 Forbidden`).
 - [ ] **Unread Tracking:** Unread message count increments for the recipient on new messages (`GET /api/v1/feed/conversations/unread-count`), and clears when conversation is marked read (`POST /api/v1/feed/conversations/{id}/read`).
+- [ ] **TC-FEED-MEDIA-01 (Private Voice Notes & Attachments in Announcements & Direct Chat):** Record a voice note in `VoiceNoteRecorder.tsx` and attach an allowed document/image in `FeedComposer.tsx`, `FeedEditModal.tsx`, and `FeedDirectMessages.tsx` -> verify upload via `POST /api/v1/feed/media/upload`, multi-replay audio playback via authenticated `GET /api/v1/feed/media/{id}` (`200`/`206` Range with `Content-Encoding: identity`), strict rejection of `.svg`/executables/oversized files (`>15 MB` attachment / `>10 MB` voice), and `403 Forbidden` when an unauthorized user requests another user's private DM/department media ID.
 - [ ] **Security & Validation:** Non-existent IDs return `HTTP 404 Not Found`; unauthenticated requests return `HTTP 401 Unauthorized`; client sender ID spoofing is prevented by deriving identity strictly from authentication tokens.
 - [ ] **Existing Features Preserved:** Existing reactions (Like, Celebrate, Support), comments, drafts, readership tracking, CRM, and ERP login continue operating normally.
 
@@ -3452,6 +3522,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 - **Module Name:** Discount Payments (`Discount.docx` & `Completed/Sales & PI Process.docx` L102)
 - **Routes:** `/sale-discount/list`, `/discount-payments/list`, `/sales/discount-payments`
+- **Permissions (`6` Isolated `discount_payment.*` Controls — Migrations `z9q5a6b7c8d9` & `z9s7c8d9e0f1`, Strictly Decoupled from `saleorder.*`, `proforma.*`, `crm.leads.*`, and `report.view`):** `discount_payment.view` (*View* / `All` tab & KPI cards), `discount_payment.pending.view` (*View Pending*), `discount_payment.completed.view` (*View Completed*), `discount_payment.adjust` (*Action: Adjust Discount* & `POST`/`PATCH /sales/discount-payments*`), `discount_payment.payments.view` (*Action: List Payments*), `discount_payment.manage` (*Manage All*). `Action` (`⋮`) column appears automatically whenever `Adjust Discount`, `List Payments`, or `Manage All` is granted and remains hidden on view-only roles; `discount_payment.view` alone shows ONLY the `All` tab (hiding `Pending` / `Completed` tabs and rejecting `?status=pending|completed` with `403`), single stage views (`discount_payment.pending.view`, `discount_payment.completed.view`) isolate their respective tab & SQL rows, and granting `saleorder.view` (or `saleorder.manage`) NEVER reveals `Discount Payments` in the sidebar or grants `/discount-payments/list` or `/api/v1/sales/discount-payments` access (`403`).
 - **Files:**
   - Frontend Page: `frontend/src/pages/sales/DiscountPaymentsPage.tsx`
   - Backend Model, Service & Routes: `backend/app/sales/models.py` (`DiscountPayment`), `backend/app/sales/service.py` (`_sync_discount_payment`), `backend/app/sales/routes.py` (`GET / POST / PATCH /api/v1/sales/discount-payments`)
@@ -3527,6 +3598,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 - [ ] **TC-RO-03 (`0 ⓘ` Open Sale Order Breakup & Real Sale Order PDF):** For a product with `0` physical stock in Mumbai and an open Sale Order, verify `0 ⓘ` renders. Click `ⓘ`, verify `Company Name`, clean `Status`, and zero `unit_price` leakage, then click the blue `SO-...` link and confirm the real Sale Order PDF opens (with pricing hidden for Warehouse role).
 - [ ] **TC-RO-04 (Transit/Ordered FIFO Breakup, Stock Transfer Inclusion & Consignment Modal):** Click `ⓘ` on a Transit/Ordered cell with incoming Import Purchase or Stock Transfer entries and advance Sale Order bookings. Verify FIFO net available deduction across consignments, `Open Sale Order Bookings` table, and clicking `Inv. / Cons No` opens the `Consignment Details` modal with ETD/ETA dates.
 - [ ] **TC-RO-05 (Product Master View Window):** Click any blue `Product Name (As Per Tally)` hyperlink and verify the `Product Master View Window` drawer displays HSN, GST %, UOM, CBM dimensions, 9-column stock matrix, specifications, and `Open in Product Master ↗`.
+- [ ] **TC-RO-06 (3-Permission Granular RBAC & `report.view` Removal):** Grant `reorder.view` only -> verify `REPORTS & ANALYTICS` is absent from `/rbac`, `Re-Order` appears in `REPORTS`, `Export` button is hidden, `Re-Order`/`MOQ` cells render read-only, and `GET /api/v1/inventory/product-stock/breakup` works while `PATCH /api/v1/inventory/product-reorder/{id}` returns `403`. Grant `reorder.export` -> verify `Export` button appears. Grant `reorder.manage` -> verify full view, `Export`, and threshold editing unlock.
 
 ---
 
@@ -3570,6 +3642,7 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 - [ ] **TC-ST-02 (Product Name Click ➔ Per-Product Ledger Navigation):** Click any product name in `Product Stock Transactions` (e.g. `Air Timer (PFS)` or `Vertical Stand Economy`). Verify browser navigates to `/stock-transaction/list/<id>`, sidebar highlights `REPORTS` ➔ `Stock Transactions`, heading displays `<Product Name> Stock`, and `AVAILABLE QTY` matches the product's net stock.
 - [ ] **TC-ST-03 (All 5 Transactional Sources & Bold Party Name):** Verify movements from Sale Orders (`Sale` `- qty` with bold company name on line 2, plus `Sale Cancel` `+ qty`), Stock Adjustments (`Stock IN` / `Stock OUT` formatted as `Stock In/Out For Purpose <Purpose> (Adjustment Order #<No>)`), Confirmed Local Purchases (`Local Purchase` `+ qty`), Import Purchases (`Import Purchase` `+ qty`), and Stock Transfers (`Transfer OUT` `- qty` & `Transfer IN` `+ qty`) appear newest-first with IST `DD-MM-YYYY hh:mm AM/PM` timestamps.
 - [ ] **TC-ST-04 (Toolbar Pagination, Live Search, Filter Panel & Action Menu):** On `/stock-transaction/list/:id`, verify default `10` `Items/Page`, `Showing X To Y Of Z Entries` footer, live `Search...` filtering by company/SO#/actor, Funnel filter updating `AVAILABLE QTY` when scoped to a warehouse, clickable `Title` links opening underlying documents, and `Action ▾` exporting `.xlsx` / `.csv` or navigating to `Add Stock Adjustment` / `Add Stock Transfer`.
+- [ ] **TC-ST-05 (3-Permission Granular RBAC & Isolation from `product_stock.*`):** Grant `stock_transactions.view` only -> verify `STOCK TRANSACTIONS` (`0 / 3 active`: `View`, `Export`, `Manage All`) appears in `REPORTS` between `RE-ORDER` and `CARGO OVERVIEW`, `Export` button on `/reports/stock-transactions` and `.xlsx`/`.csv` options in `Action ▾` on `/stock-transaction/list/:id` are hidden, while `product_stock.view` users are redirected to `/403` and receive `403` on `/transaction-report/list` & `/inventory/stock-transactions/:id`. Grant `stock_transactions.export` or `stock_transactions.manage` -> verify `Export` and Excel/CSV exports unlock.
 
 ---
 
@@ -3619,12 +3692,12 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 3. **Idempotent Synthetic Artifact Purge Migration (`z5c6d7e8f9a0_purge_synthetic_pytest_artifacts.py`):**
    - Surgically removes synthetic pytest users (`rec_mgr_*`, `rec_user_*`, `outsider_rep_*`, `*@inhyma.test`, etc.), their `task_recurring_schedules`, spawned recurring test `tasks`, notifications, and unreferenced synthetic pytest `companies` during `alembic upgrade head`, while leaving real users (`admin`, `usera`, `userd`, etc.) and real operational records untouched.
 4. **Canonical 2-System-Role & 306-Permission Bootstrap (`backend/scripts/seed.py`, `backend/scripts/seed_technical_task_permissions.py`):**
-   - `scripts/seed.py` seeds strictly `super_admin` (`Admin SYSTEM`, `306/306` permissions including granular `hrms.*`, `bank.*`, `billingcompany.*`, `technician.*`, and `technicaltask.*` permissions) and `user` (`User SYSTEM`), without creating hardcoded business roles.
+   - `scripts/seed.py` seeds strictly `super_admin` (`Admin SYSTEM`, `436/436` unique permissions across `441` entries including granular `product.*`, `category.*`, `subcategory.*`, `brand.*`, `proforma.*`, `saleorder.*`, `discount_payment.*`, `localpurchase.*`, `importpurchase.*`, `product_stock.*`, `stock_adjustment.*`, `stock_transfer.*`, `hrms.*`, `bank.*`, `billingcompany.*`, `company.*`, `technicaltask.*`, `payment.*`, and `technician_operations.*` permissions), `user` (`User SYSTEM`), and `technician` (`Technician SYSTEM`), without creating hardcoded business roles.
 5. **HRMS Default Seed Soft-Delete Non-Recreation (`app/hrms/service.py`, `app/hrms/leave_service.py`):**
    - `ensure_seeds()` checks total row existence (including soft-deleted rows) for `HrmsLocation`, `HrmsLeaveType`, `HrmsExpenseCategory`, `HrmsHoliday`, and `HrmsLeavePlan`, ensuring soft-deleted defaults never re-create on subsequent page loads.
 
 ### QA Verification Test Cases
-- [ ] **TC-ISO-01 (Clean Users & Departments Directories):** Navigate to `USER MANAGEMENT` ➔ `Users` (`/users`) and `USER MANAGEMENT` ➔ `Departments & Permissions` (`/rbac`). Verify only authentic provisioned accounts and real departments/roles appear, only the two bootstrap roles (`Admin` / `super_admin` and `User` / `user`) carry the `SYSTEM` lock badge, and zero synthetic hex-suffixed test roles (`Admin_04ae`, `Engineering_xxxx`, `HR Dept_xxxxxx`, duplicate `admin`/`Admin`) or `@example.com` / `rec_mgr_*` / `rec_user_*` test personas exist.
+- [ ] **TC-ISO-01 (Clean Users & Departments Directories & Fixed Technician System Department):** Navigate to `USER MANAGEMENT` ➔ `Users` (`/users`) and `USER MANAGEMENT` ➔ `Departments & Permissions` (`/rbac`). Verify only authentic provisioned accounts and real departments/roles appear, only the three bootstrap roles (`Admin` / `super_admin`, `User` / `user`, and `Technician` / `technician`) carry the `SYSTEM` lock badge (and cannot be renamed, deleted, or clone-overwritten), admins can add/remove existing Users to `Technician` via `/rbac` ("Users in this Department") or `/users`, active `Technician` users populate Technical Tasks / Technician Gatepasses / Technician Wallet (`/rbac/technicians/lookup`), and zero synthetic hex-suffixed test roles (`Admin_04ae`, `Engineering_xxxx`, `HR Dept_xxxxxx`, duplicate `admin`/`Admin`) or `@example.com` / `rec_mgr_*` / `rec_user_*` test personas exist.
 - [ ] **TC-ISO-02 (Zero Live-DB Mutation & Engine-Level Supabase Block During Pytest):** Record `SELECT COUNT(*) FROM users` in `Inhyma_ERP`'s live database, execute `pytest tests/test_pytest_live_db_guard.py` inside `Inhyma_ERP/backend`, and re-query `SELECT COUNT(*) FROM users`. Verify `get_engine()` diverts Supabase URLs to `sqlite+aiosqlite:///:memory:` and the live user count remains 100% unchanged.
 - [ ] **TC-ISO-03 (Automatic Colleague Sweeper Deletes Lingering Retired QA Files):** Place a dummy file at one of the retired QA paths (e.g. `backend/tests/test_tasks_recurring.py` inside a scratch copy or via `test_pytest_live_db_guard.py`) and run `purge_retired_qa_files()`; verify the retired file is deleted while active test suites remain untouched.
 - [ ] **TC-ISO-04 (Deleted Departments & HRMS Defaults Never Re-Seed):** Delete a custom department on `/rbac` or a default master entry on `/hrms/setup` (Location, Leave Type, Expense Category, Holiday, Leave Plan), reload the page and restart the backend (`python -m scripts.seed`), and verify the deleted record is never automatically re-created.
@@ -3690,18 +3763,25 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 ### Feature Overview & UI Specifications
 1. **Navigation, Enterprise Vector Icons & RBAC Gating (`nav.ts`, `TechnicianOperationsPage.tsx` & `useAuth`):**
-   - Sidebar item `Technician Ops & Wallet` under `TASK` requires `technicaltask.view`.
+   - Sidebar item `Technician Ops & Wallet` under `TASK` requires `technician_operations.view` (independent of `technicaltask.view` and `payment.view`), while route `/technician-operations` accepts any `technician_operations.{view,gatepasses.view,wallets.view,warranty.view,manage}` permission and automatically opens the first permitted tab.
    - All KPI ribbon cards (`Active Gatepasses` truck, `Pending Sales Orders` alert-triangle, `Cash in Hand` banknote, `Active Machine Warranties` shield-check), header action buttons, navigation tabs (`Package`, `Wallet`, `ShieldCheck`), table badges, and modals/drawers render crisp `24x24` Lucide-style stroke `<svg aria-hidden="true">` icons (zero cartoon emojis).
-   - Read-only users (`technicaltask.view` without create/update/manage permissions) see a `Read-Only Access` lock badge and all mutation buttons (`Issue Outward Gatepass`, `Return`, `Record Wallet Transaction`, `Collect`, `Handover`, `Expense`, `Register Machine Warranty`) are hidden; Sales users with `saleorder.create | saleorder.update` retain access to `Create SO`, `Draft SO`, and `Link SO`.
+   - **Granular 20-Permission Matrix (`z5d6e7f8a9b0`, `z7f8a9b0c1d2`):**
+     - **Tabs:** `technician_operations.gatepasses.view`, `technician_operations.wallets.view`, `technician_operations.warranty.view`.
+     - **Header CTAs:** `technician_operations.gatepass.create` (`+ Issue Outward Gatepass`), `technician_operations.wallet.create` (`Record Wallet Transaction`), `technician_operations.warranty.create` (`Register Machine Warranty`).
+     - **Gatepass Row Actions (per-button; `Actions` column hides automatically if none permitted):** `technician_operations.gatepass.return` (`Return`), `technician_operations.gatepass.draft_so` (`Draft SO`), `technician_operations.gatepass.create_so` (`Create SO`), `technician_operations.gatepass.link_so` (`Link SO`), `technician_operations.gatepass.print` (`Print Gatepass Slip`), `technician_operations.gatepass.details` (`Details`).
+     - **Wallet Live Balances & Card Actions:** `technician_operations.wallet.balances.view` (`Technician Live Wallet Balances (Cash in Hand)` section & `/wallet/summaries` call), `technician_operations.wallet.collect` (`+ Collect`), `technician_operations.wallet.handover` (`Handover`), `technician_operations.wallet.expense` (`Expense`), plus type-scoped `POST /wallet/transactions` backend enforcement.
+     - **Warranty Validator:** `technician_operations.warranty.validate` (`Live Machine Serial Warranty Validator` card & `Verify Serial` lookup).
+   - Read-only users (`technician_operations.view` + tab `.view` without mutation permissions) see a `Read-Only Access` lock badge and all write buttons remain hidden.
 2. **Tab 1 — Spare Parts Gatepass & Returns (`?tab=gatepasses`):**
    - **KPI Ribbon:** `Active Gatepasses` (`#eff6ff` / `#dbeafe`), `Pending Sales Orders` (`#fef3c7` / `#fde68a`), `Cash in Hand (Technicians)` (`#dcfce7` / `#bbf7d0`), `Active Machine Warranties` (`#ede9fe` / `#ddd6fe`).
    - **Filter & Count Bar:** Instant search (`Gatepass / Technician / Customer / Serial`), Status selector (`All Statuses`, `ISSUED`, `PARTIALLY_RETURNED`, `RECONCILED`, `CLOSED`), and accurate pagination counter (`Showing X of Y gatepasses` backed by `meta.pagination.total` & `total_records`).
    - **Table Columns & Row Actions:** `Gatepass #` (with `<Warehouse>` vector badge & `Ret: <RGP-#>`), `Technician` (with phone icon), `Customer & Serial` (with `Machine Model` and `[Warranty FOC]` / `[Chargeable]` pill), `Issue Date`, `Parts Issued`, `Returned / Consumed`, `SO & Reconciliation Status`, and `Actions` (`Return`, `Draft SO`, `Create SO`, `Link SO`, `Print Gatepass Slip` printer icon button, `Details` drawer).
    - **Issue Outward Gatepass Modal (`maxWidth: 900px`):**
+     - Fixed centered dialog scrollbars (`style.css`: single outer `<form>` scroll only when needed) and fixed-layout line-item table (`tableLayout: fixed; whiteSpace: normal`) with a unified typable `SparePartCombobox` (`Select or type spare part...`) and stacked Part Code / Stock badge so inputs never overlap adjacent columns.
      - `Dispatch Warehouse *` `<select>` populated from active physical warehouses (defaults to primary warehouse).
      - `Link Open Technical Task` `<select>` (optional auto-fill of Technician + Mobile, Customer Company, Machine Model, Serial Number, Purpose, and automatic serial warranty check).
-     - Master-backed `<datalist>` inputs for `Technician Name *`, `Customer Company`, `Machine Model`, and `Machine Serial Number` (+ `Check` warranty button).
-     - `Spare Parts to Issue` repeater: Master Catalog `<select>` grouping `Compatible with <Selected Machine>` (`ProductMachineSpare` + `applicable_machine_ids`) above general spare parts/products, live warehouse availability pill (`Avail: X UOM` with green check / red alert icon when `Qty > Avail`), editable `Part Name *`, `Part Code`, `Qty *`, and `Unit Rate (₹)`. Deducts physical warehouse stock on creation (`409 Conflict` on shortage).
+     - Master-backed portaled `TypableLookupCombobox` controls (both searchable dropdown & free-text entry) for `Technician Name *`, `Customer Company`, `Machine Model`, and `Machine Serial Number` (+ `Check` warranty button), plus Wallet & Warranty lookup fields (zero native `<datalist>` popups).
+     - `Spare Parts to Issue` repeater: Unified typable + searchable `SparePartCombobox` (`Master Catalog / Part Name *`) supporting both dropdown selection (grouping `Compatible with <Selected Machine>` above general spare parts/products with live warehouse availability counts) and direct custom part-name typing, paired with live warehouse availability pill (`Avail: X UOM` with green check / red alert icon when `Qty > Avail`), editable `Part Code`, `Qty *`, and `Unit Rate (₹)`. Deducts physical warehouse stock on creation (`409 Conflict` on shortage).
    - **Record Parts Return Modal (`maxWidth: 880px`):**
      - Reconciles `Returned` vs `Consumed` per line item with `Warranty FOC?` checkbox and `Status` (`Returned Good`, `Returned Defective`, `Consumed Billed`, `Consumed FOC Warranty`).
      - Inline red `role="alert"` banner + disabled submit if `Returned + Consumed > Issued` or negative.
@@ -3722,7 +3802,10 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 - [ ] **TC-TECHOPS-03 (Verified Sales Order Link & Linked SO Cancellation Reversal):** Attempt `Link SO` with a non-existent or cancelled SO number -> verify `400 Bad Request`. Link a valid confirmed SO -> verify Gatepass closes. Cancel that Sales Order in `/sales/process` -> verify warehouse stock returns to `7` (still holding the `2` consumed units on the gatepass) and Gatepass reopens `SO Required`.
 - [ ] **TC-TECHOPS-04 (Sales Order Serial -> Machine Warranty & Technical Task Lookup Sync):** Create a Sales Order for a machine with Serial Number `SN-SYNC-2026`. Verify `SN-SYNC-2026` immediately resolves as `UNDER WARRANTY` in both `/technician-operations?tab=warranty` (`Verify Serial`) and Technical Task `Product by Serial No.` lookup (`/technical-tasks/serial-lookup/SN-SYNC-2026`).
 - [ ] **TC-TECHOPS-05 (`Self collect` Wallet Sync, Cancellation Reversal & Receipt Upload):** Complete a Chargeable Technical Task with `Self collect` (`₹2,500`) -> verify `+ ₹2,500` `Task Sync` appears in Technician Wallet. Cancel or delete that Technical Task -> verify the synced wallet entry is reversed/removed. Record a manual `FIELD_EXPENSE` or `HANDOVER_DEPOSIT` with a receipt image upload -> verify `View Receipt` opens the uploaded file.
-- [ ] **TC-TECHOPS-06 (Printable Gatepass Voucher, Vector SVG Icons & Read-Only RBAC):** Verify KPI ribbon cards, primary header CTA, and module tabs render crisp SVG stroke icons with zero OS emojis. Click the printer icon (`Print Gatepass Slip`) on any Gatepass row or inside `Details` -> verify formatted Outward/Return Material Reconciliation Voucher opens with Technician, Store Keeper, and Authorized Signatory signature blocks. Sign in with `technicaltask.view`-only user -> verify `Read-Only Access` badge and absence of all write buttons (`403 Forbidden` on direct POST).
+- [ ] **TC-TECHOPS-06 (Printable Gatepass Voucher, Single-Scroll Centered Modals, Vector SVG Icons & Read-Only RBAC):** Verify KPI ribbon cards, primary header CTA, and module tabs render crisp SVG stroke icons with zero OS emojis. Open `Record Technician Wallet Transaction`, `Issue Outward Spare Parts Gatepass`, `Record Parts Return`, `Link Sales Order`, and `Register Machine Warranty Policy` (`variant="center"`) -> verify centered forms do not render stacked per-field vertical scrollbars (`Record Technician Wallet Transaction` fits cleanly without any scrollbar on standard desktop viewports, and tall centered dialogs render at most a single outer `<form>` scrollbar). Click the printer icon (`Print Gatepass Slip`) on any Gatepass row or inside `Details` -> verify formatted Outward/Return Material Reconciliation Voucher opens with Technician, Store Keeper, and Authorized Signatory signature blocks. Sign in with `technician_operations.view`-only user -> verify `Read-Only Access` badge and absence of all write buttons (`403 Forbidden` on direct POST). Also verify a `technicaltask.manage` user without `technician_operations.view` cannot see `Technician Ops & Wallet` in the sidebar and receives `403` on `/api/v1/technician-operations/*`.
+- [ ] **TC-TECHOPS-07 (Granular 20-Permission Matrix & Portaled Typable Comboboxes):**
+  - Verify individual toggles for each Tab (`gatepasses.view`, `wallets.view`, `warranty.view`), CTA (`gatepass.create`, `wallet.create`, `warranty.create`), Gatepass row action (`return`, `draft_so`, `create_so`, `link_so`, `print`, `details`), Wallet (`wallet.balances.view`, `wallet.collect`, `wallet.handover`, `wallet.expense`), and Warranty Validator (`warranty.validate`) control only their corresponding UI element and API endpoint without triggering `403` background calls for hidden tabs/balances, and legacy `technician_operations.create` does not appear in RBAC.
+  - Open **Issue Outward Spare Parts Gatepass** and verify `SparePartCombobox` (`Select or type spare part...`) groups `Compatible with <Machine>` and `Master Spare Parts & Products` with `Avail` counts while allowing direct custom text typing, and verify `TypableLookupCombobox` replaces native browser `<datalist>` popups across all hybrid lookup fields.
 
 ---
 
@@ -3730,7 +3813,15 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
 
 - **Routes:**
   - `/reports/financial-planning` (aliases `/financial-planning-report`, `/financial-planning-report/list`, `/finance-planning-report/list`) — `FinancialPlanningReportPage.tsx` (`activeKey="reports-financial-planning"`, icon `barChart`, permission `report.view`).
-  - `/reports/cargo-overview` (alias `/cargo-overview`) — `CargoOverviewPage.tsx` (`activeKey="reports-cargo-overview"`, icon `anchor`, permission `report.view`).
+  - `/reports/cargo-overview` & `/reports/cargo-overview/detail/:key` (aliases `/cargo-overview`, `/cargo-overview/detail/:key`) — `CargoOverviewPage.tsx` (`activeKey="reports-cargo-overview"`, icon `anchor`, permission `report.view` / granular `cargo_overview.*`).
+- **Cargo Overview Backend Endpoints & Schema (`backend/app/cargo_overview/*`, Migration `z9a0b1c2d3e4`):**
+  - `GET /api/v1/cargo-overview` — List Cargo Overview records (`stage`, `warehouse`, `search` filters + active warehouse tabs) merging `cargo_overviews` with pluggable `CargoDataExtractor`.
+  - `GET /api/v1/cargo-overview/detail?key=...` — Fetch single consignment Detail View payload.
+  - `POST /api/v1/cargo-overview` — Create or upsert a Cargo Overview record.
+  - `PATCH /api/v1/cargo-overview/checklist?key=...` — Toggle 12 Yes/No checklist items and persist `cargo_remarks`, `etd_origin_date`, `eta_port_date`, `expected_arrival_date`, `forwarder_name`, `clearing_agent_name`, and `batch_no`.
+  - `POST /api/v1/cargo-overview/documents?key=...&slot_key=...` & `DELETE /api/v1/cargo-overview/documents?key=...&slot_key=...` — Upload/delete files across 22 Consignment Gallery slots (`cargo-overview` Supabase bucket / `/uploads/private/cargo_overview/`).
+  - `GET /api/v1/cargo-overview/export` — Export Cargo Overview summary as UTF-8 BOM `.csv`.
+  - **Granular RBAC (`scripts/seed.py`, `permissionLabels.ts`):** `cargo_overview.view`, `cargo_overview.finance.view`, `cargo_overview.gallery.view`, `cargo_overview.gallery.upload`, `cargo_overview.gallery.delete`, `cargo_overview.cargo_status.view`, `cargo_overview.cargo_status.edit`, `cargo_overview.product_summary.view` (with `report.view` read fallback).
 - **Backend Endpoints & Database Schema (`backend/app/financial_planning/*`, Migration `z8f9a0b1c2d3`):**
   - `GET /api/v1/financial-planning` — Aggregates live confirmed records across:
     1. **Import Purchase (`import_purchases`):** Included when `deleted_at IS NULL` and `status` is `confirmed`, `received`, or `closed` (`pending` and `cancelled` excluded). Emits Overseas `Supplier` row (`USD` `$` when USD invoice total > 0, else `INR` `₹`) + paired `Total Taxes (INR)` row (`INR` `₹` when `(total_import_duty || sum(item_total_duty)) + stamp_duty > 0`).
@@ -3741,11 +3832,11 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
   - `POST /api/v1/financial-planning/entries/{entry_key}/record-payment` — Persists partial/full settlement (`amount <= balance_amount`, `400 Bad Request` on overpayment), appends `payments_history`, and transitions `Pending` -> `Cleared` when `balance_amount == 0`.
   - `PATCH /api/v1/financial-planning/entries/{entry_key}/attachment` — Persists uploaded invoice or payment attachment URL.
 - **Financial Planning Report UI Specifications (`FinancialPlanningReportPage.tsx`):**
-  1. **Header & Actions:** `Financial Planning Report` title (with automatic live sync on mount and tab visibility focus), `#556987` Filter toggle button (`fp-btn-toggle-filter`), and golden-amber `#f59e0b` `Export` CSV button (`fp-btn-export`).
+  1. **Header & Actions:** `Financial Planning Report` title (with `1 USD = ₹ <rate>` FX rate badge `fp-fx-rate-badge` and automatic live sync on mount and tab visibility focus), `#556987` Filter toggle button (`fp-btn-toggle-filter`), and golden-amber `#f59e0b` `Export` CSV button (`fp-btn-export`).
   2. **Collapsible Filter Panel (above KPI cards, collapsed by default):** `Due Date Range` (`DateRangePicker`), `Source Module` (`All Modules`, `Import Purchase (Confirmed)`, `Local Purchase (Confirmed)`, `Sales Process (Acc. Confirmed)`), `Party Type` (`All`, `Supplier`, `Taxes`, `Customer (Sales)`), `Currency` (`All`, `Rupees (₹ / INR)`, `US Dollar ($ / USD)`), `Payment Terms` (`All` + master `payment_terms` options), and `Reset` / `Search` buttons.
-  3. **6 Top KPI Cards (Default Currency Rupees `₹` instead of `UGX` + USD `$`):**
-     - Rupees (`₹` default): `ALL` (`₹ 0.00 (0)`), `PAID` (`₹ 0.00` green), `BALANCE` (`₹ 0.00` red).
-     - USD (`$`): `ALL` (`$ 0.00 (0)`), `PAID` (`$ 0.00` green), `BALANCE` (`$ 0.00` red).
+  3. **6 Top KPI Cards (Combined INR + USD FX Conversion using live `usd_to_inr_rate` across all filtered rows):**
+     - Rupees (`₹` combined equivalent): `ALL` (`₹ ... (totalCount)`), `PAID` (`₹ ...` green), `BALANCE` (`₹ ...` red).
+     - USD (`$` combined equivalent): `ALL` (`$ ... (totalCount)`), `PAID` (`$ ...` green), `BALANCE` (`$ ...` red).
   4. **Tabs & Toolbar:** `Pending (<count>)` and `Cleared (<count>)` tabs, `50` `items/page` selector (`10`, `25`, `50`, `100`), and instant `Search...` input.
   5. **10-Column Sortable Table:**
      - `Party Name` (sortable; renders `Supplier` amber badge, `Taxes` red badge with `#f1f5f9` row tint, or `Customer` sky badge + `Source Module • Stage` pill; normalizes `(UGX)` -> `(INR)`)
@@ -3759,15 +3850,167 @@ Positioned directly underneath the collapsible filter card and powered by `GET /
      - `Status` (`Pending` amber pill / `Cleared` blue pill)
      - `Action` (`⋮` trigger button opening a `document.body` portal menu [`data-testid="fp-action-menu"`, `position: fixed`, `flex-direction: column`, `210px` width, automatic upward viewport flip] with vector icons: `View Details` [structured right-side offcanvas drawer with padded `.drawer-content-scroll` summary cards, 3-column financial KPI strip, metadata/attachment links, payment history ledger, and sticky `.drawer-footer-fixed` quick actions `Close` / `Update Terms` / `Record Payment`], `Update Payment Terms`, `Record Payment` [when `Pending`], and `Attach Invoice` — all form drawers structured with scrollable body + sticky `.form-actions` footer)
 - **Cargo Overview UI Layout (`CargoOverviewPage.tsx`):**
-  - Clean blank card shell (`data-testid="cargo-overview-blank-canvas"`) ready for Cargo Overview specifications.
+  - **List View (`/reports/cargo-overview`):** `.page-header` with `#556987` funnel `.btn-filter-toggle` and golden-amber `.btn-imp-exp` `Export` button (UTF-8 BOM `.csv` export); collapsible Filter panel above the table card (`Ordered Date Range`, `ETD Origin Date Range`, `ETA Port Date Range`, `Warehouse`, `Finance Status`, `Forwarder Name`, `Clearing Agent`, `Reset` / `Search`); dynamic Warehouse tabs (`All` + active warehouses) and Finance Stage pills (`All`, `Pending`, `Cleared`); `items/page` (`25`/`50`/`100`) + `Search...`; 15-column consignment table (`Invoice / Cons. No. & Date`, `Supplier Name`, `Batch No.`, `Warehouse`, `PI`, `Ordered Date`, `ETD Origin`, `ETA Port`, `Forwarder Name`, `Agent Name`, `Gallery Docs`, `Cargo Checklist`, `Finance Status`, inline `Cargo Remark`, `Action` portal menu with `Open Cargo Overview`, `Consignment Gallery` modal, and `Shipment Checklist Details` modal); `"No Data Available In Table"` empty state.
+  - **Detail View (`/reports/cargo-overview?key=...` & `/reports/cargo-overview/detail/:key`):** `Overview — <title>` header with `Open Financial Planning Report` and `← Back`; inline-editable Metadata Strip; **Section 1: Finance Planning** (`₹`/`$` currencies with `Supplier`, `Cargo Forwarder`, `Clearing Agent`, `Taxes`, `Customer` pills); **Section 2: Consignment Gallery** (22 upload/download/delete document slots); **Section 3: Cargo Status — Shipment Checklist Details** (12 optimistic Yes/No checklist cards + `Cargo Remark`); **Section 4: Product Summary** (`Sr No.`, `Product Name`, `Supplier / Document`, `Quantity` + UOM, `Batch No.`).
+- **RBAC Gates (`z9y3c4d5e6f7`, `a0a1b2c3d4e5`, `b1b2c3d4e5f6`, `c2c3d4e5f6a7`):**
+  - `Deleted Orders` (`deleted_orders.{view,download,restore,manage}`): table PDF links & Timeline `View Sales Order PDF` require `deleted_orders.download | manage`; `Restore Order` requires `deleted_orders.restore | manage` (+ legacy `trash.view` / `saleorder.*` compatibility when no `deleted_orders.*` permission is assigned).
+  - `General Reports` (`general_reports.{view,call_logs.view,monthly_summary.view,manage}`): `general_reports.view` alone enters the page with 0 tabs; Call Logs tab & `/call-log-report` require `general_reports.call_logs.view | manage` and Monthly Summary tab & `/monthly-summary` require `general_reports.monthly_summary.view | manage` (+ legacy `technicaltask.*` compatibility when no `general_reports.*` permission is assigned).
+  - `Financial Planning Report` (`financial_planning.{view,cleared.view,export,update_terms,record_payment,attach_invoice,manage}`): `financial_planning.view` shows the `Pending` tab, Pending rows, and Pending KPIs directly; `Cleared` tab & Cleared rows require `.cleared.view | .manage`; header `Export` requires `.export`; inline & menu `Update Payment Terms` requires `.update_terms`; `Record Payment` requires `.record_payment`; `+ Add` & `Attach Invoice` requires `.attach_invoice` (+ legacy read/write compatibility when no `financial_planning.*` permission is assigned).
+  - `Cargo Overview` (`cargo_overview.{view,export,finance.view,gallery.view,gallery.upload,gallery.delete,cargo_status.view,cargo_status.edit,product_summary.view}`): header `Export` (`cargo-btn-export`) & `GET /cargo-overview/export` require `.export`; List View `Finance Status` & Detail Section 1 require `.finance.view`; Gallery Docs, Quick Modal & Section 2 require `.gallery.view|.upload|.delete`; uploads require `.gallery.upload`; deletes require `.gallery.delete`; Checklist & `Cargo Remark` column/Section 3 require `.cargo_status.view|.edit` (editing header dates/forwarder/agent, checklist & remarks requires `.cargo_status.edit`); Product Summary Section 4 requires `.product_summary.view`; unpermitted section payloads are redacted on both list and detail endpoints.
 - **Test Cases:**
-  - [ ] **TC-FP-01 (Rupees Default UI & Empty State):** Verify `Financial Planning Report` (`/reports/financial-planning`) displays Filter & Export header buttons (no manual Refresh button), 6 KPI cards with Rupees (`₹`) as the default currency (zero `UGX`), `Pending` & `Cleared` tabs, `50 items/page` selector, `Search...` input, all 10 exact table columns, and `"No Data Available In Table"` empty state when unpopulated.
+  - [ ] **TC-REP-RBAC-01 (Deleted Orders, General Reports & Financial Planning Granular RBAC):** Verify `REPORTS` section on `/rbac` lists `RE-ORDER` -> `STOCK TRANSACTIONS` -> `DELETED ORDERS` -> `GENERAL REPORTS` -> `FINANCIAL PLANNING REPORT` -> `CARGO OVERVIEW` in exact left-sidebar order; verify `deleted_orders.view` alone disables PDF download & `Restore Order`; verify `general_reports.call_logs.view` vs `general_reports.monthly_summary.view` isolate tabs cleanly; and verify `financial_planning.*` permissions grant `Pending` via `.view` while independently gating `Cleared`, `Export`, `Update Payment Terms`, `Record Payment`, and `Attach Invoice`.
+  - [ ] **TC-FP-01 (Rupees Default UI, Live FX Conversion & Empty State):** Verify `Financial Planning Report` (`/reports/financial-planning`) displays the `1 USD = ₹ <rate>` badge, Filter & Export header buttons, 6 combined FX-converted KPI cards (`₹` and `$` showing all matching INR + USD rows converted via `usd_to_inr_rate`), `Pending` & `Cleared` tabs, `50 items/page` selector, `Search...` input, all 10 exact table columns, and `"No Data Available In Table"` empty state when unpopulated.
   - [ ] **TC-FP-02 (Import Purchase & Local Purchase Confirmed Stage Wiring):** Create an Import Purchase and a Local Purchase in `Pending` status -> verify neither appears in `/reports/financial-planning`. Confirm both purchases -> verify Import Purchase immediately emits both its `Supplier` (`$`) row and `Total Taxes (INR)` (`₹`) row, and Local Purchase immediately emits its `Supplier` (`₹`) row.
   - [ ] **TC-FP-03 (Sales Process `Acc. Confirmed` Stage Wiring):** Create a Sales Order and move it through `Pending` -> `Sales Confirmed` -> `Admin Approved` -> verify it does NOT appear in `/reports/financial-planning`. Transition it to `Acc. Confirmed` -> verify it immediately appears as a `Customer` (`Sales Process • Acc. Confirmed`) row with Tally Bill/PO attachment, `Payment Terms`, and `INR` (`₹`) total, and remains visible through `Gatepass Created`, `Dispatched`, and `LR`.
   - [ ] **TC-FP-04 (Persistent Terms, Attachment & Payment Settlement):** Edit `Payment Terms` & `Due Date`, upload a tax challan via `+ Add`, and record full payment via `Record Payment` -> reload `/reports/financial-planning` and verify the row persists under `Cleared` with updated `PAID` / `BALANCE` KPIs.
-  - [ ] **TC-FP-05 (Cargo Overview Shell):** Verify `Cargo Overview` (`/reports/cargo-overview`) renders its blank card shell with unique navigation icon (`anchor`).
+  - [ ] **TC-CARGO-01 (List View, Warehouse Tabs, Stage Pills & Export):** Verify `Cargo Overview` (`/reports/cargo-overview`) renders dynamic Warehouse tabs, `All`/`Pending`/`Cleared` stage pills, collapsible Filter panel, `Export` CSV button, and `"No Data Available In Table"` when empty.
+  - [ ] **TC-CARGO-02 (Detail View 4 Sections & Granular RBAC):** Open a consignment detail view -> verify Header Metadata Strip, Finance Planning (`₹`/`$`, zero `UGX`), Consignment Gallery (22 slots), Cargo Status Checklist (12 items), and Product Summary render cleanly and respect `cargo_overview.*` granular permissions.
+  - [ ] **TC-CARGO-03 (Checklist Toggles, Remarks & Gallery Upload/Delete):** Toggle checklist items, edit `Cargo Remark`/ETD/ETA/Forwarder/Agent, and upload/delete a file in Consignment Gallery -> reload and verify persistence in `cargo_overviews`.
 - [ ] **TC-DEPLOY-01 (Render `GET` & `HEAD` Root/Health Probe Verification):** Send both `GET` and `HEAD` requests to `/`, `/health`, `/api/v1/health`, and `/api/v1/health/live` when `FRONTEND_DIST_DIR` is unset (API-only service mode) -> verify all 8 probes return `200 OK` immediately without touching external dependencies.
-- [ ] **TC-WS-01 (Compact JWT, Zero `400 Bad Request` WebSocket Handshake & No `Reconnecting` UI Pill):** Log in as `admin` (300+ permissions) -> verify issued `access_token` is compact (< 400 bytes), `/api/v1/events/live` WebSocket upgrades cleanly with `101 Switching Protocols` (zero `connection rejected (400 Bad Request)` in Uvicorn logs, including for legacy 8.5 KB tokens via `WEBSOCKETS_MAX_LINE_LENGTH=65536` and first-frame `auth`), concurrent API calls share a single `central_session_state` check to `ERP_Main`, and no bottom-left `Reconnecting.....` badge ever appears in the UI.
+- [ ] **TC-WS-01 (Compact JWT, Zero `400 Bad Request` WebSocket Handshake, Zero `401` Ecosystem Console Spam & No `Reconnecting` UI Pill):** Log in as `admin` (300+ permissions) -> verify issued `access_token` is compact (< 400 bytes), `/api/v1/events/live` WebSocket upgrades cleanly with `101 Switching Protocols` (zero `connection rejected (400 Bad Request)` in Uvicorn logs, including for legacy 8.5 KB tokens via `WEBSOCKETS_MAX_LINE_LENGTH=65536` and first-frame `auth`), concurrent API calls share a single `central_session_state` check to `ERP_Main`, `Login.tsx` / `EcosystemSwitcher.tsx` / `initEcosystemSessionWatcher` emit zero repeated `401 (Unauthorized)` browser console errors on `POST /global/ecosystem-session/establish` or `GET /global/ecosystem-session/{id}`, and no bottom-left `Reconnecting.....` badge ever appears in the UI.
+- [ ] **TC-GHOST-01 (Unified Shimmer Ghost Loading Across All Data-Fetching Modules):** Navigate across left-sidebar modules and tables (routes load eagerly via direct ES imports in `App.tsx` without any full-page `Suspense` `"Loading…"` interruption): verify shared `Skeleton.tsx` (`TableSkeletonRows`, `CardGridSkeleton`, `DetailSkeleton`, `InlineListSkeleton`, `InlineTextSkeleton`) shimmer placeholders render inline inside the active `AppShell` during active `loading`/`isLoading` states without layout shift, and vanish immediately once data or empty-state messages resolve.
 
 ---
-*End of Master Features & Testing Specification Manual. Maintained for Inhyma Solutions Enterprise ERP. Last updated: November 4, 2026 (Compact JWT + WebSocket `400 Bad Request` Handshake Fix, Single-Flight Central Session Check & Removal of `Reconnecting` UI Indicator; Render `GET`/`HEAD` Root & Health Probe Readiness Hardening + `os.execv` PID-1 Startup; Section 79: Financial Planning Report Full-Stack Live Wiring across Confirmed Import Purchase, Confirmed Local Purchase & `Acc. Confirmed` Sales Process [Migration `z8f9a0b1c2d3`] + Cargo Overview Shell; Section 39: Removal of redundant `Payment Pending` tab from Technical Tasks; Section 78: Technician Ops & Wallet End-to-End ERP Upgrade).*
+
+## 80. PLATFORM GOVERNANCE: Zero-Hardcoded Cross-Module Master Data, Live Error Integrity & Fallback Purge
+
+### Scope & Master Data Sources
+Cross-module selectors, defaults, and document/table renders across `Inhyma_ERP` must resolve strictly from PostgreSQL Masters/Users/Options APIs (with static test fixtures isolated exclusively under `import.meta.env.MODE === "test"`):
+
+1. **Master & User Dropdowns Wired to Live APIs (No Hardcoded Cross-Module Arrays):**
+   - **Inventory (`AddAdjustmentOrderPage.tsx`, `AddTransferOrderPage.tsx`, `StockTransferPage.tsx`):** `Warehouse` and `Adjustment Purpose` selects load dynamically from `/masters/warehouses?page_size=100&status=active` (excluding `"ordered"` warehouses, partitioning `main_warehouse_id` / `"transit"` entries cleanly into `Transit Warehouses`) and `/masters/adjustment-purposes/lookup?limit=100`. Transfer author `added_by` attributes the signed-in user (`useAuth().profile` / backend `current_user`), never `"Akshata Wadekar"`.
+   - **Masters & Settings (`BillingCompanies.tsx`, `Warehouses.tsx`, `Products.tsx`):** Banks load from `/masters/banks/lookup`, Billing Companies load from `/masters/billing-companies/lookup` (`billing_company` initializes `""` instead of `"INHYMA SOLUTIONS LLP (M)"`), Cities/UOMs omit hardcoded `<option>` / `STANDARD_UOMS` fallbacks in production, and Products omit `PRODUCT_HSN_MAP`, `"8422.30.00"`, and `cat-machines`/`cat-spares` ID fallbacks.
+   - **CRM, Drawers & Modals (`Companies.tsx`, `AddCompanyDrawer.tsx`, `EditAddressDrawer.tsx`, `CompanyForm1Modal.tsx`, `AllotLeadModal.tsx`, `LeadsPage.tsx`, `FollowUpsPage.tsx`, `AgentsPage.tsx`, `IndustrialZonesPage.tsx`):** States (`/masters/states`), Districts (`/masters/districts`), Cities (`/masters/cities`), Company Sectors (`/masters/company-sectors/lookup`), Agent Types (`/masters/agent-types`), Call Types (`/masters/call-types/lookup`), Business Types (`option_lists` / `B2B`, `B2C`), and Salespersons (`/companies/sales-persons` — always fetched and merged in `AllotLeadModal.tsx`) load dynamically with zero `DEFAULT_INDIAN_STATES` / `DEFAULT_SALESPERSONS` / `ag-01` / `iz-01` production fallbacks.
+   - **Sales, Proforma, Reports & Tasks (`ProformaInvoicesPage.tsx`, `SaleProcessForm.tsx`, `SaleProcessList.tsx`, `SaleProcessDetailModal.tsx`, `DiscountPaymentsPage.tsx`, `DeletedOrdersPage.tsx`, `FinancialPlanningReportPage.tsx`, `TechnicalTasksPage.tsx`, `RecurringScheduleModal.tsx`):** Removed `PRODUCT_HSN_MAP`, `KNOWN_HSN_GST`, keyword HSN guesses, `"rupesh-malla"` / `"Dhairya Shah"` / `"Abhishek Patel"` / `"GARUDA..."` / hardcoded filter lists, `DEFAULT_MACHINE_MODELS`, `DEPARTMENTS` (`RecurringScheduleModal` fetches `/rbac/roles?limit=250`), `DEFAULT_PAYMENT_TERMS`, and `_DELETED_ORDERS_SEED`. `SaleProcessForm.resolveChargeHsn()` resolves SAC HSN & GST from `/masters/additional-charges/lookup?limit=250`.
+
+2. **Live Error Surface & Production Print Safety:**
+   - **No Offline/Mock Persistence in Production:** `AddTransferOrderPage.tsx` (removed `local_stock_transfers` `localStorage`), `StockTransferPage.tsx`, `CompanyForm1Modal.tsx`, `FollowUpsPage.tsx`, `SaleProcessList.tsx` (`handleDeleteOrderFile`), and backend `POST /api/v1/sales/discount-payments` / `PATCH /api/v1/sales/discount-payments/{id}/settlement` surface real validation/API/DB errors rather than returning mock success payloads or closing drawers silently.
+   - **Print & PDF Integrity (`salesOrderPdf.ts`, `stockTransferPdf.ts`, `SalesOrderPdfPage.tsx`, `GatePassPdfPage.tsx`, `TransferOrderPdfPage.tsx`, `ProductReorderPage.tsx`, `ProductStockPage.tsx`):** Static sample fixtures (`INITIAL_SALE_ORDERS`, `INITIAL_DISCOUNT_ORDERS`, `INITIAL_STOCK_ITEMS`, `INITIAL_GOODS_EXPECTED_ITEMS`, `INITIAL_REORDER_ITEMS`, `INITIAL_TRANSFERS`, `TRANSFER_52_EXACT_ITEMS`) are gated to `import.meta.env.MODE === "test"`, and `salesOrderPdf.ts` omits hardcoded company address/email/phone/GST/order-no strings when backend metadata is absent.
+
+3. **Filter Layout, Pagination & Toolbar Cleanups:**
+   - **Stock Transfer Single-Row Filter Grid (`StockTransferPage.tsx`, `styles/stockTransfer.css`):** `.transfer-filter-panel` (`display: block; width: 100%`), `.transfer-filter-field` (`width: 100%; min-width: 0`), and `.transfer-filter-grid` (`repeat(auto-fit, minmax(220px, 1fr))`) render **Transfer Date**, **From Warehouse**, and **To Warehouse** aligned horizontally on one row.
+   - **Payments Single Pagination Summary (`PaymentsPage.tsx`):** Removed duplicate manual `"Showing X – Y of Z total"` footer above `<Pagination />` so only a single pagination bar renders.
+   - **Technical Tasks Header (`TechnicalTasksPage.tsx`):** Removed the standalone `Imp / Exp ▾` dropdown button from `.page-header-actions`.
+
+### QA Verification Test Cases
+- [ ] **TC-NOFALLBACK-01 (Dynamic Master Selects & Empty/Unseeded Behavior):** Open `AddAdjustmentOrderPage`, `AddTransferOrderPage`, `Warehouses`, `BillingCompanies`, `Companies`, `LeadsPage`, `FollowUpsPage`, and `TechnicalTasksPage` against live Masters -> verify every dropdown renders only active DB Master/Role/Salesperson records with zero hardcoded sample cities, states, banks, sectors, or user names.
+- [ ] **TC-NOFALLBACK-02 (Stock Transfer Error Integrity & Actor Attribution):** Intercept `POST /api/v1/inventory/stock-transfers` to fail -> verify `AddTransferOrderPage` displays the API error banner, does not write `local_stock_transfers` to `localStorage`, and stays on the form; submit a valid transfer -> verify `added_by` matches the signed-in user rather than `"Akshata Wadekar"`.
+- [ ] **TC-NOFALLBACK-03 (Additional Charge & Product HSN Resolution):** In `SaleProcessFormPage`, add an additional charge row (`+ Add Charge Row`) and select an item configured in `/masters/additional-charges` -> verify HSN and GST % match the Additional Charges Master record without keyword-guessed fallbacks.
+- [ ] **TC-NOFALLBACK-04 (Deleted Orders & Discount Payments Backend Live-DB):** Call `GET /api/v1/sales/deleted-orders` on a clean DB -> verify empty list (`[]`) with zero `_DELETED_ORDERS_SEED` rows; verify `PATCH /api/v1/sales/discount-payments/{missing_id}/settlement` returns `404` instead of `"Settlement updated (mock)."`.
+- [ ] **TC-NOFALLBACK-05 (Stock Transfer Filter Row, Payments Single Footer & Technical Task Header):** On `/stock-transfer`, open the filter panel -> verify `Transfer Date`, `From Warehouse`, and `To Warehouse` sit side-by-side on one horizontal row; on `/payments`, verify only one `"Showing X–Y of Z total"` pagination footer appears; on `/technical-task/list`, verify `Imp / Exp ▾` is absent.
+
+---
+
+## 81. INVENTORY: Stock Transfer Granular RBAC Matrix & Viewport-Aware Action Menu Portal
+
+- **Routes:** `/stock-transfer`, `/stock-transfer/list`, `/transfer/list`, `/transfer/addEdit` (and `/transfer/add`, `/stock-transfer/add`), `/transfer/transfer-order-pdf/:id` (and `/stock-transfer/transfer-order-pdf/:id`)
+- **Required Permissions (`module="stock_transfer"`, `page="stock-transfer"` — 14 permissions, Migration `z9d2e3f4a5b6`):**
+  - `stock_transfer.view` (*View* — `All (N)` tab, `Action: 👁️ View`, clicking row/date to open `Stock Transfer Details` SideDrawer)
+  - `stock_transfer.pending.view`, `stock_transfer.confirmed.view`, `stock_transfer.received.view`, `stock_transfer.cancel.view` (*View Pending/Confirmed/Received/Cancel Stage* — visibility of each status tab and `?status=` filter access; auto-selects first permitted tab when `All` is hidden)
+  - `stock_transfer.create` (*+ Add New* — `+ ADD NEW` header button, `/transfer/addEdit` route guard, Quick Add modal, `POST /api/v1/inventory/stock-transfer`, and `_REQUIRE_PRODUCT_STOCK_VIEW` warehouse stock lookup)
+  - `stock_transfer.export` (*Export* — golden-amber `Export` CSV button and `Export Selected` inside `Bulk Actions`)
+  - `stock_transfer.bulk_action` (*Bulk Actions* — table row checkboxes and `Bulk Actions ▾` menu)
+  - `stock_transfer.cancel` (*Action: Cancel* — row `✕ Cancel`, `Bulk Cancel`, and `PATCH .../status` with `"Cancel"`)
+  - `stock_transfer.download` (*Action: Download* — row `📥 Download` and `/transfer/transfer-order-pdf*` route guard)
+  - `stock_transfer.pending`, `stock_transfer.confirmed`, `stock_transfer.received` (*Stage: Pending / Confirmed / Received* — `Move to Pending`, `Confirm`, `Receive in Main WH`, SideDrawer `Receive in Main Warehouse`, `POST .../receive-to-main`, and `PATCH .../status` per target stage)
+  - `stock_transfer.manage` (*Manage All* — grants all Stock Transfer views, header tools, bulk actions, downloads, and stage transitions)
+- **Viewport-Aware Row `⋮` Action Menu Portal (`StockTransferPage.tsx`):**
+  - Popup renders into `document.body` via `createPortal` (`position: fixed`, `zIndex: 9999`), calculating `window.innerHeight - rect.bottom` so rows with vertical space below (`>= 210px`) always open downward cleanly instead of overlapping sticky headers / `Search...`, while rows near the viewport bottom flip upward cleanly without being clipped by `.transfer-table-wrap` (`overflow-y: auto`).
+
+### QA Verification Test Cases
+- [ ] **TC-ST-RBAC-01 (View & Stage Tab Isolation):** Assign only `stock_transfer.pending.view` to a user -> verify `/stock-transfer` opens directly on the active `Pending` tab, hides `All`, `Confirmed`, `Received`, `Cancel` tabs, hides header `+ ADD NEW` / `Export` / `Bulk Actions`, hides checkboxes & `ACTION` column, and returns `403` if querying `?status=Confirmed` directly.
+- [ ] **TC-ST-RBAC-02 (Action Menu & Stage Transitions):** Grant `stock_transfer.view` + `stock_transfer.confirmed` on a `Pending` transfer -> verify `Confirm` appears in `⋮` while `Receive in Main WH`, `Cancel`, and `Download` remain hidden and direct `PATCH .../status` to `Received` / `Cancel` returns `403`. Granting `stock_transfer.received`, `stock_transfer.cancel`, or `stock_transfer.download` selectively reveals those actions and backend routes.
+- [ ] **TC-ST-PORTAL-01 (Action Menu Downward/Upward Positioning):** On `/stock-transfer` with 2 rows, click row 2's `⋮` button -> verify the menu opens downward inside `document.body` without covering the table header or `Search...` bar and without clipping `View`; scroll a multi-row list near the bottom of the viewport and click `⋮` -> verify the menu flips cleanly upward and closes on outside click or scroll.
+
+---
+
+## 82. NOTIFICATIONS & DEEP-LINKS: HRMS, CRM Leads, Enterprise Tasks & Feed Notification Bell
+
+- **Files:** `AppShell.tsx` (`NotificationBell`), `app/notifications/repository.py`, `app/hrms/notifications.py`, `app/crm/notifications.py`, `app/tasks/{service,recurring_worker}.py`, `app/feed/service.py`, `LeavePage.tsx`, `AttendancePage.tsx`, `ExpensesPage.tsx`, `PayrollPage.tsx`, `CrmLeadsPage.tsx`, `TasksPage.tsx`.
+- **Notification Bell UI & Icon Mapping (`AppShell.tsx`):**
+  - Renders module-specific icons (`📢`, `💬`, `✉️` for Feed; `🗓️`, `⏰`, `💳`, `💻`, `📍`, `💰` for HRMS; `🎯`, `🏆`, `📉`, `📞`, `📄` for CRM Leads; `📌`, `✅`, `🚨`, `⏳`, `📝`, `⏸️` for Enterprise Tasks).
+  - Removed the broken `/notification-settings` link in the bell footer (`Click any notification to open the related record`), polls only when `userId` is present, and truncates `type[:50]`, `title[:255]`, `link[:255]` defensively in `NotificationRepository.create()`.
+- **Deep-Link Navigation & Background Deadline Worker:**
+  - **HRMS:** `/hrms/leave?request_id=`, `/hrms/attendance?regularization_id=`, `/hrms/expenses?expense_id=`, `/hrms/payroll?month=` (plus notifications for leave cancellation, site visit reassignment away, salary revision, and payslip release).
+  - **CRM:** `/crm/leads?lead_id=...&drawerTab=...` (plus round-robin/CSV distribution batch summaries, pipeline Won/Lost manager alerts, quotation updates).
+  - **Enterprise Tasks:** Hourly `RecurringTaskWorker._run_once()` triggers `TaskService.check_task_deadlines(user_id=None)` and `TaskService.check_expired_holds()` (20h deduplication); escalation comment alerts deep-link with `&drawerTab=escalations`, and `TasksPage.tsx` resets `initialDrawerTab` to `"details"` when switching to non-escalation links.
+
+### QA Verification Test Cases
+- [ ] **TC-NOTIF-01 (Notification Bell Icons, Deep-Links & Footer):** Trigger HRMS, CRM, Task, and Feed notifications -> verify distinct module icons appear inside `NotificationBell`, zero `/notification-settings` link renders in the footer, and clicking any notification opens the corresponding record/drawer tab cleanly.
+- [ ] **TC-NOTIF-02 (Escalation vs Standard Task Tab Reset):** Open an escalated task link (`&drawerTab=escalations`) in `TasksPage.tsx`, then navigate to a standard task link -> verify the drawer resets cleanly to the `"details"` tab.
+
+---
+
+## 83. HARDENING & MEDIA: Feed Private Voice Notes/Attachments, Tasks Assignment History & Kanban On Hold/Pending Approval Retirement, Waves 1–6 Security & Multi-Credential SSO Fallback
+
+- **Enterprise Tasks Assignment History & Authorization (`z9z4d5e6f7a8`, `app/tasks/{models,repository,routes,service}.py`, `TaskDrawer.tsx`, `TasksPage.tsx`, `MyTasksPage.tsx`, `RecurringScheduleModal.tsx`, `RecurringTasksTab.tsx`):**
+  - Reassigning a task or recurring schedule appends an immutable record to `task_assignment_history` (`assigned_by`, `unassigned_at`, `unassigned_by`, `reassigned_to_user_id`, `source`) instead of erasing prior assignees.
+  - Only authorized assigners/managers/admins may change assignees; former assignees retain sanitized read-only historical visibility without leaking unauthorized internal fields.
+- **Shared Kanban `PutTaskOnHoldModal` & `Pending Approval` Retirement (`PutTaskOnHoldModal.tsx`, `KanbanPage.tsx`, `TaskDrawer.tsx`, `app/tasks/service.py`):**
+  - Dragging a card into **On Hold** on Kanban or putting a task on hold in `TaskDrawer` opens the shared `PutTaskOnHoldModal` with mandatory `Hold Reason`, optional `Hold Until` date, inline validation, API error retry, and single-submit/notification guard.
+  - `PENDING_APPROVAL` is retired from active task creation, status transitions, and bulk status actions (`400 Bad Request` directing users to `In Review` / `REVIEW`), while preserving existing historical `PENDING_APPROVAL` rows and allowing transitions out.
+- **Waves 1–6 Production Readiness Remediation (`security_headers.py`, `backup_routes.py`, `backup_service.py`, `CrmLeadsPage.tsx`, `ecosystemSession.ts`, `cargo_overview/routes.py`, `financial_planning/routes.py`):**
+  - `SecurityHeadersMiddleware` emits `Content-Security-Policy` (allowing `blob:` `media-src`/`img-src`, `frame-ancestors 'none'`, `object-src 'none'`) and HTTPS `Strict-Transport-Security`.
+  - `/api/v1/system/backups` (`GET`, `POST`, `GET /{filename}`) enforces `system.view` / `system.manage`, off-event-loop `asyncio.to_thread` dump execution, 30-day retention, and path-traversal blocking.
+  - `CrmLeadsPage.tsx` renders a single `+ Add Lead` CTA and closes the Create Lead modal on `Escape`.
+  - Read-only `report.view` / `purchase.view` callers are rejected (`403`) on Financial Planning & Cargo Overview write routes.
+- **Normalized Phone Login, Central Fallback & Provisioning Sync (`app/users/{phone,repository,service}.py`, `internal_users.py`, `Login.tsx`, `test_phone_login_and_provision.py`):**
+  - `UserRepository.get_by_identifier` and `phone_exists` normalize whitespace/punctuation (`app/users/phone.py`) so users can sign in with formatted (`+91 9876543210`), compact (`+919876543210`), or local 10-digit (`9876543210`) phone numbers.
+  - `POST /api/v1/internal/users/provision` persists `phone` synced from `ERP_Main` onto both new and existing local users (collision-checked via `phone_exists`), and `Login.tsx` forwards phone identifiers without `@example.com` mangling if central fallback executes.
+- **Direct Sign-In Central Cookie Binding, Single-Flight Verification & Forced Sign-Out Reason (`auth/{routes,schemas}.py`, `types/index.ts`, `Login.tsx`, `ecosystemSession.ts`, `api.ts`, `test_session_scoped_tokens.py`, `centralSessionBinding.test.ts`):**
+  - `POST /api/v1/auth/login` attaches `central_exchange_code` and `central_email` to `TokenResponse` whenever `open_central_session()` returns a matching central session (`null` for local sessions).
+  - `Login.tsx` calls `bindCentralSessionWithExchangeCode()` -> `ERP_Main POST /global/ecosystem-session/exchange` with `{ session_id, email, exchange_code, bind_only: true }` (`credentials: "include"`, never sending a password) to bind the HttpOnly `ihm_eco_sid` cookie even when ERP_Main's password differs from `Inhyma_ERP`'s, falling back to `establishCentralEcosystemSession()` only if binding fails (`null`).
+  - `verifyCentralEcosystemSession()` deduplicates concurrent checks per `session_id` via `inflightVerify` so simultaneous callers share one network request.
+  - `rememberSignOutReason()` (`api.ts`) stores the server's `401` sign-out reason into `sessionStorage["ihm_login_notice"]` (preserving the first notice and mapping generic token-expiry messages to `"Your session has expired. Please sign in again."`) before `handleSessionExpired()` redirects to `/login`.
+- **Multi-Credential `ERP_Main` Fallback, `EcosystemSessionRejected` Diagnostics & 1-Year Refresh Token (`erp_main_client.py`, `auth/routes.py`, `config.py`, `ssoBridge.ts`, `scripts/check_service_credentials.py`):**
+  - `send_to_erp_main()` tries `ERP_MAIN_SERVICE_CREDENTIAL`, `ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS`, and `FEDERATION_SERVICE_CREDENTIAL` in order on `401` and caches the accepted credential.
+  - Explicit `ERP_Main` refusal (`EcosystemSessionRejected`) returns `401` with the diagnostic reason on `POST /auth/sso-handover`; `ssoBridge.ts` surfaces the notice once without retrying and preserves the central session cookie.
+  - `REFRESH_TOKEN_EXPIRE_DAYS` defaults to `365` (`1–365` days) while access tokens stay `30` minutes (`1–120`).
+
+### QA Verification Test Cases
+- [ ] **TC-TASK-HIST-01 (Task & Recurring Assignee History & Authorization):** Reassign a task and a recurring schedule -> verify unauthorized users receive `403`, authorized reassignment records an immutable row in `task_assignment_history`, and the previous assignee retains read-only sanitized history visibility.
+- [ ] **TC-TASK-HOLD-01 (Kanban Shared `PutTaskOnHoldModal`):** Drag a Kanban card into **On Hold** -> verify `PutTaskOnHoldModal` opens with task title context, blocks empty reason inline, submits once with optional `hold_until` date, and shows retryable inline error on API failure.
+- [ ] **TC-TASK-RET-01 (`Pending Approval` Retirement):** Verify `Pending Approval` is absent from active creation/Kanban/bulk selectors and rejected by backend creation/transition endpoints, while historical `PENDING_APPROVAL` rows can still transition cleanly to `In Review` / `Completed`.
+- [ ] **TC-SEC-W1-01 (Security Headers, Backups & CRM Single CTA):** Verify `/health` returns `Content-Security-Policy` (plus `Strict-Transport-Security` over `X-Forwarded-Proto: https`), `/api/v1/system/backups` rejects unauthorized users and path-traversal filenames (`..`), and `/crm/leads` renders a single `+ Add Lead` CTA with `Escape` modal dismissal.
+- [ ] **TC-SSO-CRED-01 (Multi-Credential Fallback & `EcosystemSessionRejected`):** Verify `send_to_erp_main()` falls back to `_PREVIOUS`/`FEDERATION_SERVICE_CREDENTIAL` when the primary credential returns `401`; verify when ERP_Main refuses all credentials, `POST /auth/sso-handover` returns `401` with the exact refusal reason, `ssoBridge.ts` shows it once without retrying and keeps the central ecosystem cookie, and refresh tokens issue with 365-day retention (`REFRESH_TOKEN_EXPIRE_DAYS=365`).
+- [ ] **TC-SSO-BIND-01 (Direct Login `central_exchange_code` Cookie Binding, Single-Flight Verify & Sign-Out Notice):** Sign in directly on `/login` with an active central session -> verify `POST /api/v1/auth/login` returns `central_exchange_code` and `central_email` (`null` on local fallback), `Login.tsx` posts `{ session_id, email, exchange_code, bind_only: true }` to `ERP_Main /exchange` without sending a password and binds the ecosystem cookie; verify concurrent `verifyCentralEcosystemSession(sid)` calls share a single HTTP request; verify a `401` API response persists the server's sign-out reason once into `sessionStorage["ihm_login_notice"]` for display on `/login`.
+- [ ] **TC-PHONE-01 (Normalized Phone + Password Login & `ERP_Main` Phone Sync Provisioning):** Provision or re-provision a user via `ERP_Main` with `phone: "+91 9876543210"` -> verify `POST /api/v1/internal/users/provision` saves `phone` on both new and existing users without overwriting with conflicting numbers, and verify `POST /api/v1/auth/login` authenticates successfully using `+91 9876543210`, `+919876543210`, or `9876543210`.
+- [ ] **TC-HRMS-LOC-01 (Location-Based HRMS Visibility, `hrms.assets.own_view` & `crm.leads.{create,update}`, Migration `z9z6f7a8b9c0`):** Configure `allowed_hrms_modules` on an HRMS Setup Location -> verify `ProfileResponse` (`hrms_effective_modules`, `hrms_assigned_location_ids`) restricts employee HRMS access accordingly while `NULL` preserves legacy unrestricted locations, `hrms.assets.own_view` permits own-asset view only, and `crm.leads.create` / `crm.leads.update` gate CRM lead mutations cleanly.
+
+---
+*End of Master Features & Testing Specification Manual. Maintained for Inhyma Solutions Enterprise ERP. Last updated: December 16, 2026 (Financial Planning Report Combined INR/USD FX KPI Conversion via `get_usd_to_inr_rate()` & `fp-fx-rate-badge` [`financial_planning/{schemas,service,routes}.py`, `FinancialPlanningReportPage.tsx`, `test_financial_planning.py`, `NewReportModules.test.tsx`]; Single-Plus `ADD NEW` Fix on `AgentsPage.tsx` & `IndustrialZonesPage.tsx` [`e8b95c3`]; HRMS & CRM Permission Redesign + Simplified Feed/Enterprise Tasks Access [`548d603`, `503` unique active permissions, `hrms.*.own_view`, `EXCESSIVE_DEFAULT_USER_HRMS_CODES` guard, `is_active_configured_salesperson` / `allowActiveSalesperson`, `require_task_action`, `feed`/`task` RBAC guidance banners]; Users/Positions/Departments Streamlining, Reporting Retirement & Uniform 8-Perm Settings Masters [`5a5ce30`, `96b93b7`, Migrations `d3d4e5f6a7b8`–`cc33dd44ee55`]; Location-Based HRMS Visibility [Migration `z9z6f7a8b9c0`], `crm.leads.{create,update}`, `hrms.assets.own_view`, `createMasterBatchFetcher` & 6-Page Mobile Overflow Fixes; Normalized Phone + Password Login, Central Fallback & `ERP_Main` Provisioning Phone Sync [`app/users/{phone,repository,service}.py`, `internal_users.py`, `Login.tsx`, `test_phone_login_and_provision.py`]; Direct Sign-In `central_exchange_code` / `bind_only` Central Cookie Binding, Single-Flight `verifyCentralEcosystemSession()` Deduplication & `rememberSignOutReason()` Forced Sign-Out Notice [`auth/routes.py`, `auth/schemas.py`, `Login.tsx`, `ecosystemSession.ts`, `api.ts`, `test_session_scoped_tokens.py`, `centralSessionBinding.test.ts`]; Multi-Credential `ERP_Main` Fallback, `EcosystemSessionRejected` Diagnostics & 1-Year Refresh Token [`erp_main_client.py`, `auth/routes.py`, `config.py`, `ssoBridge.ts`, `scripts/check_service_credentials.py`]; Cargo Overview 9-Permission RBAC & `cargo_overview.export` [Migration `c2c3d4e5f6a7`]; Financial Planning Report 7-Permission RBAC with `View` Defaulting to Pending & `.cleared.view` Gating Cleared [Migrations `a0a1b2c3d4e5`, `b1b2c3d4e5f6`]; Feed Private Voice Notes & File Attachments [Migration `z9z5e6f7a8b9`, `media_validation.py`, `VoiceNoteRecorder.tsx`, `FeedMediaGallery.tsx`]; Enterprise Tasks Assignment History [Migration `z9z4d5e6f7a8`], Shared `PutTaskOnHoldModal` & `Pending Approval` Retirement; Waves 1–6 Production Readiness Remediation [CSP/HSTS, `/system/backups`, Single CRM CTA, `#sso_handover` Hash]; Instant Eager Route Rendering & Zero-401 Ecosystem Session Cache; Deleted Orders 4-Permission, General Reports 4-Permission, Stock Transactions 3-Permission & Re-Order 3-Permission Granular RBAC [Migrations `z9w1a2b3c4d5`–`z9y3c4d5e6f7`]; Suppliers 10-Permission & Import Purchase 16-Permission Granular RBAC [Migrations `z9u9e0f1a2b3`, `z9v0f1a2b3c4`]; Local Purchase 10-Permission Granular RBAC [Migration `z9t8d9e0f1a2`] & Discount Payments 6-Permission Isolated RBAC).*
+
+## 84. MOBILE APP SUPPORT (`app/mobile`) — Bootstrap, Devices & Push
+
+**Scope:** server side of the Flutter app (`../Mobile_App`). No web UI changes.
+
+| # | Test | Expected |
+| --- | --- | --- |
+| 1 | `GET /api/v1/mobile/bootstrap` with a valid token | 200; `profile` equals `/auth/profile` data; `permissions` sorted; `branding.company_name`; `erp.key` = this ERP; `app_version.min_supported/latest` from env |
+| 2 | Same without token | 401 |
+| 3 | `POST /api/v1/mobile/devices` twice with the same `device_id` | Same `id` both times; second call updates `app_version`; one row only |
+| 4 | `GET /api/v1/mobile/devices` | Own rows only; current phone `is_current=true`; no `push_token` field in the response |
+| 5 | User B registers the same `device_id` / `push_token` after user A | User A's row loses its push token; user B's row has it |
+| 6 | `DELETE /api/v1/mobile/devices/{id}` on another user's device | 404 |
+| 7 | `DELETE` on own device | 200; `revoked_at` set; that phone's API calls now return 401 (session revoked); other logins of the user keep working |
+| 8 | Push disabled (default) | No calls to Firebase; `push_enabled=false` in bootstrap |
+| 9 | Push enabled + valid service account, create a notification (e.g. assign a task) | Phone receives it after the business transaction commits; nothing is sent if the transaction rolls back |
+| 10 | Firebase answers 404 / UNREGISTERED for a token | That device's `push_token` becomes NULL |
+| 11 | Migration `m0b1l2e3d4v5` upgrade twice, downgrade, upgrade | Idempotent; table dropped / re-created cleanly |
+
+Automated: `pytest tests/test_mobile_app.py` (8 tests).
+
+## 85. SERVER-SIDE SALES PDFs — Sales Order, Warehouse Copy, Gate Pass, Proforma
+
+| # | Test | Expected |
+| --- | --- | --- |
+| 1 | `GET /sales/orders/{id}/pdf` as a user with `saleorder.download` | PDF opens: company header, Details / Bill To / Delivery, items with HSN, qty, price, tax, total, subtotal / tax / charges / discount / total, terms, bank details, Approved by / Received by |
+| 2 | Same with `?copy=warehouse` | "Warehouse Copy" title, no prices, total quantity, dispatch remarks, Packed By / Driver / Consignee boxes |
+| 3 | `GET /sales/orders/{id}/gatepass/pdf` on an order with a gate pass | Outward Gate Pass with gatepass no/date, invoice, warehouse, handled by, party & shipping, transport, goods + serial numbers, total dispatch quantity, instructions, signature boxes |
+| 4 | Gate pass for an order without a gate pass | 400 "This order has no gate pass yet." |
+| 5 | User with only `saleorder.view` requests the customer copy | 403 |
+| 6 | User whose warehouse scope excludes the order | 404 (same as the detail endpoint) |
+| 7 | `GET /proforma-invoice/{id}/pdf` with `proforma.download` | Proforma Invoice PDF with items, totals, terms, bank details |
+| 8 | Mobile app: open an order / PI and tap the PDF buttons | The same documents open in the phone's PDF viewer and can be shared |
+
+Automated: `pytest tests/test_sales_pdf_documents.py` (6 tests).

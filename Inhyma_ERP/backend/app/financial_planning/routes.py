@@ -16,30 +16,52 @@ from app.financial_planning.schemas import (
     FinancialPlanningPaymentRecord,
     FinancialPlanningTermsUpdate,
 )
-from app.financial_planning.service import FinancialPlanningService
+from app.financial_planning.service import FinancialPlanningService, compute_financial_planning_kpis
 from app.rbac.dependencies import require_any_permission
 
 router = APIRouter(prefix="/financial-planning", tags=["Reports - Financial Planning"])
 
-_VIEW_PERMS = (
-    "report.view",
+_LEGACY_READ_PERMS = (
     "purchase.view",
+    "importpurchase.view",
+    "importpurchase.manage",
+    "localpurchase.view",
+    "localpurchase.manage",
     "saleorder.view",
     "saleorder.accounts",
     "saleorder.approve",
+    "saleorder.manage",
 )
 
-_WRITE_PERMS = (
-    "report.view",
-    "purchase.view",
+_VIEW_PERMS = (
+    "financial_planning.view",
+    "financial_planning.cleared.view",
+    "financial_planning.manage",
+    *_LEGACY_READ_PERMS,
+)
+
+_LEGACY_WRITE_PERMS = (
     "purchase.create",
     "purchase.update",
     "localpurchase.update",
+    "localpurchase.manage",
     "importpurchase.update",
+    "importpurchase.manage",
     "saleorder.accounts",
     "saleorder.update",
     "saleorder.approve",
 )
+
+_UPLOAD_PERMS = (
+    "financial_planning.update_terms",
+    "financial_planning.record_payment",
+    "financial_planning.attach_invoice",
+    "financial_planning.manage",
+    *_LEGACY_WRITE_PERMS,
+)
+_TERMS_PERMS = ("financial_planning.update_terms", "financial_planning.manage", *_LEGACY_WRITE_PERMS)
+_PAYMENT_PERMS = ("financial_planning.record_payment", "financial_planning.manage", *_LEGACY_WRITE_PERMS)
+_ATTACH_PERMS = ("financial_planning.attach_invoice", "financial_planning.manage", *_LEGACY_WRITE_PERMS)
 
 
 def _rid(request: Request) -> str:
@@ -65,9 +87,30 @@ def get_financial_planning_service(
 async def list_financial_planning_report(
     request: Request,
     service: FinancialPlanningService = Depends(get_financial_planning_service),
-    _current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_VIEW_PERMS)),
 ) -> dict[str, Any]:
     data = await service.list_report()
+    perms = set(current_user.permissions or ())
+    is_admin_or_legacy = (
+        getattr(current_user, "is_super_admin", False)
+        or "*" in perms
+        or "financial_planning.manage" in perms
+        or any(p in perms for p in _LEGACY_READ_PERMS)
+    )
+    if not is_admin_or_legacy:
+        can_pending = "financial_planning.view" in perms
+        can_cleared = "financial_planning.cleared.view" in perms
+        all_items = data.get("items", [])
+        visible_items = [
+            row
+            for row in all_items
+            if (row.get("status") == "Cleared" and can_cleared)
+            or (row.get("status") != "Cleared" and can_pending)
+        ]
+        if len(visible_items) != len(all_items):
+            data["items"] = visible_items
+            rate = float(data.get("usd_to_inr_rate") or 85.0)
+            data["kpis"] = compute_financial_planning_kpis(visible_items, rate).model_dump(mode="json")
     return build_success_response(data=data, request_id=_rid(request))
 
 
@@ -75,7 +118,7 @@ async def list_financial_planning_report(
 async def upload_financial_planning_file(
     request: Request,
     file: UploadFile = File(...),
-    _current_user: CurrentUser = Depends(require_any_permission(*_WRITE_PERMS)),
+    _current_user: CurrentUser = Depends(require_any_permission(*_UPLOAD_PERMS)),
 ) -> dict[str, Any]:
     content = await file.read()
     original_name = file.filename or "attachment.pdf"
@@ -105,7 +148,7 @@ async def update_entry_terms(
     payload: FinancialPlanningTermsUpdate,
     request: Request,
     service: FinancialPlanningService = Depends(get_financial_planning_service),
-    current_user: CurrentUser = Depends(require_any_permission(*_WRITE_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_TERMS_PERMS)),
 ) -> dict[str, Any]:
     record = await service.update_terms(entry_key, payload, actor_name=_actor_name(current_user))
     return build_success_response(
@@ -124,7 +167,7 @@ async def record_entry_payment(
     payload: FinancialPlanningPaymentRecord,
     request: Request,
     service: FinancialPlanningService = Depends(get_financial_planning_service),
-    current_user: CurrentUser = Depends(require_any_permission(*_WRITE_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_PAYMENT_PERMS)),
 ) -> dict[str, Any]:
     record = await service.record_payment(entry_key, payload, actor_name=_actor_name(current_user))
     return build_success_response(
@@ -143,7 +186,7 @@ async def update_entry_attachment(
     payload: FinancialPlanningAttachmentUpdate,
     request: Request,
     service: FinancialPlanningService = Depends(get_financial_planning_service),
-    current_user: CurrentUser = Depends(require_any_permission(*_WRITE_PERMS)),
+    current_user: CurrentUser = Depends(require_any_permission(*_ATTACH_PERMS)),
 ) -> dict[str, Any]:
     record = await service.update_attachment(entry_key, payload, actor_name=_actor_name(current_user))
     return build_success_response(

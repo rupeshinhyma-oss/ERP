@@ -64,9 +64,23 @@ async def push_password_to_memberships(
             continue
         try:
             adapter = get_adapter_registry().get_adapter(erp)
-            res = await adapter.provision_local_user(
-                erp, email=user.primary_email, display_name=user.display_name, password=new_password
-            )
+            kwargs: dict[str, Any] = {
+                "email": user.primary_email,
+                "display_name": user.display_name,
+                "password": new_password,
+            }
+            if user.phone:
+                import inspect
+
+                try:
+                    sig = inspect.signature(adapter.provision_local_user)
+                    if "phone" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        kwargs["phone"] = user.phone
+                except Exception:
+                    pass
+            res = await adapter.provision_local_user(erp, **kwargs)
             (result["synced"] if res is not None else result["failed"]).append(erp.key)
         except Exception:
             logger.warning("Password push to ERP %s failed; sign-in falls back to a central check.", erp.key)
@@ -74,13 +88,27 @@ async def push_password_to_memberships(
     return result
 
 
+_SENSITIVE_METADATA_KEYS = frozenset({"default_password", "password", "password_hash", "plain_password", "raw_password"})
+
+
+def strip_sensitive_metadata(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return a copy of metadata with all plaintext password fields removed."""
+    if not metadata:
+        return None
+    cleaned = {k: v for k, v in metadata.items() if str(k).lower() not in _SENSITIVE_METADATA_KEYS}
+    return cleaned or None
+
+
 def store_central_password(db_user: GlobalUser, credential: GlobalUserCredential | None, new_password: str, db: AsyncSession):
-    """Record the person's password centrally (metadata is what provisioning reads) -- no I/O, caller flushes."""
-    db_user.metadata_json = {**(db_user.metadata_json or {}), "default_password": new_password}
+    """Record the person's password centrally with Argon2id hashing in credentials table -- never store plaintext in metadata_json."""
+    from app.global_auth.security import hash_password as hash_global_password
+
+    db_user.metadata_json = strip_sensitive_metadata(db_user.metadata_json)
+    hashed = hash_global_password(new_password)
     if credential is None:
-        db.add(GlobalUserCredential(global_user_id=db_user.id, password_hash=new_password, must_change_password=False))
+        db.add(GlobalUserCredential(global_user_id=db_user.id, password_hash=hashed, must_change_password=False))
     else:
-        credential.password_hash = new_password
+        credential.password_hash = hashed
         credential.must_change_password = False
 
 
@@ -90,13 +118,34 @@ class PasswordSyncRequest(BaseModel):
 
 
 def _verify_erp_caller(authorization: str | None, erp_key: str | None) -> str:
-    """Authenticate an ERP with the shared per-ERP service credential (same secret ERP_Main uses toward it)."""
+    """
+    Authenticate an ERP by its service credential.
+
+    Any credential configured for that ERP is accepted (its own credential, the _PREVIOUS one during a rotation, or
+    the shared fallback when it has none of its own) -- see `Settings.get_accepted_service_credentials_for_erp`.
+    Every candidate is compared in constant time, and the error says which kind of problem it is.
+    """
     key = (erp_key or "").strip().lower()
-    expected = settings.get_service_credential_for_erp(key) if key else ""
     presented = (authorization or "")
     presented = presented[7:].strip() if presented.lower().startswith("bearer ") else ""
-    if not key or not expected or not presented or not hmac.compare_digest(presented.encode(), expected.encode()):
-        raise UnauthorizedException("Invalid service credential.")
+    if not key:
+        raise UnauthorizedException("Invalid service credential: the X-ERP-Key header is missing.")
+    accepted = settings.get_accepted_service_credentials_for_erp(key)
+    if not accepted:
+        raise UnauthorizedException(
+            f"Invalid service credential: ERP_Main has no credential configured for ERP '{key}'."
+        )
+    if not presented:
+        raise UnauthorizedException("Invalid service credential: no bearer credential was sent.")
+    matched = False
+    for candidate in accepted:
+        # No early exit: the time taken does not reveal which (if any) candidate matched.
+        matched = hmac.compare_digest(presented.encode(), candidate.encode()) or matched
+    if not matched:
+        raise UnauthorizedException(
+            f"Invalid service credential: the credential sent by ERP '{key}' does not match any credential "
+            f"ERP_Main has for it."
+        )
     return key
 
 
@@ -119,7 +168,9 @@ async def sync_password_from_erp(
     store_central_password(user, credential, payload.new_password, db)
     admin = await db.scalar(select(PlatformAdmin).where(func.lower(PlatformAdmin.email) == email))
     if admin is not None:
-        admin.password_hash = payload.new_password
+        from app.platform_auth.security import hash_password as hash_platform_password
+
+        admin.password_hash = hash_platform_password(payload.new_password)
     await db.flush()
     await db.commit()  # persist before any network fan-out
 

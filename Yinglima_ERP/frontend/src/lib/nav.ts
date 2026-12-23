@@ -14,6 +14,7 @@ export interface NavSubItem {
   path: string;
   icon?: IconKey;
   permission?: string;
+  anyPermissions?: string[];
   superAdminOnly?: boolean;
 }
 
@@ -23,6 +24,7 @@ export interface NavItem {
   path?: string;
   icon: IconKey;
   permission?: string;
+  anyPermissions?: string[];
   superAdminOnly?: boolean;
   children?: NavSubItem[];
 }
@@ -50,9 +52,21 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "INVENTORY",
     items: [
       { key: "masters-products", label: "Product Master", path: "/masters/products", icon: "box", permission: "product.view" },
-      { key: "product-prices", label: "Product Prices", path: "/inventory/product-prices", icon: "coins", permission: "product_price.view" },
-      { key: "product-gallery", label: "Product Gallery", path: "/product-gallery", icon: "image", permission: "productgallery.view" },
-      { key: "stock-movement", label: "Stock Movement", path: "/inventory/stock-movements", icon: "stockMovement", permission: "stock_movement.view" },
+      { key: "product-prices", label: "Product Prices", path: "/inventory/product-prices", icon: "tag", permission: "product_price.view" },
+      {
+        key: "product-gallery",
+        label: "Product Gallery",
+        path: "/product-gallery",
+        icon: "image",
+        anyPermissions: ["productgallery.products.view", "productgallery.suppliers.view", "productgallery.quotations.view"],
+      },
+      {
+        key: "stock-movement",
+        label: "Stock Movement",
+        path: "/inventory/stock-movements",
+        icon: "stockMovement",
+        anyPermissions: ["stock_movement.inward.view", "stock_movement.outward.view", "stock_movement.ledger.view"],
+      },
     ],
   },
   {
@@ -77,9 +91,9 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "FINANCE",
     items: [
-      { key: "finance-report", label: "Financial Report", path: "/finance/report", icon: "coins" },
-      { key: "consignment-overview", label: "Consignment Overview", path: "/finance/consignment-overview", icon: "fileText" },
-      { key: "vat-return", label: "VAT Return", path: "/finance/vat-return", icon: "coins" },
+      { key: "finance-report", label: "Financial Report", path: "/finance/report", icon: "barChart", permission: "finance_report.view" },
+      { key: "consignment-overview", label: "Consignment Overview", path: "/finance/consignment-overview", icon: "clipboardList", permission: "consignment_overview.view" },
+      { key: "vat-return", label: "VAT Return", path: "/finance/vat-return", icon: "receipt", permission: "vat_return.view" },
     ],
   },
   {
@@ -110,7 +124,8 @@ export const NAV_SECTIONS: NavSection[] = [
           { key: "masters-supplier-types", label: "Supplier Types", path: "/masters/supplier-types", permission: "suppliertype.view" },
           { key: "masters-buyer-types", label: "Buyer Types", path: "/masters/buyer-types", permission: "buyertype.view" },
           { key: "masters-company-list", label: "Organization List", path: "/masters/company-list", permission: "organizationlist.view" },
-          { key: "masters-warehouses", label: "Warehouses", path: "/masters/warehouses", permission: "product.view" },
+          { key: "masters-payment-modes", label: "Payment Modes", path: "/masters/payment-modes", permission: "payment_mode.view" },
+          { key: "masters-warehouses", label: "Warehouses", path: "/masters/warehouses", permission: "warehouse.view" },
         ],
       },
       { key: "notification-settings", label: "Notification Rules", path: "/notification-settings", icon: "bell", permission: "notification_settings.view" },

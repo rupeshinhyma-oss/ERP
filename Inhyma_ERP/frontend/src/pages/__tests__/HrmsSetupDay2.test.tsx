@@ -17,6 +17,25 @@ vi.mock("@/components/AppShell", () => ({
   ),
 }));
 
+// Mock useAuth as authorized HRMS Setup Admin for Setup CRUD tests
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<any>();
+  return {
+    ...actual,
+    useAuth: () => ({
+      profile: {
+        id: "admin-1",
+        username: "admin",
+        role: "ADMIN",
+        display_name: "Admin User",
+        permissions: ["hrms.setup", "hrms.setup.manage", "hrms.leave.configure", "hrms.expenses.configure", "hrms.attendance.configure"],
+      },
+      isSuperAdmin: true,
+      hasPermission: (_perm?: string) => true,
+    }),
+  };
+});
+
 // Mock API layer
 vi.mock("@/lib/api", () => ({
   apiGet: vi.fn(),

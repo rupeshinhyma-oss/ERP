@@ -25,10 +25,13 @@ from app.auth.service import CurrentUser
 from app.core.exception_handlers import register_exception_handlers
 from app.database.base import Base
 from app.database.session import get_db_session
+from app.inventory.models import ProductStock
 from app.masters.option_lists.models import OptionList
-from app.masters.products.models import Product
+from app.masters.products.models import Product, ProductDimensionRow
+from app.masters.taxes.models import Tax
 from app.masters.uom.models import UnitOfMeasurement
-from app.sales.models import ProformaInvoice, ProformaInvoiceLineItem
+from app.masters.warehouses.models import Warehouse
+from app.sales.models import ProformaInvoice, ProformaInvoiceLineItem, SaleOrder, SaleOrderItem
 from app.sales.routes import router as sales_router
 
 def _import_all_models() -> None:
@@ -44,12 +47,36 @@ VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 TABLES = [
     ProformaInvoice.__table__,
     ProformaInvoiceLineItem.__table__,
+    SaleOrder.__table__,
+    SaleOrderItem.__table__,
+    Warehouse.__table__,
+    Tax.__table__,
+    ProductStock.__table__,
     OptionList.__table__,
     Product.__table__,
+    ProductDimensionRow.__table__,
     UnitOfMeasurement.__table__,
 ]
 
-NORMAL = CurrentUser(id=uuid.uuid4(), username="marketing")
+NORMAL = CurrentUser(
+    id=uuid.uuid4(),
+    username="marketing",
+    permissions={
+        "proforma.view",
+        "proforma.pending.view",
+        "proforma.admin_approved.view",
+        "proforma.confirmed.view",
+        "proforma.cancelled.view",
+        "proforma.create",
+        "proforma.action.view",
+        "proforma.download",
+        "proforma.details.view",
+        "proforma.update",
+        "proforma.confirm",
+        "proforma.cancel",
+        "proforma.delete",
+    },
+)
 ADMIN = CurrentUser(id=uuid.uuid4(), username="boss", is_super_admin=True)
 
 
@@ -69,7 +96,54 @@ async def factory():
     async with engine.begin() as conn:
         await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=TABLES))
         await conn.run_sync(_run_migration, "k1a2b3c4d5e8_seed_proforma_rules.py")
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sf = async_sessionmaker(engine, expire_on_commit=False)
+    async with sf() as seed_s:
+        seed_s.add(Warehouse(name="Mumbai", address="Mumbai Hub", billing_company="Inhyma"))
+        cat_id, uom_id = uuid.uuid4(), uuid.uuid4()
+        seed_s.add(
+            Product(
+                product_name="Band Sealer",
+                product_name_tally="Band Sealer",
+                product_code="BS-1",
+                category_id=cat_id,
+                uom_id=uom_id,
+            )
+        )
+        seed_s.add(
+            Product(
+                product_name="Y",
+                product_name_tally="Y",
+                product_code="Y-1",
+                category_id=cat_id,
+                uom_id=uom_id,
+            )
+        )
+        seed_s.add(
+            ProductStock(
+                product_name_tally="Band Sealer",
+                product_code="BS-1",
+                category="Machines",
+                uom="NOS",
+                mumbai=100.0,
+                ahmedabad=100.0,
+                indore=100.0,
+                total_qty=300.0,
+            )
+        )
+        seed_s.add(
+            ProductStock(
+                product_name_tally="Y",
+                product_code="Y-1",
+                category="Machines",
+                uom="NOS",
+                mumbai=100.0,
+                ahmedabad=100.0,
+                indore=100.0,
+                total_qty=300.0,
+            )
+        )
+        await seed_s.commit()
+    yield sf
     await engine.dispose()
 
 
@@ -368,3 +442,78 @@ async def test_company_lookup_returns_address_city_and_state_for_prefill():
     assert res.status_code == 200, res.text
     row = res.json()["data"][0]
     assert (row["address"], row["pincode"], row["city_name"], row["state_name"]) == ("12 MG Road", "411001", "Pune", "Maharashtra")
+
+
+@pytest.mark.asyncio
+async def test_proforma_granular_rbac_permissions(factory):
+    from scripts.seed import BOOTSTRAP_PERMISSIONS
+
+    seeded_proforma_codes = {row[0] for row in BOOTSTRAP_PERMISSIONS if row[1] == "proforma"}
+    assert seeded_proforma_codes == {
+        "proforma.view",
+        "proforma.pending.view",
+        "proforma.admin_approved.view",
+        "proforma.confirmed.view",
+        "proforma.cancelled.view",
+        "proforma.create",
+        "proforma.action.view",
+        "proforma.download",
+        "proforma.details.view",
+        "proforma.update",
+        "proforma.approve",
+        "proforma.confirm",
+        "proforma.cancel",
+        "proforma.delete",
+        "proforma.manage",
+    }
+
+    async with _client(factory, ADMIN) as admin:
+        pi_pending = await _create(admin)
+        pi_approved = await _create(admin)
+        await admin.patch(f"/proforma-invoice/{pi_approved['id']}/status", json={"status": "admin_approved"})
+
+    # 1. Zero proforma permissions -> 403 on all routes
+    zero = CurrentUser(id=uuid.uuid4(), username="zero", permissions=set())
+    async with _client(factory, zero) as c:
+        assert (await c.get("/proforma-invoice/list")).status_code == 403
+        assert (await c.get(f"/proforma-invoice/{pi_pending['id']}")).status_code == 403
+        assert (await c.post("/proforma-invoice", json=_payload())).status_code == 403
+        assert (await c.patch(f"/proforma-invoice/{pi_pending['id']}", json={"remark": "x"})).status_code == 403
+        assert (await c.patch(f"/proforma-invoice/{pi_pending['id']}/status", json={"status": "cancelled", "reason": "x"})).status_code == 403
+        assert (await c.delete(f"/proforma-invoice/{pi_pending['id']}")).status_code == 403
+
+    # 2. Stage view isolation (only pending.view sees pending, 403 on ?status=confirmed)
+    pending_viewer = CurrentUser(id=uuid.uuid4(), username="pview", permissions={"proforma.pending.view"})
+    async with _client(factory, pending_viewer) as c:
+        res_all = await c.get("/proforma-invoice/list")
+        assert res_all.status_code == 200
+        data_all = res_all.json()["data"]
+        assert {i["id"] for i in data_all["items"]} == {pi_pending["id"]}
+        assert data_all["tab_counts"]["pending"]["count"] == 1
+        assert data_all["tab_counts"]["admin_approved"]["count"] == 0
+        assert (await c.get("/proforma-invoice/list", params={"status": "confirmed"})).status_code == 403
+        assert (await c.get(f"/proforma-invoice/{pi_pending['id']}")).status_code == 200
+        assert (await c.get(f"/proforma-invoice/{pi_approved['id']}")).status_code == 403
+
+    # 3. proforma.download can fetch single proforma PDF data without list permissions
+    downloader = CurrentUser(id=uuid.uuid4(), username="dl", permissions={"proforma.download"})
+    async with _client(factory, downloader) as c:
+        assert (await c.get(f"/proforma-invoice/{pi_approved['id']}")).status_code == 200
+        assert (await c.get("/proforma-invoice/list")).status_code == 403
+
+    # 4. Stage actions isolated: confirm cannot approve/cancel; cancel cannot confirm
+    confirmer = CurrentUser(id=uuid.uuid4(), username="conf", permissions={"proforma.confirm"})
+    async with _client(factory, confirmer) as c:
+        assert (await c.patch(f"/proforma-invoice/{pi_pending['id']}/status", json={"status": "admin_approved"})).status_code == 403
+        assert (await c.patch(f"/proforma-invoice/{pi_approved['id']}/status", json={"status": "cancelled", "reason": "no"})).status_code == 403
+        assert (await c.patch(f"/proforma-invoice/{pi_approved['id']}/status", json={"status": "confirmed"})).status_code == 200
+
+    # 5. proforma.manage grants full access across view, create, update (including admin_approved), approve, confirm, cancel, delete
+    mgr = CurrentUser(id=uuid.uuid4(), username="mgr", permissions={"proforma.manage"})
+    async with _client(factory, mgr) as c:
+        assert (await c.get("/proforma-invoice/list", params={"status": "confirmed"})).status_code == 200
+        created = await _create(c)
+        assert (await c.patch(f"/proforma-invoice/{created['id']}/status", json={"status": "admin_approved"})).status_code == 200
+        assert (await c.patch(f"/proforma-invoice/{created['id']}", json={"remark": "mgr edit"})).status_code == 200
+        assert (await c.patch(f"/proforma-invoice/{created['id']}/status", json={"status": "cancelled", "reason": "done"})).status_code == 200
+        assert (await c.delete(f"/proforma-invoice/{created['id']}")).status_code == 200

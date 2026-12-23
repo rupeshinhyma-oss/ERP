@@ -471,14 +471,22 @@ async def download_export(
     user_id = None
     auth_header = request.headers.get("authorization")
     if auth_header and auth_header.startswith("Bearer "):
+        raw_token = auth_header.split(" ", 1)[1].strip()
         try:
-            from app.platform_authz.security import decode_platform_token
-            decoded = decode_platform_token(auth_header.split(" ")[1])
+            from app.platform_auth.security import decode_platform_access_token
+            decoded = decode_platform_access_token(raw_token)
             sub = decoded.get("sub")
             if sub:
-                user_id = uuid.UUID(sub)
+                user_id = uuid.UUID(str(sub))
         except Exception:
-            pass
+            try:
+                from app.global_auth.security import decode_global_access_token
+                decoded = decode_global_access_token(raw_token)
+                sub = decoded.get("sub")
+                if sub:
+                    user_id = uuid.UUID(str(sub))
+            except Exception:
+                pass
 
     file_path, content_type, filename = await service.resolve_export_download(
         job_id=job_id, download_token=token, user_id=user_id
@@ -509,7 +517,7 @@ async def cleanup_expired_exports(
 @router.get("/dashboard", summary="Platform dashboard summary")
 async def get_dashboard(
     request: Request,
-    principal: AuthorizedPrincipal = Depends(require_authenticated_principal),
+    principal: AuthorizedPrincipal = Depends(require_platform_permission("platform.audit.view")),
     service: DashboardService = Depends(get_dashboard_service),
 ) -> dict:
     dashboard = await service.get_dashboard()
@@ -520,7 +528,7 @@ async def get_dashboard(
 async def get_erp_health(
     request: Request,
     erp_id: uuid.UUID,
-    principal: AuthorizedPrincipal = Depends(require_authenticated_principal),
+    principal: AuthorizedPrincipal = Depends(require_platform_permission("platform.audit.view", erp_scope_param="erp_id")),
     service: DashboardService = Depends(get_dashboard_service),
 ) -> dict:
     erp = await service.erp_instance_repository.get_by_id(erp_id)
@@ -533,7 +541,7 @@ async def get_erp_health(
 @router.get("/health/subsystems", summary="Subsystem health status across control plane")
 async def get_subsystems_health(
     request: Request,
-    principal: AuthorizedPrincipal = Depends(require_authenticated_principal),
+    principal: AuthorizedPrincipal = Depends(require_platform_permission("platform.audit.view")),
     service: HealthService = Depends(get_health_service),
 ) -> dict:
     health = await service.check_subsystems()
@@ -548,7 +556,7 @@ async def get_subsystems_health(
 @router.get("/metrics", summary="Real point-in-time operations metrics")
 async def get_metrics(
     request: Request,
-    principal: AuthorizedPrincipal = Depends(require_authenticated_principal),
+    principal: AuthorizedPrincipal = Depends(require_platform_permission("platform.audit.view")),
     service: MetricsService = Depends(get_metrics_service),
 ) -> dict:
     metrics = await service.get_metrics()

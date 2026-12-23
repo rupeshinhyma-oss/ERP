@@ -15,14 +15,31 @@ vi.mock("@/components/AppShell", () => ({
   ),
 }));
 
-// The signed-in user is controlled per test
-const auth = vi.hoisted(() => ({ isSuperAdmin: false }));
+// The signed-in user is controlled per test (normal marketing user has non-admin Proforma permissions)
+const auth = vi.hoisted(() => ({
+  isSuperAdmin: false,
+  perms: [
+    "proforma.view",
+    "proforma.pending.view",
+    "proforma.admin_approved.view",
+    "proforma.confirmed.view",
+    "proforma.cancelled.view",
+    "proforma.create",
+    "proforma.action.view",
+    "proforma.download",
+    "proforma.details.view",
+    "proforma.update",
+    "proforma.confirm",
+    "proforma.cancel",
+    "proforma.delete",
+  ] as string[],
+}));
 vi.mock("@/lib/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/hooks")>()),
   useAuth: () => ({
     profile: { username: "marketing", full_name: "Marketing User" },
     isSuperAdmin: auth.isSuperAdmin,
-    hasPermission: () => false,
+    hasPermission: (code?: string | null) => !code || auth.isSuperAdmin || auth.perms.includes(code),
   }),
 }));
 
@@ -158,6 +175,19 @@ function fakeApiGet(url: string) {
   }
   if (url.startsWith("/masters/lead-sources")) return Promise.resolve({ data: [{ name: "Website" }, { name: "IndiaMART" }] });
   if (url.startsWith("/masters/additional-charges")) return Promise.resolve({ data: [{ name: "Transport Charges" }, { name: "Packing & Forwarding" }] });
+  if (url.startsWith("/masters/states")) {
+    return Promise.resolve({
+      data: [
+        { id: "1", name: "Gujarat" },
+        { id: "2", name: "Maharashtra" },
+      ],
+    });
+  }
+  if (url.startsWith("/companies/sales-persons")) {
+    return Promise.resolve({
+      data: [{ id: "sp-1", full_name: "Rupesh Malla", username: "rupesh" }],
+    });
+  }
   if (url.startsWith("/masters/products")) return Promise.resolve({ data: CATALOG });
   if (url.startsWith("/companies/lookup")) {
     return Promise.resolve({
@@ -405,12 +435,16 @@ describe("Add Proforma Invoice Form (/proforma-invoice/add & /proforma-invoice/a
     const dropdown = screen.getByTestId("datepicker-dropdown");
     expect(dropdown).toBeTruthy();
 
-    // Select date 27 (future day compliant with minDate="today")
-    const day27Btn = within(dropdown).getAllByRole("button", { name: "27" }).find((b) => !b.hasAttribute("disabled"))!;
-    fireEvent.click(day27Btn);
+    // Select a non-disabled valid day (compliant with minDate="today" regardless of day of month)
+    const enabledDayBtn = within(dropdown)
+      .getAllByRole("button")
+      .find((b) => /^\d{1,2}$/.test((b.textContent || "").trim()) && !b.hasAttribute("disabled"))!;
+    expect(enabledDayBtn).toBeTruthy();
+    const chosenDay = (enabledDayBtn.textContent || "").trim().padStart(2, "0");
+    fireEvent.click(enabledDayBtn);
 
     // Expect input value updated
-    expect((expDateInput as HTMLInputElement).value).toMatch(/^27-\d{2}-\d{4}$/);
+    expect((expDateInput as HTMLInputElement).value).toMatch(new RegExp(`^${chosenDay}-\\d{2}-\\d{4}$`));
     expect(screen.queryByTestId("datepicker-dropdown")).toBeNull();
   });
 
@@ -999,10 +1033,16 @@ describe("Proforma list: workflow actions follow the database rules and the user
     // Drawer should open
     expect(await screen.findByRole("heading", { name: "Add Company" })).toBeTruthy();
 
+    // Wait for master state & salesperson options
+    const stateSelect = screen.getByLabelText(/State/) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(stateSelect.querySelector('option[value="1"]')).toBeTruthy();
+    });
+
     // Fill drawer fields
     fireEvent.change(screen.getByLabelText(/Company Name/), { target: { value: "NEW TECH ENTERPRISES" } });
     fireEvent.change(screen.getByLabelText(/GST No Of Company/), { target: { value: "24AAAAA0000A1Z5" } });
-    fireEvent.change(screen.getByLabelText(/State/), { target: { value: "1" } });
+    fireEvent.change(stateSelect, { target: { value: "1" } });
 
     // Submit drawer form
     fireEvent.click(screen.getByTestId("btn-drawer-submit-company"));
@@ -1113,10 +1153,14 @@ describe("Proforma list: workflow actions follow the database rules and the user
     expect((screen.getByTestId("input-edit-company-name") as HTMLInputElement).value).toBe("");
 
     // Enter billing details
+    const stateSelect = screen.getByTestId("select-edit-state") as HTMLSelectElement;
+    await waitFor(() => {
+      expect(stateSelect.querySelector('option[value="Maharashtra"]')).toBeTruthy();
+    });
     fireEvent.change(screen.getByTestId("input-edit-company-name"), { target: { value: "GLOBAL CORP" } });
     fireEvent.change(screen.getByTestId("input-edit-gst-no"), { target: { value: "27AAAAA0000A1Z5" } });
     fireEvent.change(screen.getByTestId("input-edit-address"), { target: { value: "SECTOR 18, MIDC" } });
-    fireEvent.change(screen.getByTestId("select-edit-state"), { target: { value: "Maharashtra" } });
+    fireEvent.change(stateSelect, { target: { value: "Maharashtra" } });
     const cityInput = screen.queryByTestId("select-edit-city") || screen.getByTestId("input-edit-city");
     fireEvent.change(cityInput, { target: { value: "Navi Mumbai" } });
     fireEvent.change(screen.getByTestId("input-edit-pincode"), { target: { value: "400705" } });

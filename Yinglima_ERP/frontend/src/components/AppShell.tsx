@@ -19,16 +19,25 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { API_BASE, apiGet, apiPost } from "@/lib/api";
 import { Auth, initials, roleLabel } from "@/lib/auth";
 import { useAuth } from "@/lib/hooks";
+import { liveClient } from "@/lib/live/liveClient";
+import { InlineListSkeleton } from "@/components/Skeleton";
 import {
   NAV_ITEMS_BY_KEY,
   NAV_SECTIONS,
   PAGE_TITLES,
   DEFAULT_BRAND_NAME,
 } from "@/lib/nav";
-import { getCachedBrandName, resolveBrandName, subscribeBrandName } from "@/lib/brand";
+import {
+  getCachedBrandLogo,
+  getCachedBrandName,
+  resolveBrandInfo,
+  resolveImageUrl,
+  subscribeBrandLogo,
+  subscribeBrandName,
+} from "@/lib/brand";
 import { ICONS, IconBell, IconChevronDown, IconChevronRight } from "./icons";
 import { EcosystemSwitcher } from "./EcosystemSwitcher";
-import { processIncomingSsoHandover, routeForCentralSession } from "@/lib/ssoBridge";
+import { hasSsoHandoverInLocation, processIncomingSsoHandover, routeForCentralSession } from "@/lib/ssoBridge";
 import { getEcosystemCookie, globalEcosystemLogout, initEcosystemSessionWatcher, isExplicitlyLoggedOut, setEcosystemCookie, verifyCentralEcosystemSession } from "@/lib/ecosystemSession";
 
 import { ErrorBanner } from "./ui";
@@ -81,7 +90,11 @@ function cleanNotificationTitle(text: string): string {
 }
 
 function NotificationBell() {
+  const { hasPermission } = useAuth();
+  const canViewNotificationSettings = hasPermission("notification_settings.view");
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = open;
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
@@ -126,6 +139,20 @@ function NotificationBell() {
       void pollUnreadCount();
     }
   }, [open, loadNotifications, pollUnreadCount]);
+
+  // Real-time WebSocket refresh whenever a new notification is delivered to this user
+  useEffect(() => {
+    const unsub = liveClient.onEvent((event) => {
+      if (event.event_type !== "notification.created") return;
+      void pollUnreadCount();
+      if (openRef.current) {
+        void loadNotifications();
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [pollUnreadCount, loadNotifications]);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -275,8 +302,8 @@ function NotificationBell() {
           {/* List */}
           <div style={{ maxHeight: "360px", overflowY: "auto" }}>
             {loading && notifications.length === 0 ? (
-              <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
-                Loading alerts...
+              <div style={{ padding: "12px 16px" }}>
+                <InlineListSkeleton count={3} showAvatar compact />
               </div>
             ) : notifications.length === 0 ? (
               <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
@@ -379,30 +406,32 @@ function NotificationBell() {
           </div>
 
           {/* Footer */}
-          <div
-            style={{
-              padding: "10px 16px",
-              background: "#f8fafc",
-              borderTop: "1px solid #e2e8f0",
-              textAlign: "center",
-            }}
-          >
-            <Link
-              to="/notification-settings"
-              onClick={() => setOpen(false)}
+          {canViewNotificationSettings && (
+            <div
               style={{
-                fontSize: "12px",
-                color: "#2563eb",
-                fontWeight: 600,
-                textDecoration: "none",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
+                padding: "10px 16px",
+                background: "#f8fafc",
+                borderTop: "1px solid #e2e8f0",
+                textAlign: "center",
               }}
             >
-              ⚙️ Configure Notification Rules & Alerts
-            </Link>
-          </div>
+              <Link
+                to="/notification-settings"
+                onClick={() => setOpen(false)}
+                style={{
+                  fontSize: "12px",
+                  color: "#2563eb",
+                  fontWeight: 600,
+                  textDecoration: "none",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
+              >
+                ⚙️ Configure Notification Rules & Alerts
+              </Link>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -619,16 +648,26 @@ function ForcePasswordChangeModal({ onDone }: { onDone: () => void }) {
 function Sidebar({
   activeKey,
   brandName: _brandName,
+  brandName,
+  brandLogo,
   collapsed,
   onToggleSidebar,
 }: {
   activeKey: string;
   brandName: string;
+  brandLogo?: string | null;
   collapsed: boolean;
   onToggleSidebar: () => void;
 }) {
   const { isSuperAdmin, hasPermission } = useAuth();
   const navRef = useRef<HTMLElement>(null);
+  const [logoLoadError, setLogoLoadError] = useState(false);
+
+  useEffect(() => {
+    setLogoLoadError(false);
+  }, [brandLogo]);
+
+  const resolvedBrandLogo = brandLogo && !logoLoadError ? resolveImageUrl(brandLogo) : "";
 
   const visibleSections = useMemo(
     () =>
@@ -639,7 +678,9 @@ function Sidebar({
             if (item.children) {
               const visibleChildren = item.children.filter((child) => {
                 if (child.superAdminOnly && !isSuperAdmin) return false;
-                return !child.permission || hasPermission(child.permission);
+                if (child.permission && !hasPermission(child.permission)) return false;
+                if (child.anyPermissions && !child.anyPermissions.some((p) => hasPermission(p))) return false;
+                return true;
               });
               return { ...item, children: visibleChildren };
             }
@@ -648,7 +689,9 @@ function Sidebar({
           .filter((item) => {
             if (item.children) return item.children.length > 0;
             if (item.superAdminOnly && !isSuperAdmin) return false;
-            return !item.permission || hasPermission(item.permission);
+            if (item.permission && !hasPermission(item.permission)) return false;
+            if (item.anyPermissions && !item.anyPermissions.some((p) => hasPermission(p))) return false;
+            return true;
           }),
       })).filter((section) => section.items.length > 0),
     [isSuperAdmin, hasPermission]
@@ -747,13 +790,27 @@ function Sidebar({
           gap: "6px",
         }}
       >
-        {!collapsed && (
-          <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer" }}>
-            <img src="/logo.png" alt="IHM Logo" style={{ height: "38px", width: "auto", objectFit: "contain" }} />
-          </Link>
-        )}
+        {!collapsed &&
+          (resolvedBrandLogo ? (
+            <Link
+              to="/dashboard"
+              className="sidebar-brand-logo"
+              style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer", maxHeight: "44px" }}
+            >
+              <img
+                src={resolvedBrandLogo}
+                alt={`${brandName || "ERP"} Logo`}
+                crossOrigin="anonymous"
+                onError={() => setLogoLoadError(true)}
+                style={{ maxHeight: "38px", maxWidth: "160px", width: "auto", objectFit: "contain" }}
+              />
+            </Link>
+          ) : (
+            <div aria-hidden="true" />
+          ))}
         <button
           type="button"
+          className="sidebar-toggle-btn"
           style={{
             background: collapsed ? "#e2e8f0" : "none",
             border: collapsed ? "1px solid #cbd5e0" : "none",
@@ -1216,22 +1273,47 @@ export interface AppShellProps {
 }
 
 export function AppShell({ activeKey, children, pageClassName }: AppShellProps) {
-  const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const { isSuperAdmin, hasPermission } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [brandName, setBrandName] = useState(() => getCachedBrandName());
+  const [brandLogo, setBrandLogoState] = useState<string | null>(() => getCachedBrandLogo());
   const [passwordModalDismissed, setPasswordModalDismissed] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem("erp_sidebar_collapsed") === "true"
   );
+  const [isNarrowViewport, setIsNarrowViewport] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches
+  );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 900px)");
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsNarrowViewport(e.matches);
+      if (!e.matches) setMobileMenuOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location.pathname]);
+
+  const effectiveCollapsed = isNarrowViewport ? !mobileMenuOpen : sidebarCollapsed;
 
   const toggleSidebar = useCallback(() => {
+    if (isNarrowViewport) {
+      setMobileMenuOpen((prev) => !prev);
+      return;
+    }
     setSidebarCollapsed((prev) => {
       const next = !prev;
       localStorage.setItem("erp_sidebar_collapsed", String(next));
       return next;
     });
-  }, []);
+  }, [isNarrowViewport]);
 
   const loggedIn = Auth.isLoggedIn();
 
@@ -1249,13 +1331,45 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
       });
   }, [loggedIn]);
 
+  // Live dynamic permission sync: when an admin updates this user's role or
+  // overrides, refresh /auth/profile immediately without requiring a page reload.
+  useEffect(() => {
+    const profileId = Auth.getProfile()?.id;
+    if (!loggedIn || !profileId) return;
+    const userChannel = `user:${profileId}`;
+    liveClient.subscribe(userChannel);
+    liveClient.subscribe("notifications");
+    const unsub = liveClient.onEvent((event) => {
+      if (event.event_type !== "rbac.permissions_updated") return;
+      const targetUserId = event.changes?.user_id as string | undefined;
+      if (targetUserId && targetUserId !== profileId) return;
+      apiGet<Profile>("/auth/profile")
+        .then((res) => {
+          if (res && res.data) {
+            Auth.updateProfile(res.data);
+            Auth.markProfileSynced();
+          }
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      unsub();
+      liveClient.unsubscribe(userChannel);
+      liveClient.unsubscribe("notifications");
+    };
+  }, [loggedIn]);
+
   useEffect(() => subscribeBrandName(setBrandName), []);
+  useEffect(() => subscribeBrandLogo(setBrandLogoState), []);
 
   useEffect(() => {
     let cancelled = false;
     if (!loggedIn) return;
-    resolveBrandName().then((name) => {
-      if (!cancelled) setBrandName(name);
+    resolveBrandInfo().then((info) => {
+      if (!cancelled) {
+        setBrandName(info.name);
+        setBrandLogoState(info.logoUrl);
+      }
     });
     return () => {
       cancelled = true;
@@ -1297,7 +1411,7 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
   //     in flight, logging out users -- including Super Admins -- who
   //     had a perfectly valid session about to be established.
   const [ssoCheckPending, setSsoCheckPending] = useState(
-    () => !loggedIn && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover")
+    () => !loggedIn && hasSsoHandoverInLocation()
   );
 
   useEffect(() => {
@@ -1367,7 +1481,7 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
         <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc" }}>
           <div style={{ textAlign: "center" }}>
             <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0284c7", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
-            <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>Checking your session…</div>
+            <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>ERP loading</div>
           </div>
         </div>
       );
@@ -1381,20 +1495,26 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
   const navItem = NAV_ITEMS_BY_KEY[activeKey];
   if (navItem && activeKey !== "403") {
     const deniedBySuperAdmin = navItem.superAdminOnly && !isSuperAdmin;
-    const deniedByPermission = navItem.permission && !hasPermission(navItem.permission);
+    const deniedByPermission =
+      (navItem.permission && !hasPermission(navItem.permission)) ||
+      (navItem.anyPermissions && !navItem.anyPermissions.some((p) => hasPermission(p)));
     if (deniedBySuperAdmin || deniedByPermission) {
       const moduleName = PAGE_TITLES[activeKey] || activeKey;
       return <Navigate to={`/403?module=${encodeURIComponent(moduleName)}`} replace />;
     }
   }
 
-  const mustChangePassword = Boolean(profile?.must_change_password) && !passwordModalDismissed;
+  // Forced password change was removed: users change their password from Profile whenever they want.
+  const mustChangePassword = false as boolean;
+  void passwordModalDismissed;
 
   return (
     <div
-      className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${pageClassName || ""}`.trim()}
+      className={`app-shell ${effectiveCollapsed ? "sidebar-collapsed" : ""} ${
+        isNarrowViewport && mobileMenuOpen ? "mobile-sidebar-open" : ""
+      } ${pageClassName || ""}`.trim()}
     >
-      <Sidebar activeKey={activeKey} brandName={brandName} collapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
+      <Sidebar activeKey={activeKey} brandName={brandName} brandLogo={brandLogo} collapsed={effectiveCollapsed} onToggleSidebar={toggleSidebar} />
       <div className="main-column">
         <Topbar />
         {children}

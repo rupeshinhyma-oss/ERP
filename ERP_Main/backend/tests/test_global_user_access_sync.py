@@ -38,7 +38,7 @@ def sync_test_adapter():
 async def _create_user_erp_and_membership(admin_client, *, email: str, erp_key: str, local_user_id: str):
     """Shared setup: one GlobalUser, one ERP (with a real base_url so the adapter isn't skipped), one ACTIVE membership."""
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Sync Test User", "primary_email": email}
+        "/api/v1/global/users", json={"display_name": "Sync Test User", "primary_email": email, "phone": f"+919{sum((i+1)*(i+7)*ord(ch) for i, ch in enumerate(email)) % 10**9:09d}"}
     )
     user_id = user_resp.json()["data"]["id"]
 
@@ -173,7 +173,7 @@ async def test_independently_suspended_membership_not_restored_on_reenable(admin
 async def test_removing_one_erp_does_not_affect_another(admin_client, sync_test_adapter):
     """Revoking one ERP membership never touches the same GlobalUser's other, unrelated ERP membership."""
     user_resp = await admin_client.post(
-        "/api/v1/global/users", json={"display_name": "Multi ERP User", "primary_email": "multi1@example.com"}
+        "/api/v1/global/users", json={"display_name": "Multi ERP User", "primary_email": "multi1@example.com", "phone": "+919000000040"}
     )
     user_id = user_resp.json()["data"]["id"]
 

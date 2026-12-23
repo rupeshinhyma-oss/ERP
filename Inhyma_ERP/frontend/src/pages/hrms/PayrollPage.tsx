@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { Breadcrumb } from "@/components/Breadcrumb";
 import {
@@ -270,32 +271,112 @@ export function PayrollPage() {
   const { profile, isSuperAdmin, hasPermission } = useAuth();
   const showToast = useToast();
 
-  // Check if current user is HR or Admin
-  const isAdmin = useMemo(() => {
+  // Explicit payroll RBAC flags aligned with backend HrmsUserContext (no broad username/user.view heuristics)
+  const explicitPerms = useMemo<string[]>(() => {
+    const raw = (profile as any)?.permissions;
+    return Array.isArray(raw) ? raw.map((p: any) => String(p)) : [];
+  }, [profile]);
+
+  const normalizedRoles = useMemo<string[]>(() => {
+    const out: string[] = [];
+    const singleRole = String((profile as any)?.role || "").trim().toLowerCase();
+    if (singleRole) out.push(singleRole);
+    if (Array.isArray(profile?.roles)) {
+      for (const r of profile.roles) {
+        const rn = String((r as any)?.name || r || "").trim().toLowerCase();
+        if (rn) out.push(rn);
+      }
+    }
+    return out;
+  }, [profile]);
+
+  const isTrueAdmin = useMemo(() => {
     return Boolean(
       isSuperAdmin ||
       hasPermission("*") ||
       hasPermission("admin") ||
-      hasPermission("hrms") ||
-      hasPermission("hrms.manage") ||
-      hasPermission("hrms.view") ||
-      hasPermission("hrms.update") ||
-      hasPermission("hrms.approve") ||
       hasPermission("hrms:admin") ||
-      hasPermission("hrms:payroll:manage") ||
-      hasPermission("user.view") ||
-      hasPermission("user.manage") ||
-      profile?.username === "admin" ||
-      profile?.username === "super_admin" ||
-      profile?.username === "hr" ||
-      String((profile as any)?.role || "").toLowerCase() === "hr" ||
-      String((profile as any)?.role || "").toLowerCase() === "admin" ||
-      profile?.roles?.some((r: any) => String(r.name || r).toLowerCase() === "hr" || String(r.name || r).toLowerCase() === "admin")
+      normalizedRoles.includes("admin") ||
+      normalizedRoles.includes("super_admin")
     );
-  }, [isSuperAdmin, hasPermission, profile]);
+  }, [isSuperAdmin, hasPermission, normalizedRoles]);
+
+  const isHrRole = useMemo(
+    () => normalizedRoles.includes("hr") || normalizedRoles.includes("human_resources"),
+    [normalizedRoles]
+  );
+
+  const isPayrollDenied = useMemo(() => {
+    if (isTrueAdmin) return false;
+    if (explicitPerms.includes("deny:hrms.payroll") || explicitPerms.includes("block:hrms.payroll")) {
+      return true;
+    }
+    if (
+      isHrRole &&
+      !explicitPerms.includes("hrms.payroll") &&
+      !explicitPerms.includes("hrms.payroll.own_view") &&
+      !explicitPerms.includes("hrms.payroll.review") &&
+      !explicitPerms.includes("hrms.payroll.view") &&
+      !explicitPerms.includes("hrms.payroll.configure") &&
+      !explicitPerms.includes("hrms.payroll.approve")
+    ) {
+      return true;
+    }
+    return false;
+  }, [isTrueAdmin, explicitPerms, isHrRole]);
+
+  const canReviewCompanyPayroll = useMemo(() => {
+    if (isPayrollDenied) return false;
+    if (isTrueAdmin) return true;
+    if (explicitPerms.includes("deny:hrms.payroll.review")) return false;
+    return Boolean(
+      hasPermission("hrms.payroll.review") ||
+      hasPermission("hrms.manage") ||
+      (isHrRole && explicitPerms.includes("hrms.payroll"))
+    );
+  }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms, isHrRole]);
+
+  const canConfigureSalary = useMemo(() => {
+    if (isPayrollDenied) return false;
+    if (isTrueAdmin) return true;
+    if (explicitPerms.includes("deny:hrms.payroll.configure")) return false;
+    return Boolean(
+      hasPermission("hrms.payroll.configure") ||
+      hasPermission("hrms.manage")
+    );
+  }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms]);
+
+  const canApprovePayroll = useMemo(() => {
+    if (isPayrollDenied) return false;
+    if (isTrueAdmin) return true;
+    if (explicitPerms.includes("deny:hrms.payroll.approve")) return false;
+    return Boolean(
+      hasPermission("hrms.payroll.approve") ||
+      hasPermission("hrms.manage")
+    );
+  }, [isPayrollDenied, isTrueAdmin, hasPermission, explicitPerms]);
+
+  // Check if current user can access Payroll administrative/review tabs vs self-service My Payslips.
+  // Ordinary employees and department managers without explicit payroll review/config/approval permissions
+  // are routed to self-service My Salary Slips (own approved payslips only).
+  const isAdmin = useMemo(() => {
+    if (isPayrollDenied) {
+      return false;
+    }
+    return Boolean(
+      isTrueAdmin ||
+      canReviewCompanyPayroll ||
+      canConfigureSalary ||
+      canApprovePayroll
+    );
+  }, [isPayrollDenied, isTrueAdmin, canReviewCompanyPayroll, canConfigureSalary, canApprovePayroll]);
+
+  const [searchParams] = useSearchParams();
 
   // PRIMARY WORKFLOW TABS: Strictly 3 tabs for Admin
-  const [activeTab, setActiveTab] = useState<"setup" | "salary" | "monthly">("setup");
+  const [activeTab, setActiveTab] = useState<"setup" | "salary" | "monthly">(
+    canConfigureSalary ? "setup" : "monthly"
+  );
 
   // ---------------------------------------------------------------------------
   // TAB 1: Global Setup State (Configuration-Driven Earnings & Deductions)
@@ -585,11 +666,24 @@ export function PayrollPage() {
   // TAB 3: Monthly Payroll State (Attendance-driven, Editable, Approval & Reopen)
   // ---------------------------------------------------------------------------
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const monthParam = searchParams.get("month")?.trim();
+    if (monthParam && /^\d{4}-\d{2}$/.test(monthParam)) {
+      return monthParam;
+    }
     const d = new Date();
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, "0");
     return `${y}-${m}`;
   });
+
+  // Sync deep-link ?month=YYYY-MM from payslip notifications
+  useEffect(() => {
+    const monthParam = searchParams.get("month")?.trim();
+    if (monthParam && /^\d{4}-\d{2}$/.test(monthParam)) {
+      setSelectedMonth(monthParam);
+      setActiveTab("monthly");
+    }
+  }, [searchParams]);
 
   const [monthlyPayroll, setMonthlyPayroll] = useState<MonthlyPayrollRecord | null>(null);
   const [loadingPayroll, setLoadingPayroll] = useState(false);
@@ -606,8 +700,8 @@ export function PayrollPage() {
     if (!month || !/^\d{4}-\d{2}$/.test(month)) return;
     try {
       setLoadingPayroll(true);
-      const res = await apiGet<MonthlyPayrollRecord>(`/hrms/payroll/monthly/${month}?auto_calculate=true`);
-      setMonthlyPayroll(res.data);
+      const res = await apiGet<MonthlyPayrollRecord | null>(`/hrms/payroll/monthly/${month}`);
+      setMonthlyPayroll(res.data ?? null);
     } catch {
       setMonthlyPayroll(null);
     } finally {
@@ -853,21 +947,24 @@ export function PayrollPage() {
 
   // Initial load hooks
   useEffect(() => {
+    if (isPayrollDenied) return;
     if (isAdmin) {
-      fetchComponents();
-      fetchSetupPreview(testAnnualCtc);
-      fetchEmployeeSalaries();
+      if (canConfigureSalary) {
+        fetchComponents();
+        fetchSetupPreview(testAnnualCtc);
+        fetchEmployeeSalaries();
+      }
     } else {
       fetchMyPayslips();
     }
-  }, [isAdmin, fetchComponents, fetchSetupPreview, testAnnualCtc, fetchEmployeeSalaries, fetchMyPayslips]);
+  }, [isPayrollDenied, isAdmin, canConfigureSalary, fetchComponents, fetchSetupPreview, testAnnualCtc, fetchEmployeeSalaries, fetchMyPayslips]);
 
   useEffect(() => {
-    if (isAdmin && activeTab === "monthly") {
+    if (!isPayrollDenied && isAdmin && activeTab === "monthly") {
       setMonthlyPayroll(null);
       fetchMonthlyPayroll(selectedMonth);
     }
-  }, [isAdmin, activeTab, selectedMonth, fetchMonthlyPayroll]);
+  }, [isPayrollDenied, isAdmin, activeTab, selectedMonth, fetchMonthlyPayroll]);
 
   // PDF Download Handler
   const handleDownloadPdf = (item: MonthlyPayrollItem) => {
@@ -1005,6 +1102,27 @@ export function PayrollPage() {
     if (basis === "GROSS") return "% of Gross Earnings";
     return `% of ${basis}`;
   };
+
+  // ===========================================================================
+  // DENIED ACCESS VIEW (Explicit deny:hrms.payroll or HR without Payroll)
+  // ===========================================================================
+  if (isPayrollDenied) {
+    return (
+      <AppShell activeKey="hrms-payroll">
+        <main className="page">
+          <Breadcrumb trail={["HRMS", "Payroll"]} />
+          <div className="card" style={{ padding: "32px", textAlign: "center", marginTop: "20px" }}>
+            <h2 style={{ margin: "0 0 8px 0", fontSize: "18px", color: "#991b1b" }}>
+              Payroll Access Restricted
+            </h2>
+            <p style={{ margin: 0, color: "#64748b", fontSize: "14px" }}>
+              You do not have permission to access the Payroll module. Contact an administrator if you require access.
+            </p>
+          </div>
+        </main>
+      </AppShell>
+    );
+  }
 
   // ===========================================================================
   // NON-ADMIN / EMPLOYEE VIEW: My Salary Slips
@@ -1275,50 +1393,55 @@ export function PayrollPage() {
         <div
           style={{
             display: "flex",
+            flexWrap: "wrap",
             gap: "12px",
             borderBottom: "2px solid #e2e8f0",
             marginBottom: "20px",
           }}
         >
-          <button
-            type="button"
-            id="tab-setup-btn"
-            onClick={() => setActiveTab("setup")}
-            style={{
-              padding: "10px 18px",
-              fontSize: "14px",
-              fontWeight: 600,
-              cursor: "pointer",
-              background: "transparent",
-              border: "none",
-              borderBottom: activeTab === "setup" ? "2px solid #2563eb" : "2px solid transparent",
-              color: activeTab === "setup" ? "#2563eb" : "#64748b",
-              marginBottom: "-2px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            1. Setup
-          </button>
+          {canConfigureSalary && (
+            <>
+              <button
+                type="button"
+                id="tab-setup-btn"
+                onClick={() => setActiveTab("setup")}
+                style={{
+                  padding: "10px 18px",
+                  fontSize: "14px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: "transparent",
+                  border: "none",
+                  borderBottom: activeTab === "setup" ? "2px solid #2563eb" : "2px solid transparent",
+                  color: activeTab === "setup" ? "#2563eb" : "#64748b",
+                  marginBottom: "-2px",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                1. Setup
+              </button>
 
-          <button
-            type="button"
-            id="tab-salary-btn"
-            onClick={() => setActiveTab("salary")}
-            style={{
-              padding: "10px 18px",
-              fontSize: "14px",
-              fontWeight: 600,
-              cursor: "pointer",
-              background: "transparent",
-              border: "none",
-              borderBottom: activeTab === "salary" ? "2px solid #2563eb" : "2px solid transparent",
-              color: activeTab === "salary" ? "#2563eb" : "#64748b",
-              marginBottom: "-2px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            2. Salary
-          </button>
+              <button
+                type="button"
+                id="tab-salary-btn"
+                onClick={() => setActiveTab("salary")}
+                style={{
+                  padding: "10px 18px",
+                  fontSize: "14px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: "transparent",
+                  border: "none",
+                  borderBottom: activeTab === "salary" ? "2px solid #2563eb" : "2px solid transparent",
+                  color: activeTab === "salary" ? "#2563eb" : "#64748b",
+                  marginBottom: "-2px",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                2. Salary
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1611,7 +1734,7 @@ export function PayrollPage() {
                   </div>
                 </div>
 
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                   <label htmlFor="test-ctc-input" style={{ fontSize: "13px", fontWeight: 600, color: "#334155" }}>
                     Test Annual CTC (₹):
                   </label>
@@ -1626,13 +1749,13 @@ export function PayrollPage() {
                       fetchSetupPreview(val);
                     }}
                     className="form-control"
-                    style={{ width: "160px", padding: "6px 10px" }}
+                    style={{ width: "160px", maxWidth: "100%", padding: "6px 10px" }}
                   />
                 </div>
               </div>
 
               {setupPreview ? (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "16px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))", gap: "16px" }}>
                   {/* Earnings column */}
                   <div style={{ background: "#ffffff", padding: "14px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #f1f5f9", paddingBottom: "6px", marginBottom: "8px" }}>
@@ -1721,7 +1844,7 @@ export function PayrollPage() {
               </div>
 
               {/* Search Filter */}
-              <div style={{ position: "relative", minWidth: "280px" }}>
+              <div style={{ position: "relative", width: "100%", maxWidth: "280px", flex: "1 1 220px" }}>
                 <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }}>
                   <IconSearch />
                 </span>
@@ -1855,16 +1978,18 @@ export function PayrollPage() {
                   />
                 </div>
 
-                <button
-                  type="button"
-                  id="btn-calculate-payroll"
-                  className="btn btn-outline"
-                  disabled={calculating || (monthlyPayroll?.status === "APPROVED")}
-                  onClick={handleCalculatePayroll}
-                  style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
-                >
-                  <IconRefresh /> {calculating ? "Calculating Attendance..." : "Generate / Recalculate Payroll"}
-                </button>
+                {canConfigureSalary && (
+                  <button
+                    type="button"
+                    id="btn-calculate-payroll"
+                    className="btn btn-outline"
+                    disabled={calculating || (monthlyPayroll?.status === "APPROVED")}
+                    onClick={handleCalculatePayroll}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  >
+                    <IconRefresh /> {calculating ? "Calculating Attendance..." : "Generate / Recalculate Payroll"}
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1887,7 +2012,7 @@ export function PayrollPage() {
               </div>
 
               {/* Status and Approval controls */}
-              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                 {monthlyPayroll && (
                   <span
                     style={{
@@ -1913,8 +2038,11 @@ export function PayrollPage() {
                   </span>
                 )}
 
-                {/* Approve button when in REVIEW or PROCESSED or DRAFT */}
-                {monthlyPayroll && monthlyPayroll.status !== "APPROVED" && (
+                {/* Approve button when in REVIEW or PROCESSED or DRAFT (dual-control: hidden if approver's own payslip is in batch) */}
+                {canApprovePayroll &&
+                  monthlyPayroll &&
+                  monthlyPayroll.status !== "APPROVED" &&
+                  !monthlyPayroll.items?.some((it) => profile?.id && it.employee_id === profile.id) && (
                   <button
                     type="button"
                     id="btn-approve-payroll"
@@ -1935,7 +2063,7 @@ export function PayrollPage() {
                 )}
 
                 {/* Controlled Reopen button when APPROVED */}
-                {monthlyPayroll && monthlyPayroll.status === "APPROVED" && (
+                {canApprovePayroll && monthlyPayroll && monthlyPayroll.status === "APPROVED" && (
                   <button
                     type="button"
                     className="btn btn-outline"
@@ -1959,7 +2087,7 @@ export function PayrollPage() {
 
             {/* Attendance & Metrics Summary Bar */}
             {monthlyPayroll && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "14px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))", gap: "14px" }}>
                 <div className="card" style={{ padding: "14px 18px", margin: 0 }}>
                   <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>Payable & Working Days</div>
                   <div style={{ fontSize: "20px", fontWeight: 800, color: "#0f172a", marginTop: "4px" }}>
@@ -2445,7 +2573,7 @@ export function PayrollPage() {
                   Salary Revision History
                 </h5>
                 {loadingRevisions ? (
-                  <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden" }}>
+                  <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
                     <table className="table" style={{ width: "100%", margin: 0, fontSize: "12px" }}>
                       <thead style={{ background: "#f8fafc" }}>
                         <tr>
@@ -2470,7 +2598,7 @@ export function PayrollPage() {
                 ) : revisions.length === 0 ? (
                   <div style={{ fontSize: "12px", color: "#94a3b8", fontStyle: "italic" }}>No previous revisions on record.</div>
                 ) : (
-                  <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden" }}>
+                  <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
                     <table className="table" style={{ width: "100%", margin: 0, fontSize: "12px" }}>
                       <thead style={{ background: "#f8fafc" }}>
                         <tr>
@@ -2636,7 +2764,7 @@ export function PayrollPage() {
               </>
             ) : (
               <>
-                {viewingItem && viewingItem.status !== "APPROVED" ? (
+                {viewingItem && viewingItem.status !== "APPROVED" && canConfigureSalary && viewingItem.employee_id !== profile?.id ? (
                   <button
                     type="button"
                     className="btn btn-outline"

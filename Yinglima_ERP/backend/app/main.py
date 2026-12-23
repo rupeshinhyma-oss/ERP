@@ -44,6 +44,11 @@ from app.middleware.logging_middleware import AccessLogMiddleware
 from app.middleware.request_id import RequestIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.queue.worker import get_worker
+from app.mobile.push import register_push_hooks
+from app.notifications.service import register_notification_live_hooks
+
+register_push_hooks()  # mobile push after notification commits; inert unless MOBILE_PUSH_ENABLED
+register_notification_live_hooks()  # real-time WebSocket bell updates after notification commits
 from app.trash.purge_worker import TrashPurgeWorker
 
 logger = get_logger(__name__)
@@ -91,6 +96,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Eagerly initialize the engine to fail fast on misconfiguration.
     engine = get_engine()
+    if engine.dialect.name != "sqlite":
+        try:
+            from sqlalchemy import text
+
+            async with engine.begin() as _schema_conn:
+                await _schema_conn.execute(
+                    text("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_data TEXT;")
+                )
+        except Exception:
+            logger.warning("Startup logo_data column check skipped or deferred.", exc_info=True)
 
     # Reliability fallback: guarantee the bootstrap admin account exists
     # every time this backend starts, with zero manual steps. Previously
@@ -118,20 +133,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.database.engine import get_sessionmaker
 
         async with get_sessionmaker()() as _bootstrap_session:
-            _admin_repo = UserRepository(_bootstrap_session)
-            _existing_admin = await _admin_repo.get_by_username(
-                settings.BOOTSTRAP_ADMIN_USERNAME
-            ) or await _admin_repo.get_by_email(settings.BOOTSTRAP_ADMIN_EMAIL)
+            from scripts.seed import seed_with_session as _run_bootstrap_seed
 
-            if _existing_admin is None:
-                logger.warning(
-                    "No bootstrap admin account found -- running the one-time seed automatically "
-                    "so login is not blocked. This never runs again once the account exists.",
-                )
-                from scripts.seed import seed_with_session as _run_bootstrap_seed
-
-                await _run_bootstrap_seed(_bootstrap_session)
-                await _bootstrap_session.commit()
+            await _run_bootstrap_seed(_bootstrap_session)
+            await _bootstrap_session.commit()
     except Exception:
         # Fail-open on purpose: if this check itself can't run for any
         # reason (e.g. a migration hasn't created the users table yet on
@@ -141,22 +146,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # from starting.
         logger.warning("Bootstrap admin existence check failed; continuing startup regardless.", exc_info=True)
 
-    # Start the background queue worker (Phase 4).
-    worker = get_worker()
-    await worker.start()
-
-    # Phase 3: bootstrap the built-in durable-events consumer registry
-    # and start the durable events worker (claim/dispatch/retry +
-    # NOTIFY-driven wake-up). Runs alongside, not instead of, the
-    # existing in-memory app.events WebSocket dispatch -- see
-    # app/durable_events/worker.py's own module docstring for exactly
-    # how the two connect.
+    # Phase 3: bootstrap the built-in durable-events consumer registry BEFORE starting
+    # background workers so consumers exist and startup DDL/bootstrap does not race workers.
     from app.database.engine import get_sessionmaker as _get_sessionmaker_p3
     from app.durable_events.service import bootstrap_default_consumers
     from app.durable_events.worker import get_durable_event_worker
 
     async with _get_sessionmaker_p3()() as _p3_session:
         await bootstrap_default_consumers(_p3_session)
+        await _p3_session.commit()
+
+    # Start the background queue worker (Phase 4).
+    worker = get_worker()
+    await worker.start()
 
     durable_events_worker = get_durable_event_worker()
     await durable_events_worker.start()
@@ -254,10 +256,12 @@ def create_application() -> FastAPI:
     app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
+    cors_origins = settings.cors_allowed_origins_list
+    cors_allow_credentials = settings.CORS_ALLOW_CREDENTIALS and "*" not in cors_origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_allowed_origins_list,
-        allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
+        allow_origins=cors_origins,
+        allow_credentials=cors_allow_credentials,
         allow_methods=settings.cors_allowed_methods_list,
         allow_headers=settings.cors_allowed_headers_list,
     )
@@ -273,11 +277,21 @@ def create_application() -> FastAPI:
     (uploads_dir / "private").mkdir(exist_ok=True)
     (uploads_dir / "private" / "quotations").mkdir(parents=True, exist_ok=True)
 
+    _PRIVATE_SUBFOLDER_PERMS: dict[str, set[str]] = {
+        "quotations": {"inquiry.view", "sale_process.view", "local_purchase.view"},
+        "purchase_bills": {"local_purchase.view", "finance_report.view", "consignment_overview.view"},
+        "consignment_documents": {"consignment_overview.view", "consignment_overview.gallery.view", "finance_report.view"},
+        "finance": {"finance_report.view", "consignment_overview.view", "vat_return.view"},
+    }
+
     @app.get("/uploads/quotations/{filename}", summary="Download quotation attachment (authenticated)")
     async def download_quotation_attachment(
         filename: str,
-        _current_user: CurrentUser = Depends(get_current_user),
+        current_user: CurrentUser = Depends(get_current_user),
     ):
+        perms = set(current_user.permissions or ())
+        if not (current_user.is_super_admin or "*" in perms or (perms & _PRIVATE_SUBFOLDER_PERMS["quotations"])):
+            raise HTTPException(status_code=403, detail="Insufficient permissions to access quotation attachments.")
         clean = sanitize_filename(filename)
         target = uploads_dir / "private" / "quotations" / clean
         if not target.is_file():
@@ -285,29 +299,51 @@ def create_application() -> FastAPI:
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Quotation attachment not found.")
         base_path = uploads_dir.resolve()
-        if not str(target.resolve()).startswith(str(base_path)):
+        if not target.resolve().is_relative_to(base_path):
             raise HTTPException(status_code=400, detail="Invalid path traversal.")
-        return FileResponse(target)
+        return FileResponse(
+            target,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/uploads/private/{subfolder}/{filename}", summary="Download private file (authenticated)")
     async def download_private_file(
         subfolder: str,
         filename: str,
-        _current_user: CurrentUser = Depends(get_current_user),
+        current_user: CurrentUser = Depends(get_current_user),
     ):
         clean_sub = sanitize_filename(subfolder)
         clean_file = sanitize_filename(filename)
+        required_perms = _PRIVATE_SUBFOLDER_PERMS.get(clean_sub)
+        if required_perms is None:
+            raise HTTPException(status_code=403, detail="Access to this private attachment folder is not permitted.")
+        perms = set(current_user.permissions or ())
+        if not (current_user.is_super_admin or "*" in perms or (perms & required_perms)):
+            raise HTTPException(status_code=403, detail="Insufficient permissions to access this private file.")
         target = (uploads_dir / "private" / clean_sub / clean_file).resolve()
         base_path = (uploads_dir / "private").resolve()
-        if not str(target).startswith(str(base_path)):
+        if not target.is_relative_to(base_path):
             raise HTTPException(status_code=400, detail="Invalid path traversal.")
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Private file not found.")
-        return FileResponse(target)
+        return FileResponse(
+            target,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
-    # Public static uploads for product images and supplier media
+    # Public static uploads for product images, supplier media, and branding logos
+    (uploads_dir / "branding").mkdir(exist_ok=True)
     app.mount("/uploads/products", StaticFiles(directory=uploads_dir / "products"), name="uploads_products")
     app.mount("/uploads/suppliers", StaticFiles(directory=uploads_dir / "suppliers"), name="uploads_suppliers")
+    app.mount("/uploads/branding", StaticFiles(directory=uploads_dir / "branding"), name="uploads_branding")
     app.mount("/static/uploads", StaticFiles(directory=uploads_dir / "products"), name="static_uploads")
 
     # ---------------------------------------------------------------

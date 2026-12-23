@@ -5,14 +5,38 @@ Lead Repository.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.base_repository import BaseRepository
+from app.core.exceptions import BadRequestException
 from app.leads.models import Lead
+
+
+def _parse_filter_date(value: Any, param_name: str) -> date | None:
+    """Convert an optional YYYY-MM-DD query filter into a native ``datetime.date``."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        try:
+            return date.fromisoformat(cleaned)
+        except ValueError as exc:
+            raise BadRequestException(
+                f"Invalid {param_name!r} date value {value!r}. Expected ISO format YYYY-MM-DD."
+            ) from exc
+    raise BadRequestException(
+        f"Invalid {param_name!r} date value {value!r}. Expected ISO format YYYY-MM-DD."
+    )
 
 
 class LeadRepository(BaseRepository[Lead]):
@@ -50,6 +74,8 @@ class LeadRepository(BaseRepository[Lead]):
         business_type: str | None = None,
         allotted_to: str | None = None,
         allotted_to_names: set[str] | None = None,
+        scoped_user_ids: set[uuid.UUID] | None = None,
+        scoped_usernames: set[str] | None = None,
         created_by: str | None = None,
         status: str | None = None,
         city: str | None = None,
@@ -80,7 +106,26 @@ class LeadRepository(BaseRepository[Lead]):
             stmt = stmt.where(func.lower(Lead.priority) == priority.strip().lower())
         if business_type and business_type.strip():
             stmt = stmt.where(func.lower(Lead.business_type) == business_type.strip().lower())
-        if allotted_to_names:
+        if scoped_user_ids is not None:
+            scope_conds = [
+                Lead.owner_user_id.in_(list(scoped_user_ids)),
+                and_(Lead.owner_user_id.is_(None), Lead.created_by_user_id.in_(list(scoped_user_ids))),
+            ]
+            if scoped_usernames:
+                scope_conds.append(
+                    and_(
+                        Lead.owner_user_id.is_(None),
+                        Lead.created_by_user_id.is_(None),
+                        or_(
+                            func.lower(Lead.allotted_to).in_(sorted(scoped_usernames)),
+                            func.lower(Lead.created_by).in_(sorted(scoped_usernames)),
+                        ),
+                    )
+                )
+            stmt = stmt.where(or_(*scope_conds))
+            if allotted_to and allotted_to.strip():
+                stmt = stmt.where(func.lower(Lead.allotted_to) == allotted_to.strip().lower())
+        elif allotted_to_names:
             stmt = stmt.where(func.lower(Lead.allotted_to).in_(sorted(allotted_to_names)))
         elif allotted_to and allotted_to.strip():
             stmt = stmt.where(func.lower(Lead.allotted_to) == allotted_to.strip().lower())
@@ -94,10 +139,24 @@ class LeadRepository(BaseRepository[Lead]):
             stmt = stmt.where(func.lower(Lead.city) == city.strip().lower())
         if state and state.strip():
             stmt = stmt.where(func.lower(Lead.state) == state.strip().lower())
-        if date_from:
-            stmt = stmt.where(Lead.added_on >= date_from)
-        if date_to:
-            stmt = stmt.where(Lead.added_on <= date_to)
+        parsed_date_from = _parse_filter_date(date_from, "date_from")
+        parsed_date_to = _parse_filter_date(date_to, "date_to")
+        if parsed_date_from is not None:
+            stmt = stmt.where(Lead.added_on >= parsed_date_from)
+        if parsed_date_to is not None:
+            stmt = stmt.where(Lead.added_on <= parsed_date_to)
+
+        # Validate sorting against explicit allowlist before model attribute access
+        clean_sort_by = (sort_by or "").strip() or "created_at"
+        if clean_sort_by not in self.sortable_fields:
+            raise BadRequestException(
+                f"Cannot sort leads by {sort_by!r}. Allowed fields: {', '.join(self.sortable_fields)}."
+            )
+        clean_sort_dir = (sort_dir or "").strip().lower() or "desc"
+        if clean_sort_dir not in ("asc", "desc"):
+            raise BadRequestException(
+                f"Invalid sort_dir {sort_dir!r}. Allowed values: asc, desc."
+            )
 
         # Full-text search
         if search and search.strip():
@@ -123,9 +182,9 @@ class LeadRepository(BaseRepository[Lead]):
         count_stmt = select(func.count()).select_from(stmt.subquery())
         total = (await self.session.execute(count_stmt)).scalar() or 0
 
-        # Sorting
-        sort_column = getattr(Lead, sort_by, Lead.created_at)
-        if sort_dir.lower() == "asc":
+        # Sorting (pre-validated against self.sortable_fields & asc/desc allowlist)
+        sort_column = getattr(Lead, clean_sort_by)
+        if clean_sort_dir == "asc":
             stmt = stmt.order_by(sort_column.asc())
         else:
             stmt = stmt.order_by(sort_column.desc())

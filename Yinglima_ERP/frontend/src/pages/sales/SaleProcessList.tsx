@@ -11,11 +11,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { Can } from "@/components/ui";
+import { SelectField } from "@/components/fields";
+import { TableSkeletonRows } from "@/components/Skeleton";
 import { apiDelete, apiGet, apiPatch, downloadExport, errorMessage } from "@/lib/api";
 import { useLookup } from "@/lib/lookups";
 import { useToast } from "@/lib/toast";
 import { useConfirm } from "@/lib/confirm";
-import type { SaleOrder, SaleSummaryMetrics } from "@/types/saleProcess";
+import type { PlanningConsignmentColumn, SaleOrder, SaleSummaryMetrics } from "@/types/saleProcess";
 import {
   getSaleOrdersListCache,
   setSaleOrdersListCache,
@@ -37,6 +39,7 @@ export function SaleProcessListPage() {
 
   // Filters state
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeTab, setActiveTab] = useState<string>("all");
   const [filterOpen, setFilterOpen] = useState(false);
   const [selectedBuyerId, setSelectedBuyerId] = useState("");
@@ -45,11 +48,19 @@ export function SaleProcessListPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
+  useEffect(() => {
+    if (search === debouncedSearch) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search, debouncedSearch]);
+
   const listCacheKey = useMemo(() => {
     return JSON.stringify({
       page,
       pageSize,
-      search: search.trim(),
+      search: debouncedSearch.trim(),
       activeTab,
       selectedBuyerId,
       selectedConsignment,
@@ -57,7 +68,7 @@ export function SaleProcessListPage() {
       dateFrom,
       dateTo,
     });
-  }, [page, pageSize, search, activeTab, selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo]);
+  }, [page, pageSize, debouncedSearch, activeTab, selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo]);
 
   const metricsCacheKey = useMemo(() => {
     return JSON.stringify({
@@ -106,6 +117,7 @@ export function SaleProcessListPage() {
     const id = searchParams.get("id");
     if (s) {
       setSearch(s);
+      setDebouncedSearch(s);
     }
     if (id) {
       setViewOrderId(id);
@@ -136,6 +148,39 @@ export function SaleProcessListPage() {
     "/buyers",
     500
   );
+  const [planningConsignments, setPlanningConsignments] = useState<PlanningConsignmentColumn[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    apiGet<PlanningConsignmentColumn[]>("/sales/planning-consignments")
+      .then((res) => {
+        if (active && Array.isArray(res.data)) {
+          setPlanningConsignments(res.data);
+        }
+      })
+      .catch(() => {
+        // Fallback quietly; order consignment codes still populate options
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const consignmentOptions = useMemo(() => {
+    const codes = new Set<string>();
+    for (const col of planningConsignments) {
+      const code = (col.code || col.column_name || "").trim();
+      if (code) codes.add(code);
+    }
+    for (const o of orders) {
+      const code = (o.consignment_code || "").trim();
+      if (code) codes.add(code);
+    }
+    if (selectedConsignment.trim()) {
+      codes.add(selectedConsignment.trim());
+    }
+    return Array.from(codes).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  }, [planningConsignments, orders, selectedConsignment]);
 
   // Fetch KPI Metrics
   const fetchMetrics = useCallback(async () => {
@@ -167,7 +212,7 @@ export function SaleProcessListPage() {
         page: String(page),
         page_size: String(pageSize),
       });
-      if (search.trim()) params.set("search", search.trim());
+      if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       if (activeTab && activeTab !== "all") params.set("status", activeTab);
       if (selectedBuyerId) params.set("buyer_id", selectedBuyerId);
       if (selectedConsignment) params.set("consignment_code", selectedConsignment);
@@ -195,7 +240,7 @@ export function SaleProcessListPage() {
     } finally {
       setLoading(false);
     }
-  }, [listCacheKey, page, pageSize, search, activeTab, selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo, toast]);
+  }, [listCacheKey, page, pageSize, debouncedSearch, activeTab, selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo, toast]);
 
   useEffect(() => {
     fetchOrders();
@@ -640,6 +685,7 @@ export function SaleProcessListPage() {
                   setDateFrom("");
                   setDateTo("");
                   setSearch("");
+                  setDebouncedSearch("");
                   setPage(1);
                 }}
               >
@@ -659,14 +705,13 @@ export function SaleProcessListPage() {
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                   Buyer Company
                 </label>
-                <select
+                <SelectField
                   value={selectedBuyerId}
-                  onChange={(e) => {
-                    setSelectedBuyerId(e.target.value);
+                  onChange={(val) => {
+                    setSelectedBuyerId(val);
                     setPage(1);
                   }}
-                  style={{
-                    width: "100%",
+                  triggerStyle={{
                     height: "38px",
                     padding: "7px 10px",
                     borderRadius: "6px",
@@ -682,7 +727,7 @@ export function SaleProcessListPage() {
                       {b.company_name || b.name}
                     </option>
                   ))}
-                </select>
+                </SelectField>
               </div>
 
               {/* Consignment Code Filter */}
@@ -690,24 +735,29 @@ export function SaleProcessListPage() {
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                   Consignment Code
                 </label>
-                <input
-                  type="text"
+                <SelectField
                   value={selectedConsignment}
-                  onChange={(e) => {
-                    setSelectedConsignment(e.target.value);
+                  onChange={(val) => {
+                    setSelectedConsignment(val);
                     setPage(1);
                   }}
-                  placeholder="e.g. MUMINHYMA 1"
-                  style={{
-                    width: "100%",
+                  triggerStyle={{
                     height: "38px",
                     padding: "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
                     fontSize: "13px",
+                    background: "#ffffff",
                     boxSizing: "border-box",
                   }}
-                />
+                >
+                  <option value="">All Consignments</option>
+                  {consignmentOptions.map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  ))}
+                </SelectField>
               </div>
 
               {/* Currency */}
@@ -873,6 +923,7 @@ export function SaleProcessListPage() {
                   type="button"
                   onClick={() => {
                     setSearch("");
+                    setDebouncedSearch("");
                     setPage(1);
                   }}
                   title="Clear search"
@@ -1062,11 +1113,7 @@ export function SaleProcessListPage() {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr>
-                    <td colSpan={10} style={{ textAlign: "center", padding: "40px", color: "#64748b" }}>
-                      Loading sale orders...
-                    </td>
-                  </tr>
+                  <TableSkeletonRows colCount={10} rowCount={8} cellPadding="10px 12px" />
                 ) : orders.length === 0 ? (
                   <tr>
                     <td colSpan={10} style={{ textAlign: "center", padding: "50px", color: "#94a3b8" }}>
@@ -1339,7 +1386,7 @@ export function SaleProcessListPage() {
                 </button>
 
                 {activeOrder.status === "pending" && (
-                  <Can permission="sale_process.update">
+                  <Can permission="sale_process.approve">
                     <button
                       type="button"
                       onClick={() => handleUpdateStatus(activeOrder.id, "confirmed")}
@@ -1367,7 +1414,7 @@ export function SaleProcessListPage() {
                 )}
 
                 {(activeOrder.status === "confirmed" || activeOrder.status === "sales_confirmed") && (
-                  <Can permission="sale_process.update">
+                  <Can permission="sale_process.approve">
                     <button
                       type="button"
                       onClick={() => handleUpdateStatus(activeOrder.id, "pending")}
@@ -1395,7 +1442,7 @@ export function SaleProcessListPage() {
                 )}
 
                 {(activeOrder.status === "confirmed" || activeOrder.status === "sales_confirmed" || activeOrder.status === "admin_approved") ? (
-                  <Can permission="sale_process.update">
+                  <Can permission="sale_process.approve">
                     <button
                       type="button"
                       onClick={() => {
@@ -1441,7 +1488,7 @@ export function SaleProcessListPage() {
                 ) : null}
 
                 {activeOrder.status === "dispatched" && (
-                  <Can permission="sale_process.update">
+                  <Can permission="sale_process.approve">
                     <button
                       type="button"
                       onClick={() => openStatusModal("lr", activeOrder)}
@@ -1469,7 +1516,7 @@ export function SaleProcessListPage() {
                 )}
 
                 {(activeOrder.status === "pending" || activeOrder.status === "confirmed" || activeOrder.status === "sales_confirmed") && (
-                  <Can permission="sale_process.update">
+                  <Can permission="sale_process.approve">
                     <button
                       type="button"
                       onClick={() => openStatusModal("cancel", activeOrder)}

@@ -29,15 +29,58 @@ function notify(profile: Profile | null): void {
 }
 
 let lastProfileSyncTime = 0;
+let profileSyncInFlight: Promise<Profile | null> | null = null;
+const PROFILE_SYNC_COOLDOWN_MS = 5000;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === PROFILE_KEY) {
+      notify(Auth.getProfile());
+    }
+  });
+}
 
 export const Auth = {
-  /** Check if profile sync is needed (throttled to at most once per 60 seconds). */
+  /** Check if profile sync is needed (throttled to at most once per 5 seconds). */
   shouldSyncProfile(): boolean {
-    return Date.now() - lastProfileSyncTime > 60000;
+    return Date.now() - lastProfileSyncTime > PROFILE_SYNC_COOLDOWN_MS;
   },
 
   markProfileSynced(): void {
     lastProfileSyncTime = Date.now();
+  },
+
+  resetProfileSyncCooldown(): void {
+    lastProfileSyncTime = 0;
+  },
+
+  /** Single-flight profile/permissions sync, honoring the short cooldown unless `force` is true. */
+  async syncProfile(
+    fetcher: () => Promise<Profile | null | undefined>,
+    force = false
+  ): Promise<Profile | null> {
+    if (!force && !this.shouldSyncProfile()) {
+      return this.getProfile();
+    }
+    if (profileSyncInFlight) {
+      return profileSyncInFlight;
+    }
+    profileSyncInFlight = (async () => {
+      try {
+        const nextProfile = await fetcher();
+        if (nextProfile) {
+          this.updateProfile(nextProfile);
+          this.markProfileSynced();
+          return nextProfile;
+        }
+      } catch {
+        /* ignore background profile sync errors */
+      } finally {
+        profileSyncInFlight = null;
+      }
+      return this.getProfile();
+    })();
+    return profileSyncInFlight;
   },
 
   /** Subscribe to profile/permission changes. Returns an unsubscribe fn. */
@@ -109,7 +152,7 @@ export const Auth = {
     if (!profile) return false;
     if (profile.username === "admin") return true;
     if (Array.isArray(profile.roles)) {
-      if (profile.roles.includes("super_admin") || profile.roles.includes("admin")) {
+      if (profile.roles.includes("super_admin")) {
         return true;
       }
     }
@@ -128,14 +171,70 @@ export const Auth = {
     if (!code) return true;
     const profile = this.getProfile();
     if (!profile) return false;
+    const rawPerms = Array.isArray(profile.permissions) ? profile.permissions : [];
+
+    // Explicit deny or block check always takes precedence (including over super_admin)
+    if (rawPerms.includes(`deny:${code}`) || rawPerms.includes(`block:${code}`)) return false;
+    if (code.startsWith("feed.") && (rawPerms.includes("deny:feed.view") || rawPerms.includes("block:feed.view"))) {
+      return false;
+    }
+    if (
+      (code.startsWith("crm.leads.") || code.startsWith("leads.")) &&
+      (rawPerms.includes("deny:crm.leads.view") ||
+        rawPerms.includes("block:crm.leads.view") ||
+        rawPerms.includes("deny:leads.view") ||
+        rawPerms.includes("block:leads.view"))
+    ) {
+      return false;
+    }
+    if (
+      code.startsWith("crm.pipelines.") &&
+      (rawPerms.includes("deny:crm.pipelines.view") || rawPerms.includes("block:crm.pipelines.view"))
+    ) {
+      return false;
+    }
+    if (
+      code.startsWith("crm.distribution.") &&
+      (rawPerms.includes("deny:crm.distribution.view") || rawPerms.includes("block:crm.distribution.view"))
+    ) {
+      return false;
+    }
+
     if (this.isSuperAdmin()) return true;
+
+    // Universal Feed access for all authenticated Inhyma users (unless explicitly denied above)
+    if (code === "feed.view" || code === "feed.interact") {
+      return true;
+    }
+
     if (!Array.isArray(profile.permissions)) return false;
     const perms = profile.permissions;
 
-    // Explicit deny or block check
-    if (perms.includes(`deny:${code}`) || perms.includes(`block:${code}`)) return false;
+    // Server-authoritative HRMS module visibility (intersects effective permissions,
+    // explicit DENY overrides, AND assigned location eligibility — never bypassable client-side).
+    const hrmsModuleMap: Record<string, string> = {
+      "hrms.attendance": "attendance",
+      "hrms.leave": "leave",
+      "hrms.expenses": "expenses",
+      "hrms.site_visits": "site_visits",
+      "hrms.payroll": "payroll",
+      "hrms.assets": "assets",
+      "hrms.setup": "setup",
+    };
+    const mappedHrmsMod = hrmsModuleMap[code];
+    if (mappedHrmsMod && Array.isArray(profile.hrms_effective_modules)) {
+      return profile.hrms_effective_modules.includes(mappedHrmsMod);
+    }
 
     if (perms.includes("*") || perms.includes(code)) return true;
+
+    // Legacy Leads <-> Modern CRM Leads compatibility
+    if (code === "crm.leads.view" && (perms.includes("leads.view") || perms.includes("leads.manage"))) {
+      return true;
+    }
+    if (code === "crm.leads.manage" && perms.includes("leads.manage")) {
+      return true;
+    }
 
     // View <-> Read compatibility alias
     if (code.endsWith(".view")) {
@@ -148,31 +247,123 @@ export const Auth = {
       if (perms.includes(viewAlias)) return true;
     }
 
-    // Dedicated HRMS permission: hrms.location_assignments.manage requires explicit grant
-    if (code === "hrms.location_assignments.manage") {
-      return perms.includes("hrms.location_assignments.manage");
+    // Dedicated HRMS permissions requiring explicit grant (never implicitly conferred by broad module/view codes)
+    const explicitOnlyHrmsCodes = new Set([
+      "hrms.location_assignments.manage",
+      "hrms.attendance.approve",
+      "hrms.attendance.configure",
+      "hrms.leave.approve",
+      "hrms.leave.configure",
+      "hrms.expenses.approve",
+      "hrms.expenses.configure",
+      "hrms.payroll.review",
+      "hrms.payroll.configure",
+      "hrms.payroll.approve",
+      "hrms.site_visits.manage",
+      "hrms.setup.view",
+      "hrms.setup.manage",
+      "hrms.employees.manage",
+    ]);
+    if (explicitOnlyHrmsCodes.has(code)) {
+      if (code === "hrms.location_assignments.manage") {
+        return perms.includes("hrms.location_assignments.manage");
+      }
+      if (code === "hrms.setup.view") {
+        return (
+          perms.includes("hrms.setup.view") ||
+          perms.includes("hrms.setup.manage") ||
+          perms.includes("hrms.setup") ||
+          perms.includes("hrms.manage")
+        );
+      }
+      if (code === "hrms.setup.manage") {
+        return (
+          perms.includes("hrms.setup.manage") ||
+          perms.includes("hrms.setup") ||
+          perms.includes("hrms.manage")
+        );
+      }
+      return perms.includes(code) || perms.includes("hrms.manage");
+    }
+    if (code === "hrms.site_visits") {
+      return (
+        perms.includes("hrms.site_visits") ||
+        perms.includes("hrms.site_visits.manage") ||
+        perms.includes("hrms.site_visits.own_view") ||
+        perms.includes("hrms.manage") ||
+        Boolean(profile.hrms_has_assigned_site_visits)
+      );
+    }
+    if (code === "hrms.assets") {
+      return (
+        perms.includes("hrms.assets") ||
+        perms.includes("hrms.assets.own_view") ||
+        perms.includes("hrms.manage")
+      );
+    }
+    if (code === "hrms.setup") {
+      return (
+        perms.includes("hrms.setup") ||
+        perms.includes("hrms.setup.view") ||
+        perms.includes("hrms.setup.manage") ||
+        perms.includes("hrms.manage") ||
+        perms.includes("hrms.location_assignments.manage") ||
+        perms.includes("hrms.leave.configure") ||
+        perms.includes("hrms.expenses.configure") ||
+        perms.includes("hrms.attendance.configure")
+      );
     }
 
-    // HRMS module defaults
-    const isHr = Array.isArray(profile.roles) && (profile.roles.includes("HR") || profile.roles.some((r: any) => String(r).toLowerCase() === "hr"));
+    // HRMS module defaults (fallback when hrms_effective_modules is not in profile)
+    const isHr =
+      Array.isArray(profile.roles) &&
+      (profile.roles.includes("HR") || profile.roles.some((r: any) => String(r).toLowerCase() === "hr"));
     if (isHr) {
-      if (code === "hrms.setup") return perms.includes("hrms.manage") || perms.includes("hrms.setup");
       if (code.startsWith("hrms.")) {
-        // HR permissions are explicitly granted in role_permissions.
-        // If an Admin explicitly revokes a module permission from HR, it is removed from perms.
         const baseCode = code.replace(/\.view$/, "").replace(/\.read$/, "");
         return perms.includes(code) || perms.includes(baseCode) || perms.includes(baseCode + "s");
       }
       return false;
     }
 
-    // Normal employee & manager access to core self-service HRMS modules
-    const hrmsUserModules = ["hrms.attendance", "hrms.leave", "hrms.assets", "hrms.expenses", "hrms.site_visits", "hrms.payroll"];
-    if (hrmsUserModules.includes(code)) {
+    // Baseline self-service HRMS modules ONLY: Attendance, Leave, Expenses, Payroll (own payslips)
+    // Site Visits & Assets are intentionally EXCLUDED (RBAC-BUG-003, RBAC-BUG-006).
+    const hrmsBaselineModules = ["hrms.attendance", "hrms.leave", "hrms.expenses", "hrms.payroll"];
+    if (hrmsBaselineModules.includes(code)) {
       return true;
     }
 
     return false;
+  },
+
+  /**
+   * True iff the signed-in user is an active configured CRM salesperson
+   * (enabled in Salesperson Configuration) and NOT explicitly denied on ``scope``.
+   * Used for common salesperson CRM access without auto-granting RBAC permissions.
+   */
+  isActiveSalesperson(scope?: "leads" | "pipelines"): boolean {
+    const profile = this.getProfile();
+    if (!profile || !profile.crm_is_active_salesperson) return false;
+    const rawPerms = Array.isArray(profile.permissions) ? profile.permissions : [];
+    if (scope === "leads") {
+      if (
+        rawPerms.includes("deny:crm.leads.view") ||
+        rawPerms.includes("block:crm.leads.view") ||
+        rawPerms.includes("deny:leads.view") ||
+        rawPerms.includes("block:leads.view")
+      ) {
+        return false;
+      }
+    }
+    if (scope === "pipelines") {
+      if (
+        rawPerms.includes("deny:crm.pipelines.view") ||
+        rawPerms.includes("block:crm.pipelines.view")
+      ) {
+        return false;
+      }
+    }
+    return true;
   },
 
   can(action: string, page?: string | null): boolean {

@@ -19,11 +19,12 @@ Builds a professional, multi-tab attendance workbook:
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import io
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional, Set
+from typing import Any, Optional, Set
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -107,6 +108,11 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
         "Total Holidays",
     ]
 
+    merged_bounds = {
+        (rng.min_row, rng.min_col, rng.max_row, rng.max_col)
+        for rng in ws.merged_cells.ranges
+    }
+
     for c_idx, expected_h in enumerate(expected_summary, start=1):
         cell_r1 = ws.cell(row=1, column=c_idx)
         if cell_r1.value != expected_h:
@@ -115,14 +121,16 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
                 f"Expected '{expected_h}', got '{cell_r1.value}'."
             )
         # Check vertical merge R1:R2
-        coord_r1 = cell_r1.coordinate
-        coord_r2 = ws.cell(row=2, column=c_idx).coordinate
-        is_merged = any(coord_r1 in rng and coord_r2 in rng for rng in ws.merged_cells.ranges)
+        is_merged = (1, c_idx, 2, c_idx) in merged_bounds
         if not is_merged:
-            raise ValueError(
-                f"Summary header vertical merge validation failed at {coord_r1}:{coord_r2}: "
-                f"Expected column {c_idx} to be merged across Rows 1 & 2."
-            )
+            coord_r1 = cell_r1.coordinate
+            coord_r2 = ws.cell(row=2, column=c_idx).coordinate
+            is_merged = any(coord_r1 in rng and coord_r2 in rng for rng in ws.merged_cells.ranges)
+            if not is_merged:
+                raise ValueError(
+                    f"Summary header vertical merge validation failed at {coord_r1}:{coord_r2}: "
+                    f"Expected column {c_idx} to be merged across Rows 1 & 2."
+                )
 
     # 3. Required 7 daily metrics per date
     expected_metrics = [
@@ -151,17 +159,19 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
             )
 
         # Check Row 1 Horizontal Merge across 7 metric sub-columns
-        coord_start = date_cell.coordinate
-        coord_end = ws.cell(row=1, column=d_end).coordinate
-        is_date_merged = any(
-            coord_start in rng and coord_end in rng
-            for rng in ws.merged_cells.ranges
-        )
+        is_date_merged = (1, d_start, 1, d_end) in merged_bounds
         if not is_date_merged:
-            raise ValueError(
-                f"Date header merge validation failed across {coord_start}:{coord_end}: "
-                f"Expected date '{expected_date_str}' to be merged horizontally across cols {d_start} to {d_end}."
+            coord_start = date_cell.coordinate
+            coord_end = ws.cell(row=1, column=d_end).coordinate
+            is_date_merged = any(
+                coord_start in rng and coord_end in rng
+                for rng in ws.merged_cells.ranges
             )
+            if not is_date_merged:
+                raise ValueError(
+                    f"Date header merge validation failed across {coord_start}:{coord_end}: "
+                    f"Expected date '{expected_date_str}' to be merged horizontally across cols {d_start} to {d_end}."
+                )
 
         # Check Row 2 Daily Metric Subheadings
         for m_idx, expected_m in enumerate(expected_metrics):
@@ -188,23 +198,24 @@ def validate_attendance_matrix_workbook(wb: openpyxl.Workbook, date_list: list[d
         )
 
 
-async def build_monthly_attendance_excel(
-    db: AsyncSession,
-    start_date: date,
-    end_date: date,
-    employee_id: Optional[uuid.UUID] = None,
-    allowed_employee_ids: Optional[Set[uuid.UUID]] = None,
-    is_admin: bool = False,
-    calendar_month_name: Optional[str] = None,
-) -> tuple[io.BytesIO, int, int]:
+def _build_attendance_matrix_workbook_sync(
+    *,
+    date_list: list[date],
+    today: date,
+    shift_name: str,
+    shift_minutes: int,
+    weekly_off_days: set[str],
+    user_rows: list[dict[str, Any]],
+    holiday_rows: list[dict[str, Any]],
+    emp_leave_map: dict[uuid.UUID, dict[date, dict[str, Any]]],
+    emp_att_map: dict[tuple[uuid.UUID, date], dict[str, Any]],
+) -> io.BytesIO:
     """
-    Generate authoritative attendance Excel workbook directly from PostgreSQL data.
-    Enforces Row 1 & Row 2 two-level headers with freeze panes C3 and programmatic validation.
-    Returns: (BytesIO buffer, total_employees_count, total_attendance_records_count).
+    Pure synchronous openpyxl workbook generator + validator executed in a worker thread
+    via asyncio.to_thread so large Excel exports never block the FastAPI asyncio event loop.
+    Operates strictly on plain Python data snapshots (no SQLAlchemy ORM/session access).
     """
-    num_days = (end_date - start_date).days + 1
-    today = datetime.now(IST).date()
-    date_list = [start_date + timedelta(days=i) for i in range(num_days)]
+    num_days = len(date_list)
 
     summary_headers = [
         "Employee Code / ID",
@@ -237,7 +248,6 @@ async def build_monthly_attendance_excel(
         ("REASON", "Reason / Regularization"),
     ]
     num_metrics_per_day = len(daily_metrics)  # 7
-    total_cols = num_summary_cols + num_days * num_metrics_per_day
 
     # Visual Styles
     navy_dark = "1E293B"
@@ -324,6 +334,326 @@ async def build_monthly_attendance_excel(
                 col_letter = get_column_letter(d_start_col + m_idx)
                 ws.column_dimensions[col_letter].width = mw
 
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Attendance Matrix"
+    apply_header_structure(ws1)
+
+    if not user_rows:
+        validate_attendance_matrix_workbook(wb, date_list)
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return buf
+
+    # Precompute date weekday flags once and group attendance by employee for O(1) lookup
+    date_meta: list[tuple[date, bool]] = [
+        (d, d.strftime("%A") in weekly_off_days) for d in date_list
+    ]
+    att_by_uid: dict[uuid.UUID, dict[date, dict[str, Any]]] = {}
+    for (a_uid, a_date), a_rec in emp_att_map.items():
+        att_by_uid.setdefault(a_uid, {})[a_date] = a_rec
+
+    # Pre-bake openpyxl StyleArray objects once so 28k+ matrix cells copy a single
+    # style index tuple instead of allocating 4 StyleProxy objects per cell.
+    from copy import copy as _copy_style
+
+    def _bake_style(font_obj, align_obj, fill_obj):
+        tmp = ws1.cell(row=3, column=1)
+        tmp.font = font_obj
+        tmp.alignment = align_obj
+        tmp.fill = fill_obj
+        tmp.border = thin_border
+        baked = _copy_style(tmp._style)
+        return baked
+
+    summary_styles_by_alt = []
+    for base_f in (white_fill, alt_row_fill):
+        per_col = []
+        for c_idx in range(1, num_summary_cols + 1):
+            f_obj = font_bold if c_idx in (1, 2, 7, 8, 9) else font_regular
+            a_obj = align_left if c_idx in (2, 3, 4) else align_center
+            fl_obj = summary_col_fill if c_idx in (1, 2) else base_f
+            per_col.append(_bake_style(f_obj, a_obj, fl_obj))
+        summary_styles_by_alt.append(tuple(per_col))
+
+    status_styles = {
+        "present": _bake_style(font_badge, align_center, present_fill),
+        "late": _bake_style(font_badge, align_center, late_fill),
+        "holiday": _bake_style(font_badge, align_center, holiday_fill),
+        "weekend": _bake_style(font_badge, align_center, weekend_fill),
+        "leave": _bake_style(font_badge, align_center, leave_fill),
+        "absent": _bake_style(font_badge, align_center, absent_fill),
+        "half_day": _bake_style(font_badge, align_center, half_day_fill),
+    }
+    status_neutral_styles = (
+        _bake_style(font_badge, align_center, white_fill),
+        _bake_style(font_badge, align_center, alt_row_fill),
+    )
+    metric_base_styles = (
+        _bake_style(font_regular, align_center, white_fill),
+        _bake_style(font_regular, align_center, alt_row_fill),
+    )
+    metric_weekend_style = _bake_style(font_regular, align_center, weekend_fill)
+    metric_holiday_style = _bake_style(font_regular, align_center, holiday_fill)
+
+    # Clear scratch cell before populating real data rows
+    ws1._cells.pop((3, 1), None)
+
+    current_row = 3
+
+    for user_idx, u in enumerate(user_rows):
+        uid = u["id"]
+        emp_code = u["emp_code"]
+        emp_name = u["emp_name"]
+        emp_branch = u["emp_branch"]
+        emp_dept = u["emp_dept"]
+        emp_type = u["emp_type"]
+        doj_str = u["doj_str"]
+
+        emp_branch_l = emp_branch.lower()
+        emp_dept_l = emp_dept.lower()
+        emp_hol_map = {}
+        for h in holiday_rows:
+            b_app = h["branch_app"]
+            d_app = h["dept_app"]
+            if ("all" in b_app or emp_branch_l in b_app) and ("all" in d_app or emp_dept_l in d_app):
+                emp_hol_map[h["holiday_date"]] = h["name"]
+
+        leaves_for_emp = emp_leave_map.get(uid)
+        att_for_emp = att_by_uid.get(uid)
+
+        total_working_days = 0
+        paid_days = 0.0
+        present_days = 0.0
+        absent_days = 0.0
+        paid_leave = 0.0
+        unpaid_leave = 0.0
+        total_working_mins = 0
+        total_shift_mins = 0
+        total_ot_mins = 0
+        total_week_offs = 0
+        total_holidays = 0
+
+        daily_eval: list[tuple[str, str, str, str, str, str, str, str, bool]] = []
+        has_records = bool(att_for_emp) or bool(leaves_for_emp)
+
+        for d, is_weekend in date_meta:
+            holiday_name = emp_hol_map.get(d)
+            is_holiday = holiday_name is not None
+            leave_info = leaves_for_emp.get(d) if leaves_for_emp else None
+            att_rec = att_for_emp.get(d) if att_for_emp else None
+
+            if is_weekend:
+                total_week_offs += 1
+            elif is_holiday:
+                total_holidays += 1
+            else:
+                total_working_days += 1
+                total_shift_mins += shift_minutes
+
+            d_status = "-"
+            d_in = "-"
+            d_out = "-"
+            d_hrs = "-"
+            d_shift = shift_name if not is_weekend and not is_holiday else ("Weekly Off" if is_weekend else "Holiday")
+            d_ot = "-"
+            d_reason = "-"
+            badge_type = "neutral"
+
+            if is_holiday:
+                d_status = "HOLIDAY"
+                badge_type = "holiday"
+                d_reason = holiday_name or "Declared Holiday"
+                paid_days += 1.0
+            elif leave_info:
+                lv_weight = leave_info["weight"]
+                lt_label = leave_info["code"] or leave_info["name"]
+                if lv_weight == 0.5:
+                    d_status = f"HALF_DAY LEAVE ({lt_label})"
+                    badge_type = "half_day"
+                    d_reason = f"Approved Half-Day {leave_info['name']}: {leave_info['reason']}".strip()
+                    if leave_info["is_paid"]:
+                        paid_leave += 0.5
+                        paid_days += 0.5
+                    else:
+                        unpaid_leave += 0.5
+                    if att_rec:
+                        wm = att_rec["working_minutes"]
+                        total_working_mins += wm
+                        in_time_dt = to_ist(att_rec["punch_in"])
+                        out_time_dt = to_ist(att_rec["punch_out"])
+                        d_in = in_time_dt.strftime("%I:%M %p") if in_time_dt else "-"
+                        d_out = out_time_dt.strftime("%I:%M %p") if out_time_dt else "-"
+                        d_hrs = format_duration(wm) if wm > 0 else "0h 00m"
+                        present_days += 0.5
+                        paid_days += 0.5
+                    elif d < today:
+                        absent_days += 0.5
+                else:
+                    d_status = f"LEAVE ({lt_label})"
+                    badge_type = "leave"
+                    d_reason = f"Approved {leave_info['name']}: {leave_info['reason']}".strip()
+                    if leave_info["is_paid"]:
+                        paid_leave += 1.0
+                        paid_days += 1.0
+                    else:
+                        unpaid_leave += 1.0
+            elif att_rec:
+                wm = att_rec["working_minutes"]
+                total_working_mins += wm
+
+                ot_m = max(0, wm - shift_minutes) if wm > shift_minutes else 0
+                total_ot_mins += ot_m
+
+                in_time_dt = to_ist(att_rec["punch_in"])
+                out_time_dt = to_ist(att_rec["punch_out"])
+
+                d_in = in_time_dt.strftime("%I:%M %p") if in_time_dt else ("Punched In" if att_rec["punch_in"] else "-")
+                d_out = out_time_dt.strftime("%I:%M %p") if out_time_dt else ("In Progress" if att_rec["punch_in"] and not att_rec["punch_out"] else "-")
+                d_hrs = format_duration(wm) if wm > 0 else ("0h 00m" if att_rec["punch_in"] else "-")
+                d_ot = format_duration(ot_m) if ot_m > 0 else "0h 00m"
+
+                status_raw = att_rec["status"]
+                reg_status = att_rec["regularization_status"]
+                if status_raw in ("PRESENT", "LATE", "IN_PROGRESS", "WORK_FROM_HOME", "ON_DUTY") or reg_status == "APPROVED":
+                    present_days += 1.0
+                    paid_days += 1.0
+                    badge_type = "present" if status_raw != "LATE" else "late"
+                    d_status = status_raw
+                elif status_raw == "HALF_DAY":
+                    present_days += 0.5
+                    absent_days += 0.5
+                    paid_days += 0.5
+                    badge_type = "half_day"
+                    d_status = "HALF_DAY"
+                elif status_raw in ("ABSENT", "LOP"):
+                    absent_days += 1.0
+                    badge_type = "absent"
+                    d_status = "ABSENT"
+                else:
+                    d_status = status_raw
+                    if is_holiday or is_weekend:
+                        paid_days += 1.0
+
+                if reg_status and reg_status != "NONE":
+                    note = att_rec["regularization_reason"] or att_rec["regularization_note"] or ""
+                    d_reason = f"Reg: {reg_status} {note}".strip()
+                elif att_rec["late_minutes"] > 0:
+                    d_reason = f"Late by {att_rec['late_minutes']}m"
+                elif att_rec["early_exit_minutes"] > 0:
+                    d_reason = f"Early exit {att_rec['early_exit_minutes']}m"
+                else:
+                    d_reason = "-"
+
+            elif is_weekend:
+                d_status = "WEEKEND"
+                badge_type = "weekend"
+                paid_days += 1.0
+            else:
+                if has_records:
+                    if d < today:
+                        d_status = "ABSENT"
+                        badge_type = "absent"
+                        absent_days += 1.0
+                    elif d == today:
+                        d_status = "NOT_PUNCHED"
+                        badge_type = "neutral"
+                    else:
+                        d_status = "FUTURE"
+                        badge_type = "neutral"
+                else:
+                    d_status = "—"
+                    badge_type = "neutral"
+
+            daily_eval.append(
+                (d_status, badge_type, d_in, d_out, d_hrs, d_shift, d_ot, d_reason, is_weekend)
+            )
+
+        if not has_records:
+            paid_days = float(total_working_days + total_week_offs + total_holidays)
+
+        emp_summary_data = (
+            emp_code,
+            emp_name,
+            emp_branch,
+            emp_dept,
+            emp_type,
+            doj_str,
+            total_working_days,
+            paid_days,
+            present_days,
+            absent_days,
+            paid_leave,
+            unpaid_leave,
+            format_duration(total_working_mins),
+            format_duration(total_shift_mins),
+            format_duration(total_ot_mins),
+            total_week_offs,
+            total_holidays,
+        )
+
+        r_num = current_row
+        ws1.row_dimensions[r_num].height = 20
+        alt_idx = user_idx & 1
+        row_summary_styles = summary_styles_by_alt[alt_idx]
+        row_status_neutral = status_neutral_styles[alt_idx]
+        row_metric_base = metric_base_styles[alt_idx]
+
+        # Write employee summary and metadata columns (Cols 1 to 17)
+        for c_idx, val in enumerate(emp_summary_data):
+            cell = ws1.cell(row=r_num, column=c_idx + 1, value=val)
+            cell._style = row_summary_styles[c_idx]
+
+        # Write daily attendance metric columns for each date
+        col_cursor = num_summary_cols + 1
+        for d_status, b_type, d_in, d_out, d_hrs, d_shift, d_ot, d_reason, is_wknd in daily_eval:
+            st_cell = ws1.cell(row=r_num, column=col_cursor, value=d_status)
+            st_cell._style = status_styles.get(b_type, row_status_neutral)
+
+            m_style = (
+                metric_weekend_style
+                if is_wknd
+                else (metric_holiday_style if b_type == "holiday" else row_metric_base)
+            )
+            for offset, val in enumerate((d_in, d_out, d_hrs, d_shift, d_ot, d_reason), start=1):
+                m_cell = ws1.cell(row=r_num, column=col_cursor + offset, value=val)
+                m_cell._style = m_style
+
+            col_cursor += num_metrics_per_day
+
+        current_row += 1
+
+    # Programmatically validate before saving
+    validate_attendance_matrix_workbook(wb, date_list)
+
+    wb.active = ws1
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+async def build_monthly_attendance_excel(
+    db: AsyncSession,
+    start_date: date,
+    end_date: date,
+    employee_id: Optional[uuid.UUID] = None,
+    allowed_employee_ids: Optional[Set[uuid.UUID]] = None,
+    is_admin: bool = False,
+    calendar_month_name: Optional[str] = None,
+) -> tuple[io.BytesIO, int, int]:
+    """
+    Generate authoritative attendance Excel workbook directly from PostgreSQL data.
+    Executes async DB queries first, then offloads CPU-intensive openpyxl workbook construction,
+    styling, validation, and serialization via asyncio.to_thread to keep the event loop responsive.
+    Returns: (BytesIO buffer, total_employees_count, total_attendance_records_count).
+    """
+    num_days = (end_date - start_date).days + 1
+    today = datetime.now(IST).date()
+    date_list = [start_date + timedelta(days=i) for i in range(num_days)]
+
     # 1. Fetch attendance policy for shift and weekly off configuration
     policy_res = await db.execute(select(HrmsAttendancePolicy).limit(1))
     policy = policy_res.scalar_one_or_none()
@@ -365,16 +695,20 @@ async def build_monthly_attendance_excel(
     users = list((await db.execute(user_stmt)).scalars().all())
     uids = [u.id for u in users]
 
-    # Handle empty employees case
+    # Handle empty employees case off the event loop
     if not uids:
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Attendance Matrix"
-        apply_header_structure(ws)
-        validate_attendance_matrix_workbook(wb, date_list)
-        buf = io.BytesIO()
-        wb.save(buf)
-        buf.seek(0)
+        buf = await asyncio.to_thread(
+            _build_attendance_matrix_workbook_sync,
+            date_list=date_list,
+            today=today,
+            shift_name=shift_name,
+            shift_minutes=shift_minutes,
+            weekly_off_days=weekly_off_days,
+            user_rows=[],
+            holiday_rows=[],
+            emp_leave_map={},
+            emp_att_map={},
+        )
         return buf, 0, 0
 
     # 3. Batch resolve departments and branch offices for authorized employees
@@ -443,265 +777,76 @@ async def build_monthly_attendance_excel(
     all_attendance = list((await db.execute(att_stmt)).scalars().all())
     total_matched_att_records = len(all_attendance)
 
-    # Index attendance by (employee_id, date)
-    emp_att_map: dict[tuple[uuid.UUID, date], HrmsAttendance] = {}
-    for a in all_attendance:
-        emp_att_map[(a.employee_id, a.attendance_date)] = a
-
-    # Index leaves by employee_id -> dict[date, tuple[HrmsLeaveRequest, HrmsLeaveType]]
-    emp_leave_map: dict[uuid.UUID, dict[date, tuple[HrmsLeaveRequest, HrmsLeaveType]]] = {}
-    for req, lt in all_leaves:
-        cur = max(req.from_date, start_date)
-        req_end = min(req.to_date, end_date)
-        if req.employee_id not in emp_leave_map:
-            emp_leave_map[req.employee_id] = {}
-        while cur <= req_end:
-            emp_leave_map[req.employee_id][cur] = (req, lt)
-            cur += timedelta(days=1)
-
-    # 7. Create Excel Workbook
-    wb = openpyxl.Workbook()
-    ws1 = wb.active
-    ws1.title = "Attendance Matrix"
-    apply_header_structure(ws1)
-
-    current_row = 3
-
-    for user_idx, u in enumerate(users):
-        emp_code = u.employee_code or getattr(u, "code", None) or f"EMP-{str(u.id)[:6].upper()}"
+    # Snapshot plain Python structures before offloading to worker thread
+    user_rows: list[dict[str, Any]] = []
+    for u in users:
         first = u.first_name or ""
         last = u.last_name or ""
-        emp_name = getattr(u, "display_name", None) or f"{first} {last}".strip() or getattr(u, "username", "Employee") or "Employee"
-        emp_branch = branch_map.get(u.id) or "Main Office"
-        emp_dept = dept_map.get(u.id) or getattr(u, "department", None) or "General"
         raw_emp_type = getattr(u.employment_type, "value", u.employment_type) or getattr(u, "employment_status", None) or "Full-Time"
-        emp_type = str(raw_emp_type).replace("_", " ").title() if raw_emp_type else "Full-Time"
-        doj_str = u.date_of_joining.strftime("%Y-%m-%d") if u.date_of_joining else "-"
-
-        emp_hol_map = {}
-        for h in all_holidays:
-            b_app = (h.branch_applicability or "All Branches").lower()
-            d_app = (getattr(h, "department_scope", None) or "All Departments").lower()
-            if ("all" in b_app or emp_branch.lower() in b_app) and ("all" in d_app or emp_dept.lower() in d_app):
-                emp_hol_map[h.holiday_date] = h
-
-        leaves_for_emp = emp_leave_map.get(u.id, {})
-
-        total_working_days = 0
-        paid_days = 0.0
-        present_days = 0.0
-        absent_days = 0.0
-        paid_leave = 0.0
-        unpaid_leave = 0.0
-        total_working_mins = 0
-        total_shift_mins = 0
-        total_ot_mins = 0
-        total_week_offs = 0
-        total_holidays = 0
-        actual_db_punches = 0
-
-        daily_eval = {}
-        has_records = any((u.id, d) in emp_att_map for d in date_list) or len(leaves_for_emp) > 0
-
-        for d in date_list:
-            day_name = d.strftime("%A")
-            is_weekend = day_name in weekly_off_days
-            is_holiday = d in emp_hol_map
-            holiday_obj = emp_hol_map.get(d)
-            leave_info = leaves_for_emp.get(d)
-            att_rec = emp_att_map.get((u.id, d))
-
-            if is_weekend:
-                total_week_offs += 1
-            elif is_holiday:
-                total_holidays += 1
-            else:
-                total_working_days += 1
-                total_shift_mins += shift_minutes
-
-            d_status = "-"
-            d_in = "-"
-            d_out = "-"
-            d_hrs = "-"
-            d_shift = shift_name if not is_weekend and not is_holiday else ("Weekly Off" if is_weekend else "Holiday")
-            d_ot = "-"
-            d_reason = "-"
-            badge_type = "neutral"
-
-            if att_rec:
-                actual_db_punches += 1
-                wm = att_rec.working_minutes or 0
-                total_working_mins += wm
-
-                ot_m = max(0, wm - shift_minutes) if wm > shift_minutes else 0
-                total_ot_mins += ot_m
-
-                in_time_dt = to_ist(att_rec.punch_in)
-                out_time_dt = to_ist(att_rec.punch_out)
-
-                d_in = in_time_dt.strftime("%I:%M %p") if in_time_dt else ("Punched In" if att_rec.punch_in else "-")
-                d_out = out_time_dt.strftime("%I:%M %p") if out_time_dt else ("In Progress" if att_rec.punch_in and not att_rec.punch_out else "-")
-                d_hrs = format_duration(wm) if wm > 0 else ("0h 00m" if att_rec.punch_in else "-")
-                d_ot = format_duration(ot_m) if ot_m > 0 else "0h 00m"
-
-                status_raw = (att_rec.status or "PRESENT").upper()
-                if status_raw in ("PRESENT", "LATE", "IN_PROGRESS", "WORK_FROM_HOME", "ON_DUTY") or att_rec.regularization_status == "APPROVED":
-                    present_days += 1.0
-                    paid_days += 1.0
-                    badge_type = "present" if status_raw != "LATE" else "late"
-                    d_status = status_raw
-                elif status_raw == "HALF_DAY":
-                    present_days += 0.5
-                    absent_days += 0.5
-                    paid_days += 0.5
-                    badge_type = "half_day"
-                    d_status = "HALF_DAY"
-                elif status_raw in ("ABSENT", "LOP"):
-                    absent_days += 1.0
-                    badge_type = "absent"
-                    d_status = "ABSENT"
-                else:
-                    d_status = status_raw
-                    if is_holiday or is_weekend:
-                        paid_days += 1.0
-
-                if att_rec.regularization_status and att_rec.regularization_status != "NONE":
-                    note = att_rec.regularization_reason or att_rec.regularization_note or ""
-                    d_reason = f"Reg: {att_rec.regularization_status} {note}".strip()
-                elif att_rec.late_minutes and att_rec.late_minutes > 0:
-                    d_reason = f"Late by {att_rec.late_minutes}m"
-                elif att_rec.early_exit_minutes and att_rec.early_exit_minutes > 0:
-                    d_reason = f"Early exit {att_rec.early_exit_minutes}m"
-                else:
-                    d_reason = "-"
-
-            elif leave_info:
-                req, lt = leave_info
-                d_status = f"LEAVE ({lt.code or lt.name})"
-                badge_type = "leave"
-                d_reason = f"Approved {lt.name}: {req.reason or ''}".strip()
-                if lt.is_paid:
-                    paid_leave += 1.0
-                    paid_days += 1.0
-                else:
-                    unpaid_leave += 1.0
-            elif is_holiday:
-                d_status = "HOLIDAY"
-                badge_type = "holiday"
-                d_reason = holiday_obj.name if holiday_obj else "Declared Holiday"
-                paid_days += 1.0
-            elif is_weekend:
-                d_status = "WEEKEND"
-                badge_type = "weekend"
-                paid_days += 1.0
-            else:
-                if has_records:
-                    if d < today:
-                        d_status = "ABSENT"
-                        badge_type = "absent"
-                        absent_days += 1.0
-                    elif d == today:
-                        d_status = "NOT_PUNCHED"
-                        badge_type = "neutral"
-                    else:
-                        d_status = "FUTURE"
-                        badge_type = "neutral"
-                else:
-                    d_status = "—"
-                    badge_type = "neutral"
-
-            daily_eval[d] = {
-                "STATUS": (d_status, badge_type),
-                "IN_TIME": (d_in, "neutral"),
-                "OUT_TIME": (d_out, "neutral"),
-                "HOURS": (d_hrs, "neutral"),
-                "SHIFT": (d_shift, "neutral"),
-                "OVERTIME": (d_ot, "neutral"),
-                "REASON": (d_reason, "neutral"),
+        user_rows.append(
+            {
+                "id": u.id,
+                "emp_code": u.employee_code or getattr(u, "code", None) or f"EMP-{str(u.id)[:6].upper()}",
+                "emp_name": getattr(u, "display_name", None) or f"{first} {last}".strip() or getattr(u, "username", "Employee") or "Employee",
+                "emp_branch": branch_map.get(u.id) or "Main Office",
+                "emp_dept": dept_map.get(u.id) or getattr(u, "department", None) or "General",
+                "emp_type": str(raw_emp_type).replace("_", " ").title() if raw_emp_type else "Full-Time",
+                "doj_str": u.date_of_joining.strftime("%Y-%m-%d") if u.date_of_joining else "-",
             }
+        )
 
-        if not has_records:
-            paid_days = float(total_working_days + total_week_offs + total_holidays)
+    holiday_rows: list[dict[str, Any]] = [
+        {
+            "holiday_date": h.holiday_date,
+            "name": h.name,
+            "branch_app": (h.branch_applicability or "All Branches").lower(),
+            "dept_app": (getattr(h, "department_scope", None) or "All Departments").lower(),
+        }
+        for h in all_holidays
+    ]
 
-        emp_summary_data = [
-            emp_code,
-            emp_name,
-            emp_branch,
-            emp_dept,
-            emp_type,
-            doj_str,
-            total_working_days,
-            paid_days,
-            present_days,
-            absent_days,
-            paid_leave,
-            unpaid_leave,
-            format_duration(total_working_mins),
-            format_duration(total_shift_mins),
-            format_duration(total_ot_mins),
-            total_week_offs,
-            total_holidays,
-        ]
+    emp_att_map: dict[tuple[uuid.UUID, date], dict[str, Any]] = {}
+    for a in all_attendance:
+        emp_att_map[(a.employee_id, a.attendance_date)] = {
+            "working_minutes": a.working_minutes or 0,
+            "punch_in": a.punch_in,
+            "punch_out": a.punch_out,
+            "status": (a.status or "PRESENT").upper(),
+            "regularization_status": a.regularization_status or "NONE",
+            "regularization_reason": a.regularization_reason,
+            "regularization_note": a.regularization_note,
+            "late_minutes": a.late_minutes or 0,
+            "early_exit_minutes": a.early_exit_minutes or 0,
+        }
 
-        r_num = current_row
-        ws1.row_dimensions[r_num].height = 20
-        is_alt = (user_idx % 2 == 1)
-        base_fill = alt_row_fill if is_alt else white_fill
+    emp_leave_map: dict[uuid.UUID, dict[date, dict[str, Any]]] = {}
+    for req, lt in all_leaves:
+        is_half = req.from_date == req.to_date and abs(float(req.number_of_days or 1.0) - 0.5) < 1e-6
+        info = {
+            "weight": 0.5 if is_half else 1.0,
+            "code": lt.code,
+            "name": lt.name,
+            "is_paid": bool(lt.is_paid),
+            "reason": req.reason or "",
+        }
+        cur = max(req.from_date, start_date)
+        req_end = min(req.to_date, end_date)
+        lmap = emp_leave_map.setdefault(req.employee_id, {})
+        while cur <= req_end:
+            lmap[cur] = info
+            cur += timedelta(days=1)
 
-        # Write employee summary and metadata columns (Cols 1 to 17)
-        for c_idx, val in enumerate(emp_summary_data, start=1):
-            cell = ws1.cell(row=r_num, column=c_idx, value=val)
-            cell.font = font_bold if c_idx in (1, 2, 7, 8, 9) else font_regular
-            cell.alignment = align_left if c_idx in (2, 3, 4) else align_center
-            cell.fill = summary_col_fill if c_idx in (1, 2) else base_fill
-            cell.border = thin_border
-
-        # Write daily attendance metric columns for each date
-        for d_idx, d_val in enumerate(date_list):
-            d_start_col = num_summary_cols + 1 + d_idx * num_metrics_per_day
-            d_eval = daily_eval[d_val]
-
-            for m_idx, (m_key, m_label) in enumerate(daily_metrics):
-                col_num = d_start_col + m_idx
-                cell_val, b_type = d_eval[m_key]
-                d_cell = ws1.cell(row=r_num, column=col_num, value=cell_val)
-                d_cell.font = font_regular
-                d_cell.alignment = align_center
-                d_cell.border = thin_border
-
-                if m_key == "STATUS":
-                    d_cell.font = font_badge
-                    if b_type == "present":
-                        d_cell.fill = present_fill
-                    elif b_type == "late":
-                        d_cell.fill = late_fill
-                    elif b_type == "holiday":
-                        d_cell.fill = holiday_fill
-                    elif b_type == "weekend":
-                        d_cell.fill = weekend_fill
-                    elif b_type == "leave":
-                        d_cell.fill = leave_fill
-                    elif b_type == "absent":
-                        d_cell.fill = absent_fill
-                    elif b_type == "half_day":
-                        d_cell.fill = half_day_fill
-                    else:
-                        d_cell.fill = base_fill
-                elif b_type == "weekend" or d_val.strftime("%A") in weekly_off_days:
-                    d_cell.fill = weekend_fill
-                elif b_type == "holiday":
-                    d_cell.fill = holiday_fill
-                else:
-                    d_cell.fill = base_fill
-
-        current_row += 1
-
-    # Programmatically validate before saving
-    validate_attendance_matrix_workbook(wb, date_list)
-
-    wb.active = ws1
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
+    # 7. Build, style, validate, and serialize Excel workbook in worker thread
+    buf = await asyncio.to_thread(
+        _build_attendance_matrix_workbook_sync,
+        date_list=date_list,
+        today=today,
+        shift_name=shift_name,
+        shift_minutes=shift_minutes,
+        weekly_off_days=weekly_off_days,
+        user_rows=user_rows,
+        holiday_rows=holiday_rows,
+        emp_leave_map=emp_leave_map,
+        emp_att_map=emp_att_map,
+    )
     return buf, len(users), total_matched_att_records

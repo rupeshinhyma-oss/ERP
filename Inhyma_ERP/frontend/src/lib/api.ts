@@ -126,9 +126,33 @@ export function isAbortError(err: unknown): boolean {
  */
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+type ForbiddenHandler = () => void;
+let forbiddenHandler: ForbiddenHandler | null = null;
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
+}
+
+export function setForbiddenHandler(handler: ForbiddenHandler | null): void {
+  forbiddenHandler = handler;
+}
+
+/**
+ * Keep the server's reason for ending the session (e.g. "This session was signed out") so the login page can say
+ * why the person is there, instead of silently showing an empty login form.  Never overwrites a notice already set.
+ */
+export function rememberSignOutReason(message?: string | null): void {
+  try {
+    if (typeof sessionStorage === "undefined" || sessionStorage.getItem("ihm_login_notice")) return;
+    const text = (message || "").trim();
+    const notice =
+      !text || /invalid or expired access token|unauthorized request/i.test(text)
+        ? "Your session has expired. Please sign in again."
+        : text;
+    sessionStorage.setItem("ihm_login_notice", notice);
+  } catch {
+    /* storage unavailable: the login page simply shows no notice */
+  }
 }
 
 export function handleSessionExpired(force = true): void {
@@ -378,10 +402,15 @@ async function performRequestOnce<T>(path: string, options: RequestInit): Promis
 
   if (response.status === 401) {
     if (!isLoginFlowPath(path)) {
+      rememberSignOutReason(body?.message);
       handleSessionExpired();
     }
     const message = body?.message || defaultMessageForStatus(401);
     throw new ApiError(message, 401, body?.errors || []);
+  }
+
+  if (response.status === 403 && !isLoginFlowPath(path) && !path.startsWith("/auth/profile")) {
+    forbiddenHandler?.();
   }
 
   if (response.status === 204) {
@@ -574,20 +603,26 @@ export async function apiPostMultipart<T>(
   }
 
   if (!response.ok || body.success === false) {
-    throw new ApiError(body.message || defaultMessageForStatus(response.status), response.status, body.errors || []);
+    const anyBody = body as any;
+    const msg =
+      body.message ||
+      (typeof anyBody.detail === "string" ? anyBody.detail : null) ||
+      defaultMessageForStatus(response.status);
+    throw new ApiError(msg, response.status, body.errors || []);
   }
 
   return { data: body.data as T, meta: body.meta };
 }
 
 /**
- * Download a binary / raw file stream (e.g. CSV template or exported PDF/report).
- * Automatically injects authentication tokens and handles token refresh on 401.
+ * Download a binary / raw file stream (e.g. CSV template, exported PDF/report, or Feed media).
+ * Automatically injects authentication tokens, handles single-flight 401 refresh, retries
+ * transient network/5xx failures, and verifies Content-Length completeness when provided.
  */
 export async function apiDownloadBlob(
   path: string,
   options: { signal?: AbortSignal } = {}
-): Promise<{ blob: Blob; filename: string | null }> {
+): Promise<{ blob: Blob; filename: string | null; contentType?: string | null }> {
   const doFetch = async (): Promise<Response> => {
     const token = Auth.getAccessToken();
     const headers: Record<string, string> = {};
@@ -606,32 +641,61 @@ export async function apiDownloadBlob(
     }
   };
 
-  let response = await doFetch();
+  const maxAttempts = MAX_RETRY_ATTEMPTS + 1;
+  let response: Response | null = null;
 
-  if (response.status === 401 && Auth.getRefreshToken()) {
-    const refreshed = await tryRefresh();
-    if (refreshed) {
-      response = await doFetch();
-    }
-  }
-
-  if (response.status === 401) {
-    handleSessionExpired();
-    throw new ApiError(defaultMessageForStatus(401), 401, []);
-  }
-
-  if (!response.ok) {
-    let msg = `Download failed with status ${response.status}.`;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const errBody = await response.json();
-      if (errBody?.message) msg = errBody.message;
-      else if (errBody?.detail) {
-        msg = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+      response = await doFetch();
+
+      if (response.status === 401 && Auth.getRefreshToken()) {
+        const refreshed = await tryRefresh();
+        if (refreshed) {
+          response = await doFetch();
+        }
       }
-    } catch {
-      // not a json error
+
+      if (response.status === 401) {
+        handleSessionExpired();
+        throw new ApiError(defaultMessageForStatus(401), 401, []);
+      }
+
+      if (!response.ok) {
+        let msg = `Download failed with status ${response.status}.`;
+        try {
+          const errBody = await response.json();
+          if (errBody?.message) msg = errBody.message;
+          else if (errBody?.detail) {
+            msg = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+          }
+        } catch {
+          // not a json error
+        }
+        throw new ApiError(msg, response.status, [], response.headers.get("Retry-After"));
+      }
+
+      break;
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      const isLastAttempt = attempt === maxAttempts - 1;
+      const status = err instanceof ApiError ? err.status : null;
+      const isRetryableFailure =
+        status !== null && (status === NETWORK_ERROR_STATUS || RETRYABLE_STATUSES.has(status));
+
+      if (isLastAttempt || !isRetryableFailure) {
+        throw err;
+      }
+
+      const delay =
+        err instanceof ApiError && err.retryAfterMs !== undefined
+          ? err.retryAfterMs
+          : computeRetryDelay(attempt);
+      await sleep(delay);
     }
-    throw new ApiError(msg, response.status, []);
+  }
+
+  if (!response) {
+    throw new ApiError(defaultMessageForStatus(NETWORK_ERROR_STATUS), NETWORK_ERROR_STATUS, []);
   }
 
   let filename: string | null = null;
@@ -643,8 +707,22 @@ export async function apiDownloadBlob(
     }
   }
 
+  const contentType = response.headers.get("Content-Type");
+  const expectedLengthHeader = response.headers.get("Content-Length");
   const blob = await response.blob();
-  return { blob, filename };
+
+  if (expectedLengthHeader) {
+    const expectedLength = Number(expectedLengthHeader);
+    if (Number.isFinite(expectedLength) && expectedLength > 0 && blob.size !== expectedLength) {
+      throw new ApiError(
+        "Downloaded media file was incomplete. Please try again.",
+        NETWORK_ERROR_STATUS,
+        []
+      );
+    }
+  }
+
+  return { blob, filename, contentType };
 }
 
 export function apiPatch<T>(
@@ -985,6 +1063,25 @@ export const InventoryApi = {
   },
 
   /**
+   * Fetch Stock Transactions report list (isolated RBAC under /transaction-report/list).
+   */
+  async listStockTransactions(params?: ProductStockFilterParams) {
+    const qs = new URLSearchParams();
+    if (params?.warehouse && params.warehouse !== "All") qs.set("warehouse", params.warehouse);
+    if (params?.category && params.category !== "All") qs.set("category", params.category);
+    if (params?.sub_category && params.sub_category !== "All") qs.set("sub_category", params.sub_category);
+    if (params?.brand && params.brand !== "All") qs.set("brand", params.brand);
+    if (params?.negative_stock && params.negative_stock !== "Select") qs.set("negative_stock", params.negative_stock);
+    if (params?.status && params.status !== "All") qs.set("status", params.status);
+    if (params?.search) qs.set("search", params.search);
+    if (params?.skip !== undefined) qs.set("skip", String(params.skip));
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+
+    const endpoint = `/transaction-report/list${qs.toString() ? `?${qs.toString()}` : ""}`;
+    return apiGet<any>(endpoint);
+  },
+
+  /**
    * Fetch details for a specific product stock item.
    */
   async getProductStock(stockId: string) {
@@ -1204,4 +1301,4 @@ export const DeletedOrdersApi = {
   async restoreDeletedOrder(id: string) {
     return apiPost<any>(`/sales/deleted-orders/${encodeURIComponent(id)}/restore`, {});
   },
-};
+};

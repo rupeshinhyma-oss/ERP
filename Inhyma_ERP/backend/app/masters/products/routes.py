@@ -9,17 +9,20 @@ entry for ``"product" -> moduleChannel("inventory")``.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.constants import AuditAction
 from app.audit.dependencies import get_audit_service
 from app.audit.service import AuditService
-from app.auth.dependencies import get_current_user
-from app.auth.service import CurrentUser
+from app.auth.dependencies import get_auth_service, get_current_user
+from app.auth.service import AuthService, CurrentUser
 from app.common.list_query import ListQueryParams, get_list_query_params
 from app.common.pagination import PageMeta
 from app.common.storage import MAX_FILE_SIZE, guess_content_type, sanitize_filename, save_uploaded_file
@@ -44,7 +47,7 @@ from app.masters.products.schemas import (
     ProductUpdate,
 )
 from app.masters.products.service import ProductService
-from app.masters.products.models import ProductSpecificationDocument
+from app.masters.products.models import Product, ProductSpecificationDocument
 from app.rbac.dependencies import require_any_permission, require_permission
 from app.integration.jobs import enqueue_dispatch
 from app.integration.repository import IntegrationOutboxRepository
@@ -143,7 +146,7 @@ async def create_product(
     payload: ProductCreate,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.create")),
+    current_user: CurrentUser = Depends(require_any_permission("product.create", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -190,7 +193,7 @@ async def list_products(
     request: Request,
     query: ListQueryParams = Depends(get_list_query_params),
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.view", "product.manage")),
 ) -> dict:
     """List products, with search/sort/filter/pagination."""
     products, total = await service.list_paginated(query)
@@ -200,12 +203,80 @@ async def list_products(
     return build_success_response(data=data, request_id=request.state.request_id, meta=meta)
 
 
+_PRODUCT_LOOKUP_PERMISSIONS = (
+    "product.view",
+    "product.read",
+    "product.manage",
+    "inventory.view",
+    "purchase.view",
+    "localpurchase.view",
+    "importpurchase.view",
+    "saleorder.view",
+    "proforma.view",
+    "crm.leads.view",
+    "crm.view",
+    "inquiry.view",
+    "reorder.view",
+    "stock_transactions.view",
+    "cargo_overview.view",
+    "financial_planning.view",
+)
+
+
+@router.get("/lookup", summary="Lightweight id/name lookup for products")
+async def lookup_products(
+    request: Request,
+    ids: str | None = Query(
+        default=None,
+        description="Optional comma-separated product UUIDs to resolve in a single batch.",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+    _current_user: CurrentUser = Depends(require_any_permission(*_PRODUCT_LOOKUP_PERMISSIONS)),
+) -> dict:
+    """Return lightweight {id, name, product_name, product_code} pairs for products.
+
+    Preserves the exact same permission set as GET /masters/products/{product_id}
+    while allowing list pages (Companies, Suppliers, etc.) to resolve product names
+    in a single query instead of fanning out per-ID requests.
+    """
+    stmt = (
+        select(Product.id, Product.product_name, Product.product_code)
+        .where(Product.deleted_at.is_(None))
+        .order_by(Product.product_name.asc())
+    )
+    if ids:
+        parsed_ids: list[uuid.UUID] = []
+        for raw in ids.split(","):
+            raw_clean = raw.strip()
+            if not raw_clean:
+                continue
+            try:
+                parsed_ids.append(uuid.UUID(raw_clean))
+            except ValueError:
+                continue
+        if not parsed_ids:
+            return build_success_response(data=[], request_id=request.state.request_id)
+        stmt = stmt.where(Product.id.in_(parsed_ids))
+
+    rows = (await db.execute(stmt)).all()
+    data = [
+        {
+            "id": str(row.id),
+            "name": row.product_name,
+            "product_name": row.product_name,
+            "product_code": row.product_code,
+        }
+        for row in rows
+    ]
+    return build_success_response(data=data, request_id=request.state.request_id)
+
+
 @router.get("/export", summary="Export products to CSV/Excel")
 async def export_products(
     request: Request,
     format: str = "csv",
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.export")),
+    current_user: CurrentUser = Depends(require_any_permission("product.export", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> Response:
     """Export every product as a CSV or XLSX file."""
@@ -234,7 +305,7 @@ async def import_products(
     file: UploadFile = File(...),
     update_existing: bool = False,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.import")),
+    current_user: CurrentUser = Depends(require_any_permission("product.import", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
 ) -> dict:
     """Import products from an uploaded CSV/XLSX file, validating every row."""
@@ -263,7 +334,7 @@ async def import_products(
 @router.post("/upload-image", summary="Upload product image to Supabase Storage")
 async def upload_product_image(
     file: UploadFile = File(...),
-    _current_user: CurrentUser = Depends(require_permission("product.create")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.create", "product.update", "product.manage")),
 ) -> dict:
     """
     Upload a product image to Supabase Storage (bucket 'product-images'),
@@ -311,7 +382,7 @@ async def upload_product_specification_document(
     file: UploadFile = File(...),
     product_id: str | None = Form(None),
     db: AsyncSession = Depends(get_db_session),
-    current_user: CurrentUser = Depends(require_any_permission("product.create", "product.update")),
+    current_user: CurrentUser = Depends(require_any_permission("product.create", "product.update", "product.manage")),
 ) -> dict:
     """
     Store any uploaded Product Specification document directly in the database.
@@ -353,7 +424,8 @@ async def upload_product_specification_document(
     await db.flush()
 
     origin = _resolve_public_api_origin(request)
-    doc_url = f"{origin}{settings.API_V1_PREFIX}/masters/products/specification-documents/{doc.id}/{clean_name}"
+    sig = _sign_spec_doc_id(doc.id)
+    doc_url = f"{origin}{settings.API_V1_PREFIX}/masters/products/specification-documents/{doc.id}/{clean_name}?sig={sig}"
 
     if parsed_product_id is not None:
         from app.masters.products.models import Product as ProductModel
@@ -384,6 +456,44 @@ async def upload_product_specification_document(
     )
 
 
+def _sign_spec_doc_id(doc_id: uuid.UUID) -> str:
+    """Create a deterministic HMAC-SHA256 access signature bound to a specification document ID."""
+    key = (settings.JWT_SECRET_KEY or "spec-doc-key").encode("utf-8")
+    msg = f"spec-doc:{doc_id}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+
+
+def _verify_spec_doc_sig(doc_id: uuid.UUID, sig: str | None) -> bool:
+    if not sig:
+        return False
+    expected = _sign_spec_doc_id(doc_id)
+    return hmac.compare_digest(sig.strip(), expected)
+
+
+async def _authorize_specification_document_request(
+    doc_id: uuid.UUID,
+    request: Request,
+    sig: str | None,
+    auth_service: AuthService,
+) -> None:
+    """Require either a valid signed link (?sig=) OR an authenticated Bearer session."""
+    if _verify_spec_doc_sig(doc_id, sig):
+        return
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        raw_token = auth_header[7:].strip()
+        if raw_token:
+            try:
+                await auth_service.verify_access_token(raw_token)
+                return
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail="Invalid or expired access token.") from exc
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication or a valid signed specification link is required.",
+    )
+
+
 async def _serve_specification_document(doc_id: uuid.UUID, db: AsyncSession) -> Response:
     doc = await db.get(ProductSpecificationDocument, doc_id)
     if doc is None or not doc.file_data:
@@ -397,7 +507,9 @@ async def _serve_specification_document(doc_id: uuid.UUID, db: AsyncSession) -> 
         media_type=media_type,
         headers={
             "Content-Disposition": f'{disposition}; filename="{safe_name}"',
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -405,9 +517,13 @@ async def _serve_specification_document(doc_id: uuid.UUID, db: AsyncSession) -> 
 @router.get("/specification-documents/{doc_id}", summary="Stream specification document from DB")
 async def get_product_specification_document(
     doc_id: uuid.UUID,
+    request: Request,
+    sig: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db_session),
+    auth_service: AuthService = Depends(get_auth_service),
 ) -> Response:
-    """Serve a DB-stored product specification document by ID."""
+    """Serve a DB-stored product specification document by ID (authenticated or signed link)."""
+    await _authorize_specification_document_request(doc_id, request, sig, auth_service)
     return await _serve_specification_document(doc_id, db)
 
 
@@ -415,9 +531,13 @@ async def get_product_specification_document(
 async def get_product_specification_document_named(
     doc_id: uuid.UUID,
     filename: str,
+    request: Request,
+    sig: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db_session),
+    auth_service: AuthService = Depends(get_auth_service),
 ) -> Response:
-    """Serve a DB-stored product specification document with clean filename in URL."""
+    """Serve a DB-stored product specification document with clean filename in URL (authenticated or signed link)."""
+    await _authorize_specification_document_request(doc_id, request, sig, auth_service)
     return await _serve_specification_document(doc_id, db)
 
 
@@ -426,9 +546,9 @@ async def bulk_delete_products(
     payload: BulkDeletePayload,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("product.delete", "product.manage")),
     # Spec: Bulk Delete is admin level -> needs the Bulk Actions permission as well as the delete permission.
-    _bulk_allowed: CurrentUser = Depends(require_permission("product.bulk_action")),
+    _bulk_allowed: CurrentUser = Depends(require_any_permission("product.bulk_action", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -460,7 +580,7 @@ async def get_machine_spares_universal_view(
     request: Request,
     search: str | None = None,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.view", "product.manage")),
 ) -> dict:
     """Return machine-wise spare parts mapping."""
     data = await service.get_machine_spares_universal_view(search=search)
@@ -472,7 +592,7 @@ async def map_machine_spare(
     payload: MachineSpareMappingIn,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.update")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.update", "product.manage")),
 ) -> dict:
     """Link a spare part to a machine."""
     mapping = await service.map_machine_spare(
@@ -489,7 +609,7 @@ async def unmap_machine_spare(
     payload: MachineSpareUnmapIn,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.update")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.update", "product.manage")),
 ) -> dict:
     """Unlink a spare part from a machine."""
     success = await service.unmap_machine_spare(
@@ -504,7 +624,7 @@ async def get_package_dimensions_report(
     request: Request,
     search: str | None = None,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.view")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.view", "product.manage")),
 ) -> dict:
     """Return dimensions and weights for each package across multi-package products."""
     data = await service.get_package_dimensions_report(search=search)
@@ -516,7 +636,7 @@ async def export_package_dimensions(
     format: str = "csv",
     search: str | None = None,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(require_permission("product.export")),
+    _current_user: CurrentUser = Depends(require_any_permission("product.export", "product.manage")),
 ) -> Response:
     """Export package dimensions to CSV or Excel."""
     rows = await service.get_package_dimensions_report(search=search)
@@ -560,7 +680,26 @@ async def get_product(
     product_id: uuid.UUID,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    _current_user: CurrentUser = Depends(get_current_user),
+    _current_user: CurrentUser = Depends(
+        require_any_permission(
+            "product.view",
+            "product.read",
+            "product.manage",
+            "inventory.view",
+            "purchase.view",
+            "localpurchase.view",
+            "importpurchase.view",
+            "saleorder.view",
+            "proforma.view",
+            "crm.leads.view",
+            "crm.view",
+            "inquiry.view",
+            "reorder.view",
+            "stock_transactions.view",
+            "cargo_overview.view",
+            "financial_planning.view",
+        )
+    ),
 ) -> dict:
     """Fetch a single product by ID (authenticated lookup)."""
     product = await service.get_by_id_or_raise(product_id)
@@ -574,7 +713,7 @@ async def update_product(
     payload: ProductUpdate,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.update")),
+    current_user: CurrentUser = Depends(require_any_permission("product.update", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -621,7 +760,7 @@ async def activate_product(
     product_id: uuid.UUID,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.update")),
+    current_user: CurrentUser = Depends(require_any_permission("product.update", "product.bulk_action", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -654,7 +793,7 @@ async def deactivate_product(
     product_id: uuid.UUID,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.update")),
+    current_user: CurrentUser = Depends(require_any_permission("product.update", "product.bulk_action", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),
@@ -686,7 +825,7 @@ async def delete_product(
     product_id: uuid.UUID,
     request: Request,
     service: ProductService = Depends(get_product_service),
-    current_user: CurrentUser = Depends(require_permission("product.delete")),
+    current_user: CurrentUser = Depends(require_any_permission("product.delete", "product.manage")),
     audit_service: AuditService = Depends(get_audit_service),
     db: AsyncSession = Depends(get_db_session),
     dispatcher: EventDispatcher = Depends(get_event_dispatcher),

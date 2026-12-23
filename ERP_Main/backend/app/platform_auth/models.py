@@ -51,6 +51,7 @@ class PlatformAdmin(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(30), unique=True, nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[PlatformAdminRole] = mapped_column(
         SAEnum(PlatformAdminRole, name="platform_admin_role", native_enum=False, length=20),

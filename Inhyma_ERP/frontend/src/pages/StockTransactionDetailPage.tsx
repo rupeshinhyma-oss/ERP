@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { SortHeader } from "@/components/SortHeader";
+import { TableSkeletonRows } from "@/components/Skeleton";
 import {
   InventoryApi,
   type ProductStockLedgerResponse,
   type StockTransactionLedgerEntry,
 } from "@/lib/api";
+import { useAuth } from "@/lib/hooks";
 import "@/styles/productStock.css";
 
 function getBadgeVariant(txType: string): string {
@@ -48,6 +50,9 @@ function formatQtyNumber(val: number): string {
 export function StockTransactionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { hasPermission } = useAuth();
+  const canExport =
+    hasPermission("stock_transactions.export") || hasPermission("stock_transactions.manage");
 
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -313,6 +318,7 @@ export function StockTransactionDetailPage() {
 
   const handleExport = useCallback(
     async (format: "xlsx" | "csv") => {
+      if (!canExport) return;
       setActionMenuOpen(false);
       const XLSX = await import("xlsx");
       const rows = sortedEntries.map((entry) => ({
@@ -331,7 +337,7 @@ export function StockTransactionDetailPage() {
       const safeSlug = (productName || "Product").replace(/[^a-zA-Z0-9_-]+/g, "_");
       XLSX.writeFile(wb, `${safeSlug}_Stock_Transactions.${format}`);
     },
-    [sortedEntries, productName]
+    [canExport, sortedEntries, productName]
   );
 
   const startEntryNum = totalEntries === 0 ? 0 : (safePage - 1) * perPage + 1;
@@ -393,22 +399,26 @@ export function StockTransactionDetailPage() {
 
               {actionMenuOpen && (
                 <div className="stock-tx-action-menu" role="menu">
-                  <button
-                    type="button"
-                    className="stock-tx-action-item"
-                    role="menuitem"
-                    onClick={() => handleExport("xlsx")}
-                  >
-                    Export to Excel (.xlsx)
-                  </button>
-                  <button
-                    type="button"
-                    className="stock-tx-action-item"
-                    role="menuitem"
-                    onClick={() => handleExport("csv")}
-                  >
-                    Export to CSV (.csv)
-                  </button>
+                  {canExport && (
+                    <>
+                      <button
+                        type="button"
+                        className="stock-tx-action-item"
+                        role="menuitem"
+                        onClick={() => handleExport("xlsx")}
+                      >
+                        Export to Excel (.xlsx)
+                      </button>
+                      <button
+                        type="button"
+                        className="stock-tx-action-item"
+                        role="menuitem"
+                        onClick={() => handleExport("csv")}
+                      >
+                        Export to CSV (.csv)
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="stock-tx-action-item"
@@ -666,11 +676,7 @@ export function StockTransactionDetailPage() {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: "center", padding: "32px 12px", color: "#64748b" }}>
-                      Loading stock transactions...
-                    </td>
-                  </tr>
+                  <TableSkeletonRows colCount={7} rowCount={8} cellPadding="10px 12px" />
                 ) : errorMsg ? (
                   <tr>
                     <td colSpan={7} style={{ textAlign: "center", padding: "32px 12px", color: "#dc2626" }}>

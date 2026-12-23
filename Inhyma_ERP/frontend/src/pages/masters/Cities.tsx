@@ -21,9 +21,9 @@ const EMPTY: FormState = {
 };
 
 export function CitiesPage() {
-  const countries = useLookup<Country>("/masters/countries", 250);
-  const states = useLookup<State>("/masters/states", 1000);
-  const districts = useLookup<District>("/masters/districts", 2000);
+  const countries = useLookup<Country>("/masters/countries/lookup", 250);
+  const states = useLookup<State>("/masters/states/lookup", 1000);
+  const districts = useLookup<District>("/masters/districts/lookup", 2000);
 
   const countryName = useNameMap(countries.items, (c) => c.name);
   const stateName = useNameMap(states.items, (s) => s.name);

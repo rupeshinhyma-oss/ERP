@@ -41,6 +41,7 @@ import {
   type SheetRow,
 } from "@/components/ImportWizard";
 import { apiGet, apiPatch, apiPost, apiPostMultipart, downloadExport, errorMessage, API_ORIGIN } from "@/lib/api";
+import { useAuth } from "@/lib/hooks";
 import { useLookup } from "@/lib/lookups";
 import { useLiveModule } from "@/lib/live/useLive";
 import type {
@@ -354,22 +355,6 @@ export function computeCbm(lStr?: string | number, wStr?: string | number, hStr?
 
 const isUUID = (s?: string | null): boolean =>
   !!s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
-
-// Known HSN mappings for legacy ERP catalog products
-const PRODUCT_HSN_MAP: Record<string, string> = {
-  "ISL150 Rotary PFS 4 Stations": "8422.30.00",
-  "DZ800 Double Face Shaping Vacuum Machine 10Kgs": "8422.30.00",
-  "Sensor (Banding)": "8422.90.90",
-  "ISL250 Rotary PFS 8 Head With Zipper & Nitrogen": "8423.30.00",
-  "XLSG36100 Capping Machine": "8423.30.00",
-  "Automatic Tube Filling & Sealing Machine": "8423.30.00",
-  "Semi Automatic MAP (Vacuum + 2 Gases) Tray/Cup Sealing Machine": "8423.30.00",
-  "Cup Filler 16LTR": "8422.30.00",
-  "AF1000T Auto Auger Filler Conveyor 30LTR": "8422.30.00",
-  "PFFS200 Pneumatic 4 Side Sealer 240mm PLC": "8422.40.00",
-  "PFFS1000 Pneumatic Centre Sealer 420mm PLC": "8422.40.00",
-  "GF100FD Granular Filler Double Head FFS": "8422.40.00",
-};
 
 // Initial Seed Products matching screenshot erp.inhymasolutions.com/product/list
 export const INITIAL_PRODUCT_MASTER_ITEMS: Product[] = [
@@ -757,6 +742,14 @@ export function ProductSkeletonRows({
 }
 
 export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: { defaultAdd?: boolean; defaultFilterOpen?: boolean } = {}) {
+  const { hasPermission } = useAuth();
+  const canManageAll = hasPermission("product.manage");
+  const canCreate = canManageAll || hasPermission("product.create");
+  const canUpdate = canManageAll || hasPermission("product.update");
+  const canDelete = canManageAll || hasPermission("product.delete");
+  const canExport = canManageAll || hasPermission("product.export");
+  const canImport = canManageAll || hasPermission("product.import");
+  const canBulkAction = canManageAll || hasPermission("product.bulk_action");
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -804,7 +797,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
 
   const allUoms = useMemo(() => {
     const list = [...uoms.items];
-    for (const su of (isTestMode || uoms.items.length === 0) ? STANDARD_UOMS : []) {
+    for (const su of isTestMode ? STANDARD_UOMS : []) {
       if (!list.some((u) => u.id === su.id || u.code?.toUpperCase() === su.code)) {
         list.push(su as unknown as Uom);
       }
@@ -844,8 +837,6 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
     const cat = findCategoryById(p.category_id);
     if (cat?.name) return cat.name;
     if ((p as any).category_name) return (p as any).category_name;
-    if (p.category_id === "cat-machines") return "Machines";
-    if (p.category_id === "cat-spares") return "Spares";
     return "";
   };
 
@@ -853,7 +844,6 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
     if (!p) return false;
     const catName = getCategoryNameForProduct(p).toLowerCase();
     if (catName.includes("spare")) return true;
-    if (p.category_id === "cat-spares") return true;
     if ((p.product_type || "").trim().toLowerCase() === "spare part") return true;
     return false;
   };
@@ -917,7 +907,15 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   };
 
   // Dynamic Column Freezing removed per user request
-  const displayOrder = useMemo(() => Array.from({ length: 13 }, (_, i) => i), []);
+  const displayOrder = useMemo(
+    () =>
+      Array.from({ length: 13 }, (_, i) => i).filter((idx) => {
+        if (idx === 0 && !canBulkAction) return false;
+        if (idx === 12 && !canUpdate) return false;
+        return true;
+      }),
+    [canBulkAction, canUpdate]
+  );
   const tableRef = useRef<HTMLTableElement>(null);
 
   useEffect(() => {
@@ -947,7 +945,9 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
 
 
   // Add / Edit Form State
-  const [isFormOpen, setIsFormOpen] = useState(defaultAdd || (typeof window !== "undefined" && window.location.pathname.toLowerCase().includes("add")));
+  const [isFormOpen, setIsFormOpen] = useState(
+    () => canCreate && (defaultAdd || (typeof window !== "undefined" && window.location.pathname.toLowerCase().includes("add")))
+  );
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [formState, setFormState] = useState<Record<string, any>>({});
   const [nameSuggestionsOpen, setNameSuggestionsOpen] = useState(false);
@@ -1155,7 +1155,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
         const q = searchTerm.toLowerCase();
         const brandName = brands.items.find((b) => b.id === p.brand_id)?.name || "";
         const subCatName = subCategories.items.find((sc) => sc.id === p.sub_category_id)?.name || "";
-        const hsn = p.hsn_number || PRODUCT_HSN_MAP[p.product_name_tally || p.product_name || ""] || "";
+        const hsn = p.hsn_number || "";
 
         const match =
           (p.product_name_tally && p.product_name_tally.toLowerCase().includes(q)) ||
@@ -1219,8 +1219,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
           valB = b.standard_price || 0;
           break;
         case 7: // HSN
-          valA = a.hsn_number || PRODUCT_HSN_MAP[a.product_name_tally || a.product_name || ""] || "";
-          valB = b.hsn_number || PRODUCT_HSN_MAP[b.product_name_tally || b.product_name || ""] || "";
+          valA = a.hsn_number || "";
+          valB = b.hsn_number || "";
           break;
         case 8: // UOM
           valA = (uoms.items.find((x) => x.id === a.uom_id)?.name || "").toLowerCase();
@@ -1367,7 +1367,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
       const code = (p.product_code || "").toLowerCase();
       const brand = (brands.items.find((b) => b.id === p.brand_id)?.name || "").toLowerCase();
       const sub = (subCategories.items.find((sc) => sc.id === p.sub_category_id)?.name || "").toLowerCase();
-      const hsn = (p.hsn_number || PRODUCT_HSN_MAP[p.product_name_tally || p.product_name || ""] || "").toLowerCase();
+      const hsn = (p.hsn_number || "").toLowerCase();
       return (
         name.includes(term) ||
         code.includes(term) ||
@@ -1464,6 +1464,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
 
   // Open Create Form
   const handleOpenCreate = () => {
+    if (!canCreate) return;
     setEditingProduct(null);
     const activeTaxes = allTaxes.filter((t) => (t.status || "active").toLowerCase() !== "inactive");
     const activeCategories = allCategories.filter((c) => (c.status || "active").toLowerCase() !== "inactive");
@@ -1515,16 +1516,12 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
 
   // Open Edit Form
   const handleOpenEdit = (p: Product) => {
+    if (!canUpdate) return;
     setEditingProduct(p);
-    // Prefer the real FK from the backend; fall back to matching the
-    // legacy PRODUCT_HSN_MAP-derived code (pre-migration local seed rows
-    // that were never saved against a real Tax record) by HSN number.
-    const fallbackHsnNumber = PRODUCT_HSN_MAP[p.product_name_tally || p.product_name || ""] || "8422.30.00";
     const activeTaxesForEdit = allTaxes.filter((t) => (t.status || "active").toLowerCase() !== "inactive");
     const resolvedTax =
       findTaxById(p.hsn_id) ||
       findTaxByHsnNumber(p.hsn_number) ||
-      findTaxByHsnNumber(fallbackHsnNumber) ||
       activeTaxesForEdit[0] ||
       allTaxes[0];
     const resolvedCat = p.category_id ? findCategoryById(p.category_id) : undefined;
@@ -1892,7 +1889,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
 
   // Bulk Actions
   const handleBulkActivate = async () => {
-    if (selectedIds.length === 0) return;
+    if ((!canBulkAction && !canUpdate) || selectedIds.length === 0) return;
     for (const id of selectedIds) {
       apiPatch(`/masters/products/${id}/activate`, {}).catch(() => { });
     }
@@ -1903,7 +1900,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   };
 
   const handleBulkDeactivate = async () => {
-    if (selectedIds.length === 0) return;
+    if ((!canBulkAction && !canUpdate) || selectedIds.length === 0) return;
     for (const id of selectedIds) {
       apiPatch(`/masters/products/${id}/deactivate`, {}).catch(() => { });
     }
@@ -1914,7 +1911,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   };
 
   const handleBulkDelete = async () => {
-    if (selectedIds.length === 0) return;
+    if (!canDelete || !canBulkAction || selectedIds.length === 0) return;
     // Strict zero-stock lock: check if any selected product has current_stock > 0
     const stockItems = products.filter((p) => selectedIds.includes(p.id) && (p.current_stock ?? 0) > 0);
     if (stockItems.length > 0) {
@@ -1941,9 +1938,10 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   };
 
   // Full-page Add/Edit Form view
-  if (isFormOpen) {
+  if (isFormOpen && (editingProduct ? canUpdate : canCreate)) {
     return (
-      <AppShell activeKey="masters-products">
+      <AppShell activeKey="masters-products" pageClassName="mob-fix-products">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <div className="pm-form-page">
           <div className="pm-form-topbar">
             <h1 className="pm-form-title">
@@ -2835,18 +2833,20 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
         subtitle={drawerProduct.product_name_tally || drawerProduct.product_name || ""}
         maxWidth="min(900px, 95vw)"
         headerActions={
-          <button
-            type="button"
-            className="pm-btn-add"
-            style={{ fontSize: "13px", padding: "7px 16px", fontWeight: 600 }}
-            onClick={() => {
-              const prod = drawerProduct;
-              setDrawerProduct(null);
-              handleOpenEdit(prod);
-            }}
-          >
-            Edit Product
-          </button>
+          canUpdate ? (
+            <button
+              type="button"
+              className="pm-btn-add"
+              style={{ fontSize: "13px", padding: "7px 16px", fontWeight: 600 }}
+              onClick={() => {
+                const prod = drawerProduct;
+                setDrawerProduct(null);
+                handleOpenEdit(prod);
+              }}
+            >
+              Edit Product
+            </button>
+          ) : undefined
         }
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -2879,7 +2879,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
               <div><strong>Category:</strong> {getCategoryNameForProduct(drawerProduct) || "—"}</div>
               <div><strong>Brand:</strong> {brands.items.find((b) => b.id === drawerProduct.brand_id)?.name || "Yinglima"}</div>
               <div><strong>Sub Category:</strong> {subCategories.items.find((sc) => sc.id === drawerProduct.sub_category_id)?.name || "Miscellaneous"}</div>
-              <div><strong>HSN Code:</strong> {drawerProduct.hsn_number || PRODUCT_HSN_MAP[drawerProduct.product_name_tally || ""] || "8422.30.00"}</div>
+              <div><strong>HSN Code:</strong> {drawerProduct.hsn_number || "—"}</div>
               <div><strong>GST %:</strong> {drawerProduct.gst_percent != null ? `${drawerProduct.gst_percent}%` : "18%"}</div>
               <div><strong>Import Duty:</strong> {drawerProduct.import_duty_percent != null ? `${drawerProduct.import_duty_percent}%` : "7.5%"}</div>
               <div><strong>UOM:</strong> {uoms.items.find((u) => u.id === drawerProduct.uom_id)?.code || "NOS"}</div>
@@ -3080,51 +3080,55 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                     {drawerSelectedSpares.length} Selected
                   </span>
                 </h4>
-                <button
-                  type="button"
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: "#0061f2",
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    padding: "2px 6px",
-                  }}
-                  onClick={() => {
-                    const machine = drawerProduct;
-                    setDrawerProduct(null);
-                    handleOpenMachineSpares(machine);
-                  }}
-                  title={`Manage spare parts of ${drawerProduct.product_name_tally || drawerProduct.product_name || "Machine"}`}
-                >
-                  Manage Spare Parts →
-                </button>
-              </div>
-
-              {drawerSelectedSpares.length === 0 ? (
-                <div style={{ fontSize: "13px", color: "#64748b", padding: "10px 0", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
-                  <span>No spare parts currently selected for this machine.</span>
+                {(canUpdate || drawerSelectedSpares.length > 0) && (
                   <button
                     type="button"
                     style={{
-                      background: "#0061f2",
-                      color: "#ffffff",
+                      background: "none",
                       border: "none",
-                      padding: "6px 14px",
-                      borderRadius: "4px",
-                      fontSize: "12.5px",
+                      color: "#0061f2",
+                      fontSize: "13px",
                       fontWeight: 600,
                       cursor: "pointer",
+                      padding: "2px 6px",
                     }}
                     onClick={() => {
                       const machine = drawerProduct;
                       setDrawerProduct(null);
                       handleOpenMachineSpares(machine);
                     }}
+                    title={`${canUpdate ? "Manage" : "View"} spare parts of ${drawerProduct.product_name_tally || drawerProduct.product_name || "Machine"}`}
                   >
-                    + Select Spare Parts
+                    {canUpdate ? "Manage Spare Parts →" : "View Spare Parts →"}
                   </button>
+                )}
+              </div>
+
+              {drawerSelectedSpares.length === 0 ? (
+                <div style={{ fontSize: "13px", color: "#64748b", padding: "10px 0", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+                  <span>No spare parts currently selected for this machine.</span>
+                  {canUpdate && (
+                    <button
+                      type="button"
+                      style={{
+                        background: "#0061f2",
+                        color: "#ffffff",
+                        border: "none",
+                        padding: "6px 14px",
+                        borderRadius: "4px",
+                        fontSize: "12.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                      onClick={() => {
+                        const machine = drawerProduct;
+                        setDrawerProduct(null);
+                        handleOpenMachineSpares(machine);
+                      }}
+                    >
+                      + Select Spare Parts
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div style={{ overflowX: "auto" }}>
@@ -3145,7 +3149,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                         const brandName = brands.items.find((b) => b.id === sp.brand_id)?.name || "—";
                         const subCatName = subCategories.items.find((sc) => sc.id === sp.sub_category_id)?.name || "—";
                         const uomName = uoms.items.find((u) => u.id === sp.uom_id)?.code || "NOS";
-                        const hsn = sp.hsn_number || PRODUCT_HSN_MAP[sp.product_name_tally || sp.product_name || ""] || "—";
+                        const hsn = sp.hsn_number || "—";
                         const displayName = sp.product_name_tally || sp.product_name || "—";
                         return (
                           <tr key={sp.id} style={{ borderBottom: "1px solid #e2e8f0" }}>
@@ -3274,7 +3278,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
     const endIndex = Math.min(startIndex + sparesPerPage, totalSparesCount);
 
     return (
-      <AppShell activeKey="masters-products" pageClassName="page-product-master">
+      <AppShell activeKey="masters-products" pageClassName="page-product-master mob-fix-products">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page pm-spares-page" data-testid="machine-spares-page">
           {/* Breadcrumb Trail */}
           <div style={{ marginBottom: "12px", display: "flex", alignItems: "center", gap: "12px" }}>
@@ -3310,54 +3315,56 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
             <h1 className="pm-spares-title" data-testid="machine-spares-title">
               Spare Parts of {machineName}
             </h1>
-            <div>
-              {activeSparesTab === "selected" ? (
-                <button
-                  type="button"
-                  className="pm-spares-action-btn"
-                  data-testid="remove-spares-btn"
-                  disabled={selectedSpareRowIds.length === 0 || spareActionLoading}
-                  onClick={handleRemoveSelectedSpares}
-                  style={{
-                    backgroundColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
-                    borderColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
-                  }}
-                  title={
-                    selectedSpareRowIds.length === 0
-                      ? "Select one or more spare parts below to remove"
-                      : `Remove ${selectedSpareRowIds.length} selected spare part(s)`
-                  }
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                  </svg>
-                  {spareActionLoading ? "PROCESSING..." : "REMOVE DATA"}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pm-spares-action-btn"
-                  data-testid="select-spares-btn"
-                  disabled={selectedSpareRowIds.length === 0 || spareActionLoading}
-                  onClick={handleAddSelectedSpares}
-                  style={{
-                    backgroundColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
-                    borderColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
-                  }}
-                  title={
-                    selectedSpareRowIds.length === 0
-                      ? "Select one or more spare parts below to link"
-                      : `Link ${selectedSpareRowIds.length} selected spare part(s) to this machine`
-                  }
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="20 6 9 17 4 12"></polyline>
-                  </svg>
-                  {spareActionLoading ? "PROCESSING..." : "SELECT DATA"}
-                </button>
-              )}
-            </div>
+            {canUpdate && (
+              <div>
+                {activeSparesTab === "selected" ? (
+                  <button
+                    type="button"
+                    className="pm-spares-action-btn"
+                    data-testid="remove-spares-btn"
+                    disabled={selectedSpareRowIds.length === 0 || spareActionLoading}
+                    onClick={handleRemoveSelectedSpares}
+                    style={{
+                      backgroundColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
+                      borderColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
+                    }}
+                    title={
+                      selectedSpareRowIds.length === 0
+                        ? "Select one or more spare parts below to remove"
+                        : `Remove ${selectedSpareRowIds.length} selected spare part(s)`
+                    }
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="3 6 5 6 21 6"></polyline>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                    {spareActionLoading ? "PROCESSING..." : "REMOVE DATA"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="pm-spares-action-btn"
+                    data-testid="select-spares-btn"
+                    disabled={selectedSpareRowIds.length === 0 || spareActionLoading}
+                    onClick={handleAddSelectedSpares}
+                    style={{
+                      backgroundColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
+                      borderColor: selectedSpareRowIds.length === 0 ? "#94a3b8" : "#0061f2",
+                    }}
+                    title={
+                      selectedSpareRowIds.length === 0
+                        ? "Select one or more spare parts below to link"
+                        : `Link ${selectedSpareRowIds.length} selected spare part(s) to this machine`
+                    }
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                    {spareActionLoading ? "PROCESSING..." : "SELECT DATA"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Card containing Tabs, Search/Pagination controls, and Table */}
@@ -3496,7 +3503,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                       const brandName = brands.items.find((b) => b.id === sp.brand_id)?.name || "—";
                       const subCatName = subCategories.items.find((sc) => sc.id === sp.sub_category_id)?.name || "—";
                       const uomName = uoms.items.find((u) => u.id === sp.uom_id)?.code || "NOS";
-                      const hsn = sp.hsn_number || PRODUCT_HSN_MAP[sp.product_name_tally || sp.product_name || ""] || "—";
+                      const hsn = sp.hsn_number || "—";
                       const displayName = sp.product_name_tally || sp.product_name || "—";
 
                       return (
@@ -3591,9 +3598,10 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
     );
   }
 
-  if (isImportOpen) {
+  if (isImportOpen && canImport) {
     return (
-      <AppShell activeKey="masters-products" pageClassName="page-product-master">
+      <AppShell activeKey="masters-products" pageClassName="page-product-master mob-fix-products">
+        <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
         <main className="page" style={{ width: "100%", padding: "16px 24px", boxSizing: "border-box" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
             <div>
@@ -3966,7 +3974,8 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
   }
 
   return (
-    <AppShell activeKey="masters-products" pageClassName="page-product-master">
+    <AppShell activeKey="masters-products" pageClassName="page-product-master mob-fix-products">
+      <style>{`@media (max-width: 640px) { .app-shell.mob-fix-products .main-column { max-width: calc(100vw - 72px); } }`}</style>
       <main className="page">
         {/* Breadcrumb Trail */}
         <Breadcrumb trail={["Inventory", "Product Master"]} />
@@ -4005,14 +4014,16 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                 </button>
 
                 {/* + ADD NEW Button */}
-                <button
-                  id="btn-add-product"
-                  type="button"
-                  className="btn btn-add-new"
-                  onClick={handleOpenCreate}
-                >
-                  + ADD NEW
-                </button>
+                {canCreate && (
+                  <button
+                    id="btn-add-product"
+                    type="button"
+                    className="btn btn-add-new"
+                    onClick={handleOpenCreate}
+                  >
+                    + ADD NEW
+                  </button>
+                )}
 
                 {/* Imp / Exp Dropdown */}
                 <ImpExpDropdown
@@ -4031,17 +4042,19 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                   onExportCsv={() => {
                     downloadExport("/masters/products", "csv", "products");
                   }}
-                  showImport={true}
-                  showExport={true}
+                  showImport={canImport}
+                  showExport={canExport}
                 />
 
                 {/* Bulk Actions Dropdown */}
-                <BulkActionsDropdown
-                  selectedCount={selectedIds.length}
-                  onBulkActivate={handleBulkActivate}
-                  onBulkDeactivate={handleBulkDeactivate}
-                  onBulkDelete={handleBulkDelete}
-                />
+                {canBulkAction && (
+                  <BulkActionsDropdown
+                    selectedCount={selectedIds.length}
+                    onBulkActivate={handleBulkActivate}
+                    onBulkDeactivate={handleBulkDeactivate}
+                    onBulkDelete={canDelete ? handleBulkDelete : undefined}
+                  />
+                )}
               </div>
             </div>
 
@@ -4280,7 +4293,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                 </div>
 
                 {/* Search Input with Clear Button */}
-                <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+                <div style={{ position: "relative", display: "inline-flex", alignItems: "center", width: "320px", maxWidth: "100%", minWidth: 0 }}>
                   <input
                     type="text"
                     placeholder="Search..."
@@ -4290,7 +4303,9 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                       setCurrentPage(1);
                     }}
                     style={{
-                      width: "320px",
+                      width: "100%",
+                      minWidth: 0,
+                      boxSizing: "border-box",
                       padding: "8px 36px 8px 14px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
@@ -4471,7 +4486,7 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                           else subCatName = "—";
                         }
 
-                        const hsn = p.hsn_number || PRODUCT_HSN_MAP[name] || "—";
+                        const hsn = p.hsn_number || "—";
                         const uomObj = uoms.items.find((u) => u.id === p.uom_id);
                         const uomName = uomObj?.code || uomObj?.name || "Nos";
                         const isChecked = selectedIds.includes(p.id);
@@ -4631,38 +4646,40 @@ export function ProductsPage({ defaultAdd = false, defaultFilterOpen = false }: 
                                   return (
                                     <td key="cell-12" className="actions" style={{ width: "70px", minWidth: "70px", textAlign: "center", ...getFreezeStyle(12, false) }}>
                                       <div style={{ display: "inline-flex", gap: "6px", alignItems: "center", justifyContent: "center" }}>
-                                        <button
-                                          type="button"
-                                          className="btn"
-                                          style={{
-                                            background: "#0061f2",
-                                            color: "#ffffff",
-                                            padding: "6px 8px",
-                                            borderRadius: "4px",
-                                            border: "none",
-                                            cursor: "pointer",
-                                            display: "inline-flex",
-                                            alignItems: "center",
-                                            justifyContent: "center",
-                                          }}
-                                          onClick={() => handleOpenEdit(p)}
-                                          title="Edit Product"
-                                          aria-label={`Edit ${name}`}
-                                        >
-                                          <svg
-                                            width="14"
-                                            height="14"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            strokeWidth="2"
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
+                                        {canUpdate && (
+                                          <button
+                                            type="button"
+                                            className="btn"
+                                            style={{
+                                              background: "#0061f2",
+                                              color: "#ffffff",
+                                              padding: "6px 8px",
+                                              borderRadius: "4px",
+                                              border: "none",
+                                              cursor: "pointer",
+                                              display: "inline-flex",
+                                              alignItems: "center",
+                                              justifyContent: "center",
+                                            }}
+                                            onClick={() => handleOpenEdit(p)}
+                                            title="Edit Product"
+                                            aria-label={`Edit ${name}`}
                                           >
-                                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                                          </svg>
-                                        </button>
+                                            <svg
+                                              width="14"
+                                              height="14"
+                                              viewBox="0 0 24 24"
+                                              fill="none"
+                                              stroke="currentColor"
+                                              strokeWidth="2"
+                                              strokeLinecap="round"
+                                              strokeLinejoin="round"
+                                            >
+                                              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                            </svg>
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   );

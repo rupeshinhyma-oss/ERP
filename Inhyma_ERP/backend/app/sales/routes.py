@@ -16,16 +16,18 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import String, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth.dependencies import get_auth_service, get_current_user
-from app.auth.service import AuthService, CurrentUser
-from app.core.exceptions import BadRequestException, ConflictException
+from app.auth.dependencies import get_current_user
+from app.auth.service import CurrentUser
+from app.core.exceptions import AppException, BadRequestException, ConflictException, ForbiddenException, NotFoundException
 from app.core.responses import build_success_response
 from app.database.session import get_db_session
+from app.rbac.dependencies import require_any_permission
 from app.sales.models import (
     DiscountPayment,
     ProformaInvoice,
@@ -171,6 +173,47 @@ def _apply_priced_lines(record: ProformaInvoice, priced) -> None:
     record.below_min_price = priced.below_min_price
 
 
+_PROFORMA_VIEW_PERMS = (
+    "proforma.view",
+    "proforma.pending.view",
+    "proforma.admin_approved.view",
+    "proforma.confirmed.view",
+    "proforma.cancelled.view",
+    "proforma.manage",
+)
+_REQUIRE_PROFORMA_LIST = Depends(require_any_permission(*_PROFORMA_VIEW_PERMS))
+_REQUIRE_PROFORMA_GET = Depends(
+    require_any_permission(
+        *_PROFORMA_VIEW_PERMS,
+        "proforma.download",
+        "proforma.details.view",
+        "proforma.update",
+    )
+)
+_REQUIRE_PROFORMA_CREATE = Depends(require_any_permission("proforma.create", "proforma.manage"))
+_REQUIRE_PROFORMA_STATUS = Depends(
+    require_any_permission("proforma.approve", "proforma.confirm", "proforma.cancel", "proforma.manage")
+)
+_REQUIRE_PROFORMA_UPDATE = Depends(require_any_permission("proforma.update", "proforma.manage"))
+_REQUIRE_PROFORMA_DELETE = Depends(require_any_permission("proforma.delete", "proforma.manage"))
+
+PROFORMA_STAGE_ACTION_PERMS: dict[str, str] = {
+    "admin_approved": "proforma.approve",
+    "confirmed": "proforma.confirm",
+    "cancelled": "proforma.cancel",
+}
+
+
+def _is_proforma_privileged(user: CurrentUser) -> bool:
+    perms = set(user.permissions or ())
+    return bool(
+        user.is_super_admin
+        or user.username == "admin"
+        or "*" in perms
+        or "proforma.manage" in perms
+    )
+
+
 @router.get("/proforma-invoice/list", summary="List proforma invoices")
 @router.get("/sales/proforma-invoices", summary="Alias for proforma invoice list")
 async def list_proforma_invoices(
@@ -187,32 +230,67 @@ async def list_proforma_invoices(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=500),
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = _REQUIRE_PROFORMA_LIST,
 ) -> dict:
     """Return paginated proforma invoices with per-status tab counts and totals."""
     rules = await load_status_rules(db)
+    perms = set(current_user.permissions or ())
+    is_priv = _is_proforma_privileged(current_user)
+    can_view_all = is_priv or "proforma.view" in perms
+    allowed_stages = [st for st in rules if can_view_all or f"proforma.{st}.view" in perms]
+
+    req_status = (status_filter or "").strip().lower()
+    if req_status and req_status != "all":
+        if not is_priv and f"proforma.{req_status}.view" not in perms:
+            raise ForbiddenException(
+                f"Viewing the '{req_status}' stage requires the 'proforma.{req_status}.view' permission."
+            )
+
     base_stmt = select(ProformaInvoice).where(ProformaInvoice.deleted_at.is_(None))
 
-    # Tab counts + amount totals across every status, computed once up front (unfiltered by
-    # the current search/warehouse) so the tabs always show the true totals for the whole list.
-    async def _count_and_sum(stmt) -> tuple[int, float]:
-        sub = stmt.subquery()
-        row = (
-            await db.execute(
-                select(func.count(), func.coalesce(func.sum(sub.c.amount_inc_gst), 0.0)).select_from(sub)
+    # Tab counts + amount totals across every status, computed in 1 GROUP BY query
+    # (unfiltered by search/warehouse) while preserving exact per-stage RBAC visibility.
+    grouped_rows = (
+        await db.execute(
+            select(
+                ProformaInvoice.status,
+                func.count(),
+                func.coalesce(func.sum(ProformaInvoice.amount_inc_gst), 0.0),
             )
-        ).one()
-        return int(row[0] or 0), float(row[1] or 0.0)
+            .where(ProformaInvoice.deleted_at.is_(None))
+            .group_by(ProformaInvoice.status)
+        )
+    ).all()
+    counts_by_status: dict[str, tuple[int, float]] = {}
+    grand_count = 0
+    grand_amount = 0.0
+    for st_val, cnt_val, amt_val in grouped_rows:
+        c_int = int(cnt_val or 0)
+        a_flt = float(amt_val or 0.0)
+        counts_by_status[st_val] = (c_int, a_flt)
+        grand_count += c_int
+        grand_amount += a_flt
 
-    all_count, all_amount = await _count_and_sum(base_stmt)
+    if can_view_all:
+        all_count, all_amount = grand_count, grand_amount
+    else:
+        all_count, all_amount = 0, 0.0
     tab_counts = {"all": {"count": all_count, "amount": all_amount}}
     for st in rules:
-        c, a = await _count_and_sum(base_stmt.where(ProformaInvoice.status == st))
+        if is_priv or f"proforma.{st}.view" in perms:
+            c, a = counts_by_status.get(st, (0, 0.0))
+        else:
+            c, a = 0, 0.0
         tab_counts[st] = {"count": c, "amount": a}
 
     query_stmt = base_stmt.options(selectinload(ProformaInvoice.items))
-    if status_filter and status_filter.lower() != "all":
-        query_stmt = query_stmt.where(ProformaInvoice.status == status_filter.strip().lower())
+    if req_status and req_status != "all":
+        query_stmt = query_stmt.where(ProformaInvoice.status == req_status)
+    elif not can_view_all:
+        if allowed_stages:
+            query_stmt = query_stmt.where(ProformaInvoice.status.in_(allowed_stages))
+        else:
+            query_stmt = query_stmt.where(ProformaInvoice.id.is_(None))
     if warehouse and warehouse != "All":
         query_stmt = query_stmt.where(func.lower(ProformaInvoice.warehouse) == warehouse.strip().lower())
     if proforma_no:
@@ -263,10 +341,18 @@ async def get_proforma_invoice(
     proforma_id: str,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = _REQUIRE_PROFORMA_GET,
 ) -> dict:
     """Fetch a single proforma invoice by ID or proforma number."""
     record = await _resolve_proforma(db, proforma_id)
+    perms = set(current_user.permissions or ())
+    st_lower = (record.status or "").strip().lower()
+    if not (
+        _is_proforma_privileged(current_user)
+        or {"proforma.view", "proforma.download", "proforma.details.view", "proforma.update"} & perms
+        or (st_lower and f"proforma.{st_lower}.view" in perms)
+    ):
+        raise ForbiddenException(f"Viewing this '{record.status}' proforma invoice requires permission.")
     return build_success_response(data=_serialize_proforma(record), request_id=_rid(request))
 
 
@@ -282,7 +368,7 @@ async def create_proforma_invoice(
     payload: ProformaInvoiceCreate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = _REQUIRE_PROFORMA_CREATE,
 ) -> dict:
     """Insert a new proforma invoice: server-priced, sequentially numbered, starting in the initial status."""
     if not payload.items:
@@ -322,12 +408,17 @@ async def update_proforma_status(
     payload: ProformaStatusUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = _REQUIRE_PROFORMA_STATUS,
 ) -> dict:
     """Apply a workflow transition; allowed steps, admin-only steps and reason requirements come from the DB."""
     record = await _resolve_proforma(db, proforma_id)
     rules = await load_status_rules(db)
     target = payload.status.strip().lower()
+    if target not in rules:
+        raise BadRequestException(f"Unknown status '{target}'.")
+    req_stage_perm = PROFORMA_STAGE_ACTION_PERMS.get(target)
+    if req_stage_perm and not (_is_proforma_privileged(current_user) or req_stage_perm in (current_user.permissions or ())):
+        raise ForbiddenException(f"This action requires the {req_stage_perm!r} permission.")
     check_transition(rules, record.status, target, current_user, payload.reason)
 
     now = datetime.now(timezone.utc)
@@ -373,15 +464,22 @@ async def update_proforma_status(
                                 tax_amount=float(it.gst_amount or 0.0),
                                 gst_amount=float(it.gst_amount or 0.0),
                                 item_total=float(it.total or it.amount or 0.0),
+                                is_additional_charge=bool(getattr(it, "is_additional_charge", False)),
+                                charge_type=getattr(it, "charge_type", None),
                             )
                         )
 
-                    # Deduct physical warehouse stock if warehouse is physical
+                    # Deduct physical warehouse stock if warehouse is physical (skip additional charges like transport)
                     from app.purchase.common import move_stock
                     from app.inventory import stock_service
                     wh = await stock_service.get_warehouse(db, record.warehouse)
-                    if stock_service.is_physical(wh):
-                        await move_stock(db, record.warehouse, [(i.product_name, i.quantity) for i in record.items], -1)
+                    stock_lines = [
+                        (i.product_name, i.quantity)
+                        for i in record.items
+                        if not getattr(i, "is_additional_charge", False)
+                    ]
+                    if stock_lines and stock_service.is_physical(wh):
+                        await move_stock(db, record.warehouse, stock_lines, -1)
 
                     created_so = SaleOrder(
                         order_no=so_no,
@@ -418,13 +516,20 @@ async def update_proforma_status(
                     db.add(created_so)
                     await db.flush()
 
-                    from app.companies.repository import CompanyRepository
-                    company_repo = CompanyRepository(db)
-                    await company_repo.transition_to_existing_by_name(record.company_name)
+                    try:
+                        from app.companies.repository import CompanyRepository
+                        async with db.begin_nested():
+                            company_repo = CompanyRepository(db)
+                            await company_repo.transition_to_existing_by_name(record.company_name)
+                    except Exception as comp_exc:
+                        import logging
+                        logging.getLogger("app.sales.routes").warning(
+                            "Non-fatal company status transition failure for %r: %s",
+                            record.company_name,
+                            comp_exc,
+                        )
         except (BadRequestException, ConflictException):
             raise
-        except Exception:
-            pass
     elif target == "cancelled":
         record.cancelled_by, record.cancelled_at = (current_user.display_name or current_user.full_name or current_user.username), now
         record.cancel_reason = (payload.reason or "").strip()
@@ -451,7 +556,7 @@ async def update_proforma_invoice(
     payload: ProformaInvoiceUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = _REQUIRE_PROFORMA_UPDATE,
 ) -> dict:
     """Edit a proforma invoice (allowed only at stages the DB rules permit); line items are re-priced."""
     record = await _resolve_proforma(db, proforma_id)
@@ -480,7 +585,7 @@ async def delete_proforma_invoice(
     proforma_id: str,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    _user: CurrentUser = Depends(get_current_user),
+    _user: CurrentUser = _REQUIRE_PROFORMA_DELETE,
 ) -> dict:
     """Soft-delete a proforma invoice (only at stages the DB rules permit)."""
     record = await _resolve_proforma(db, proforma_id)
@@ -827,7 +932,45 @@ async def _load_discount_enrichment_maps(
     return so_map, comp_map, gp_map
 
 
-@router.get("/sales/discount-payments", summary="List discount payments", dependencies=[Depends(get_current_user)])
+_DISCOUNT_PAYMENT_VIEW_PERMS = (
+    "discount_payment.view",
+    "discount_payment.pending.view",
+    "discount_payment.completed.view",
+    "discount_payment.manage",
+)
+_DISCOUNT_PAYMENT_WRITE_PERMS = (
+    "discount_payment.adjust",
+    "discount_payment.manage",
+)
+_DELETED_ORDERS_VIEW_PERMS = (
+    "deleted_orders.view",
+    "deleted_orders.manage",
+    "trash.view",
+    "saleorder.view",
+    "saleorder.approve",
+    "saleorder.delete",
+    "saleorder.manage",
+)
+_DELETED_ORDERS_RESTORE_PERMS = (
+    "deleted_orders.restore",
+    "deleted_orders.manage",
+    "saleorder.approve",
+    "saleorder.delete",
+    "saleorder.manage",
+)
+
+
+def _is_discount_payment_privileged(user: CurrentUser) -> bool:
+    perms = set(user.permissions or ())
+    return bool(
+        user.is_super_admin
+        or user.username == "admin"
+        or "*" in perms
+        or "discount_payment.manage" in perms
+    )
+
+
+@router.get("/sales/discount-payments", summary="List discount payments")
 async def list_discount_payments(
     request: Request,
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -837,107 +980,127 @@ async def list_discount_payments(
     skip: int = Query(0, ge=0),
     limit: int = Query(500, ge=1, le=2000),
     db: AsyncSession = Depends(get_db_session),
+    current_user: CurrentUser = Depends(require_any_permission(*_DISCOUNT_PAYMENT_VIEW_PERMS)),
 ) -> dict:
     """Return list of discount payment records, auto-synchronized with Sales Orders."""
     req_id = getattr(request.state, "request_id", "-")
-    try:
-        # Backfill any discounted SaleOrders not yet present in discount_payments
-        try:
-            from app.sales.models import SaleOrder
-            from app.sales.service import SaleService
+    perms = set(current_user.permissions or ())
+    is_priv = _is_discount_payment_privileged(current_user)
+    can_view_all = is_priv or "discount_payment.view" in perms
+    can_view_pending = is_priv or "discount_payment.pending.view" in perms
+    can_view_completed = is_priv or "discount_payment.completed.view" in perms
+    can_view_payments = is_priv or "discount_payment.payments.view" in perms
 
-            async with db.begin_nested():
-                missing_orders = (
-                    await db.execute(
-                        select(SaleOrder).where(
-                            SaleOrder.deleted_at.is_(None),
-                            SaleOrder.discount > 0,
-                            func.lower(SaleOrder.status) != "cancelled",
-                            ~SaleOrder.order_no.in_(
-                                select(DiscountPayment.order_ref).where(
-                                    DiscountPayment.deleted_at.is_(None)
-                                )
-                            ),
-                        )
-                    )
-                ).scalars().all()
-                if missing_orders:
-                    svc = SaleService(db)
-                    for mo in missing_orders:
-                        await svc._sync_discount_payment(mo)
-        except Exception:
-            pass
+    req_status = (status_filter or "").strip().lower()
+    if req_status == "all" and not can_view_all:
+        raise ForbiddenException(
+            "Viewing all discount payments requires the 'discount_payment.view' permission."
+        )
+    if req_status == "pending" and not can_view_pending:
+        raise ForbiddenException(
+            "Viewing pending discount payments requires the 'discount_payment.pending.view' permission."
+        )
+    if req_status == "completed" and not can_view_completed:
+        raise ForbiddenException(
+            "Viewing completed discount payments requires the 'discount_payment.completed.view' permission."
+        )
 
-        stmt = select(DiscountPayment).where(DiscountPayment.deleted_at.is_(None))
-        if status_filter and status_filter.lower() != "all":
-            sf = status_filter.strip().lower()
-            if sf == "pending":
-                stmt = stmt.where(
-                    DiscountPayment.settled.is_(False),
-                    DiscountPayment.due_discount > 0.009,
-                )
-            elif sf == "completed":
-                stmt = stmt.where(
-                    or_(
-                        DiscountPayment.settled.is_(True),
-                        DiscountPayment.due_discount <= 0.009,
-                    )
-                )
-            else:
-                stmt = stmt.where(func.lower(DiscountPayment.status) == sf)
-        if warehouse and warehouse.lower() not in ("all", "all."):
-            stmt = stmt.where(func.lower(DiscountPayment.warehouse) == warehouse.strip().lower())
-        if sales_person and sales_person.lower() not in ("all", "all."):
-            stmt = stmt.where(func.lower(DiscountPayment.sales_person).like(f"%{sales_person.strip().lower()}%"))
-        if search:
-            q = f"%{search.strip().lower()}%"
+    stmt = select(DiscountPayment).where(DiscountPayment.deleted_at.is_(None))
+    if not can_view_all:
+        if can_view_pending and not can_view_completed:
+            stmt = stmt.where(
+                DiscountPayment.settled.is_(False),
+                DiscountPayment.due_discount > 0.009,
+            )
+        elif can_view_completed and not can_view_pending:
             stmt = stmt.where(
                 or_(
-                    func.lower(DiscountPayment.payment_no).like(q),
-                    func.lower(DiscountPayment.order_ref).like(q),
-                    func.lower(DiscountPayment.customer_name).like(q),
-                    func.lower(DiscountPayment.sales_person).like(q),
-                    func.lower(DiscountPayment.contact_person_name).like(q),
-                    func.lower(DiscountPayment.gatepass_id).like(q),
+                    DiscountPayment.settled.is_(True),
+                    DiscountPayment.due_discount <= 0.009,
                 )
             )
-        total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
-        stmt = stmt.order_by(DiscountPayment.created_at.desc()).offset(skip).limit(limit)
-        results = list((await db.execute(stmt)).scalars().all())
-        so_map, comp_map, gp_map = await _load_discount_enrichment_maps(db, results)
-        items = [
-            _serialize_discount_payment(
-                dp,
-                so=so_map.get(dp.order_ref),
-                comp=comp_map.get(
-                    (
-                        getattr(so_map.get(dp.order_ref), "company_name", None)
-                        or dp.customer_name
-                        or ""
-                    ).strip().lower()
-                ),
-                gp=gp_map.get(dp.order_ref),
+    if status_filter and req_status != "all":
+        sf = req_status
+        if sf == "pending":
+            stmt = stmt.where(
+                DiscountPayment.settled.is_(False),
+                DiscountPayment.due_discount > 0.009,
             )
-            for dp in results
-        ]
-        return build_success_response(
-            data={"items": items},
-            meta={"total": total, "skip": skip, "limit": limit},
-            request_id=req_id,
+        elif sf == "completed":
+            stmt = stmt.where(
+                or_(
+                    DiscountPayment.settled.is_(True),
+                    DiscountPayment.due_discount <= 0.009,
+                )
+            )
+        else:
+            stmt = stmt.where(func.lower(DiscountPayment.status) == sf)
+    if warehouse and warehouse.lower() not in ("all", "all."):
+        stmt = stmt.where(func.lower(DiscountPayment.warehouse) == warehouse.strip().lower())
+    if sales_person and sales_person.lower() not in ("all", "all."):
+        stmt = stmt.where(func.lower(DiscountPayment.sales_person).like(f"%{sales_person.strip().lower()}%"))
+    if search:
+        q = f"%{search.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(DiscountPayment.payment_no).like(q),
+                func.lower(DiscountPayment.order_ref).like(q),
+                func.lower(DiscountPayment.customer_name).like(q),
+                func.lower(DiscountPayment.sales_person).like(q),
+                func.lower(DiscountPayment.contact_person_name).like(q),
+                func.lower(DiscountPayment.gatepass_id).like(q),
+            )
         )
-    except Exception:
-        return build_success_response(
-            data={"items": []},
-            meta={"total": 0, "skip": skip, "limit": limit},
-            request_id=req_id,
+    total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
+    stmt = stmt.order_by(DiscountPayment.created_at.desc()).offset(skip).limit(limit)
+    results = list((await db.execute(stmt)).scalars().all())
+    so_map, comp_map, gp_map = await _load_discount_enrichment_maps(db, results)
+    items = []
+    for dp in results:
+        serialized = _serialize_discount_payment(
+            dp,
+            so=so_map.get(dp.order_ref),
+            comp=comp_map.get(
+                (
+                    getattr(so_map.get(dp.order_ref), "company_name", None)
+                    or dp.customer_name
+                    or ""
+                ).strip().lower()
+            ),
+            gp=gp_map.get(dp.order_ref),
         )
+        if not can_view_payments:
+            serialized["payments"] = []
+        items.append(serialized)
+    return build_success_response(
+        data={"items": items},
+        meta={"total": total, "skip": skip, "limit": limit},
+        request_id=req_id,
+    )
 
 
-@router.post("/sales/discount-payments", status_code=status.HTTP_201_CREATED, summary="Create a discount payment", dependencies=[Depends(get_current_user)])
+def _current_fy_code(now_dt: datetime) -> str:
+    """Return Indian financial year short code e.g. '26-27' for Apr 2026 - Mar 2027."""
+    start_year = now_dt.year if now_dt.month >= 4 else now_dt.year - 1
+    return f"{start_year % 100:02d}-{(start_year + 1) % 100:02d}"
+
+
+class DiscountPaymentSettlementUpdate(BaseModel):
+    """Typed payload for recording a discount settlement installment (AUD-034)."""
+
+    amount: float | None = Field(default=None, gt=0)
+    paid_discount: float | None = Field(default=None, ge=0)
+    settle_date: str | None = None
+    settle_remarks: str | None = Field(default=None, max_length=1000)
+    adjusted_by: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/sales/discount-payments", status_code=status.HTTP_201_CREATED, summary="Create a discount payment")
 async def create_discount_payment(
     payload: DiscountPaymentCreate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
+    current_user: CurrentUser = Depends(require_any_permission(*_DISCOUNT_PAYMENT_WRITE_PERMS)),
 ) -> dict:
     """Create a new discount payment authorization record."""
     from app.sales.service import IST, _format_ist_timeline_dt
@@ -945,74 +1108,66 @@ async def create_discount_payment(
     req_id = getattr(request.state, "request_id", "-")
     disc_amt = round(payload.total_order_amount * (payload.discount_percent / 100.0), 2)
     net = round(payload.total_order_amount - disc_amt, 2)
-    today_str = datetime.now(IST).strftime("%d-%m-%Y")
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%d-%m-%Y")
     now_ist_str = _format_ist_timeline_dt()
+    actor_name = (
+        getattr(current_user, "display_name", None)
+        or getattr(current_user, "full_name", None)
+        or getattr(current_user, "username", None)
+        or "Admin"
+    )
 
-    try:
-        total_existing = (await db.execute(select(func.count()).select_from(DiscountPayment))).scalar() or 0
-        p_no = f"DP-26-27/{total_existing + 1:04d}"
-        rec = DiscountPayment(
-            payment_no=p_no,
-            payment_date=today_str,
-            order_ref=payload.order_ref,
-            customer_name=payload.customer_name,
-            sales_person=payload.sales_person,
-            total_order_amount=payload.total_order_amount,
-            discount_percent=payload.discount_percent,
-            discount_amount=disc_amt,
-            paid_discount=0.0,
-            due_discount=disc_amt,
-            net_payable=net,
-            status="Pending",
-            status_updated_at=now_ist_str,
-            settled=False,
-            payments=[],
-            remarks=payload.remarks,
-            created_by="Admin User",
-        )
-        db.add(rec)
-        await db.flush()
-        await db.refresh(rec)
-        return build_success_response(
-            data=_serialize_discount_payment(rec),
-            message="Discount payment recorded successfully.",
-            request_id=req_id,
-        )
-    except Exception:
-        mock_data = {
-            "id": str(uuid.uuid4()),
-            "payment_no": "DP-26-27/0099",
-            "payment_date": today_str,
-            "order_ref": payload.order_ref,
-            "customer_name": payload.customer_name,
-            "sales_person": payload.sales_person or "Admin",
-            "warehouse": "Mumbai",
-            "total_order_amount": payload.total_order_amount,
-            "discount_percent": payload.discount_percent,
-            "discount_amount": disc_amt,
-            "paid_discount": 0.0,
-            "due_discount": disc_amt,
-            "net_payable": net,
-            "status": "Pending",
-            "settled": False,
-            "payments": [],
-            "remarks": payload.remarks,
-            "created_by": "Admin User",
-        }
-        return build_success_response(
-            data=mock_data,
-            message="Discount payment recorded successfully.",
-            request_id=req_id,
-        )
+    fy_code = _current_fy_code(now_ist)
+    prefix = f"DP-{fy_code}/"
+    existing_nos = (
+        await db.execute(select(DiscountPayment.payment_no).where(DiscountPayment.payment_no.like(f"{prefix}%")))
+    ).scalars().all()
+    max_seq = 0
+    for no in existing_nos:
+        try:
+            seq = int(str(no).rsplit("/", 1)[-1])
+            if seq > max_seq:
+                max_seq = seq
+        except (ValueError, TypeError):
+            pass
+    p_no = f"{prefix}{max_seq + 1:04d}"
+    rec = DiscountPayment(
+        payment_no=p_no,
+        payment_date=today_str,
+        order_ref=payload.order_ref,
+        customer_name=payload.customer_name,
+        sales_person=payload.sales_person,
+        total_order_amount=payload.total_order_amount,
+        discount_percent=payload.discount_percent,
+        discount_amount=disc_amt,
+        paid_discount=0.0,
+        due_discount=disc_amt,
+        net_payable=net,
+        status="Pending",
+        status_updated_at=now_ist_str,
+        settled=False,
+        payments=[],
+        remarks=payload.remarks,
+        created_by=actor_name,
+    )
+    db.add(rec)
+    await db.flush()
+    await db.refresh(rec)
+    return build_success_response(
+        data=_serialize_discount_payment(rec),
+        message="Discount payment recorded successfully.",
+        request_id=req_id,
+    )
 
 
-@router.patch("/sales/discount-payments/{payment_id}", summary="Record settlement or adjustment for a discount payment", dependencies=[Depends(get_current_user)])
+@router.patch("/sales/discount-payments/{payment_id}", summary="Record settlement or adjustment for a discount payment")
 async def update_discount_payment_settlement(
     payment_id: str,
-    payload: dict,
+    payload: DiscountPaymentSettlementUpdate,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
-    auth_service: AuthService = Depends(get_auth_service),
+    current_user: CurrentUser = Depends(require_any_permission(*_DISCOUNT_PAYMENT_WRITE_PERMS)),
 ) -> dict:
     """Record a partial or full discount adjustment installment on a discount record."""
     from app.sales.service import IST, SaleService, _format_ddmmyyyy
@@ -1026,12 +1181,13 @@ async def update_discount_payment_settlement(
             DiscountPayment.order_ref == payment_id,
         ),
     )
+    if db.bind and db.bind.dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
     rec = (await db.execute(stmt)).scalars().first()
     if not rec:
-        return build_success_response(
-            data={"id": payment_id, "settled": payload.get("settled", True)},
-            message="Settlement updated (mock).",
-            request_id=req_id,
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Discount payment record not found.",
         )
 
     total_disc = round(float(rec.discount_amount or 0.0), 2)
@@ -1043,16 +1199,10 @@ async def update_discount_payment_settlement(
         2,
     )
 
-    if "amount" in payload and payload["amount"] is not None:
-        try:
-            delta = round(float(payload["amount"]), 2)
-        except (TypeError, ValueError):
-            raise BadRequestException("Adjustment amount must be a valid number.")
-    elif "paid_discount" in payload and payload["paid_discount"] is not None:
-        try:
-            target_paid = round(float(payload["paid_discount"]), 2)
-        except (TypeError, ValueError):
-            raise BadRequestException("Paid discount must be a valid number.")
+    if payload.amount is not None:
+        delta = round(float(payload.amount), 2)
+    elif payload.paid_discount is not None:
+        target_paid = round(float(payload.paid_discount), 2)
         delta = round(target_paid - old_paid, 2)
     else:
         delta = old_due
@@ -1065,29 +1215,19 @@ async def update_discount_payment_settlement(
         )
 
     # Resolve logged-in user display name ("Adjustment By" in List Payments modal)
-    actor_name: str | None = None
-    auth_header = request.headers.get("authorization") or ""
-    if auth_header.lower().startswith("bearer "):
-        raw_token = auth_header.split(" ", 1)[1].strip()
-        if raw_token:
-            try:
-                curr_user = await auth_service.verify_access_token(raw_token)
-                actor_name = await SaleService(db)._resolve_actor_name(curr_user)
-            except Exception:
-                actor_name = None
-    if not actor_name:
-        actor_name = (
-            str(payload.get("adjusted_by") or "").strip()
-            or rec.sales_person
-            or rec.created_by
-            or "Admin"
-        )
+    fallback_actor = (
+        str(payload.adjusted_by or "").strip()
+        or rec.sales_person
+        or rec.created_by
+        or "Admin"
+    )
+    actor_name = await SaleService(db)._resolve_actor_name(current_user, fallback=fallback_actor)
 
     settle_date_str = (
-        _format_ddmmyyyy(payload.get("settle_date"))
+        _format_ddmmyyyy(payload.settle_date)
         or datetime.now(IST).strftime("%d-%m-%Y")
     )
-    raw_remark = str(payload.get("settle_remarks") or "").strip()
+    raw_remark = str(payload.settle_remarks or "").strip()
     title_str = raw_remark or "Discount Adjustment"
 
     existing_payments = list(rec.payments) if isinstance(rec.payments, list) else []
@@ -1145,153 +1285,10 @@ async def update_discount_payment_settlement(
 # Deleted Orders (erp.inhymasolutions.com/delete_order_report/list#)
 # ==============================================================================
 
-_DELETED_ORDERS_SEED = [
-    {
-        "id": "del-1",
-        "order_no": "SO-MP/26-27/0618",
-        "order_date": "07-10-2026",
-        "warehouse": "Indore",
-        "expected_delivery_date": "07-10-2026",
-        "company_name": "SMART PACKAGING SYSTEMS",
-        "city": "Indore",
-        "state": "Madhya Pradesh",
-        "third_party": "No",
-        "po": "No",
-        "sales_person": "Sunita Pawar",
-        "amount_inc_gst": 17700.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "07-10-2026 01:21 PM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "",
-    },
-    {
-        "id": "del-2",
-        "order_no": "SO-MH/26-27/4476",
-        "order_date": "07-10-2026",
-        "warehouse": "Mumbai",
-        "expected_delivery_date": "07-10-2026",
-        "company_name": "SHANTI PACKAGING",
-        "city": "Navi Mumbai",
-        "state": "Maharashtra",
-        "third_party": "No",
-        "po": "No",
-        "sales_person": "Dhairya Shah",
-        "amount_inc_gst": 6608.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "07-10-2026 12:21 PM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "",
-    },
-    {
-        "id": "del-3",
-        "order_no": "SO-MH/26-27/4402",
-        "order_date": "03-10-2026",
-        "warehouse": "Mumbai",
-        "expected_delivery_date": "03-10-2026",
-        "company_name": "HARSH PLASTIC AND MACHINERY",
-        "city": "Bhadran",
-        "state": "Gujarat",
-        "third_party": "No",
-        "po": "No",
-        "sales_person": "Bhavin Suthar",
-        "amount_inc_gst": 177000.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "03-10-2026 02:40 PM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "",
-    },
-    {
-        "id": "del-4",
-        "order_no": "SO-MH/26-27/4401",
-        "order_date": "03-10-2026",
-        "warehouse": "Mumbai",
-        "expected_delivery_date": "03-10-2026",
-        "company_name": "DHUMER AUTOMATION & SERVICES",
-        "city": "Vapi",
-        "state": "Gujarat",
-        "third_party": "No",
-        "po": "No",
-        "sales_person": "Bhavin Suthar",
-        "amount_inc_gst": 118000.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "03-10-2026 02:30 PM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "Order cancelled by client",
-    },
-    {
-        "id": "del-5",
-        "order_no": "SO-MH/26-27/4394",
-        "order_date": "03-10-2026",
-        "warehouse": "Mumbai",
-        "expected_delivery_date": "03-10-2026",
-        "company_name": "SPARKLING CLEANERS",
-        "city": "Mira-Bhayandar",
-        "state": "Maharashtra",
-        "third_party": "No",
-        "po": "No",
-        "sales_person": "Siddhi Kilaje",
-        "amount_inc_gst": 74340.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "03-10-2026 02:26 PM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "",
-    },
-    {
-        "id": "del-6",
-        "order_no": "SO-GJ/26-27/0862",
-        "order_date": "03-10-2026",
-        "warehouse": "Ahmedabad",
-        "expected_delivery_date": "03-10-2026",
-        "company_name": "MAGICPACK AUTOMATIONS PVT LTD",
-        "city": "Medchal",
-        "state": "Telangana",
-        "third_party": "No",
-        "po": "No",
-        "sales_person": "Abhishek Patel",
-        "amount_inc_gst": 53100.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "03-10-2026 03:50 PM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "",
-    },
-    {
-        "id": "del-7",
-        "order_no": "SO-MH/26-27/4386",
-        "order_date": "03-10-2026",
-        "warehouse": "Mumbai",
-        "expected_delivery_date": "03-10-2026",
-        "company_name": "GLOBAL IMPEX MACHINERY",
-        "city": "AHMEDABAD",
-        "state": "Gujarat",
-        "third_party": "Yes",
-        "po": "No",
-        "sales_person": "Dhairya Shah",
-        "amount_inc_gst": 122130.0,
-        "discount": 0.0,
-        "status": "Trash",
-        "deleted_at": "04-10-2026 11:41 AM",
-        "acc_dep": "Pending",
-        "gatepass": "Pending",
-        "remark": "",
-    },
-]
 
-
-@router.get("/sales/deleted-orders", summary="List deleted / cancelled orders", dependencies=[Depends(get_current_user)])
-@router.get("/delete_order_report/list", summary="Alias for deleted orders report", dependencies=[Depends(get_current_user)])
-@router.get("/delete-order-report/list", summary="Hyphenated alias for deleted orders report matching documentation", dependencies=[Depends(get_current_user)])
+@router.get("/sales/deleted-orders", summary="List deleted / cancelled orders")
+@router.get("/delete_order_report/list", summary="Alias for deleted orders report")
+@router.get("/delete-order-report/list", summary="Hyphenated alias for deleted orders report matching documentation")
 async def list_deleted_orders(
     request: Request,
     warehouse: Optional[str] = Query(None),
@@ -1301,39 +1298,36 @@ async def list_deleted_orders(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db_session),
+    _current_user: CurrentUser = Depends(require_any_permission(*_DELETED_ORDERS_VIEW_PERMS)),
 ) -> dict:
     """Return deleted orders matching filters."""
     req_id = getattr(request.state, "request_id", "-")
-    items = [dict(o) for o in _DELETED_ORDERS_SEED]
+    items: list[dict] = []
 
-    try:
-        from app.sales.models import SaleOrder
-        # Also query DB for any soft-deleted SaleOrder records
-        db_stmt = select(SaleOrder).where(SaleOrder.deleted_at.is_not(None)).order_by(SaleOrder.deleted_at.desc())
-        db_rows = (await db.execute(db_stmt)).scalars().all()
-        for r in db_rows:
-            items.append({
-                "id": str(r.id),
-                "order_no": r.order_no,
-                "order_date": r.order_date,
-                "warehouse": r.warehouse or "Mumbai",
-                "expected_delivery_date": r.delivery_date or r.order_date,
-                "company_name": r.company_name or r.buyer_name,
-                "city": r.city or "",
-                "state": r.state or "",
-                "third_party": r.third_party_delivery or "No",
-                "po": "No",
-                "sales_person": r.sales_person or "Admin",
-                "amount_inc_gst": float(r.amount_inc_gst or r.total_amount or 0.0),
-                "discount": float(r.discount or 0.0),
-                "status": "Trash",
-                "deleted_at": r.deleted_at.strftime("%d-%m-%Y %I:%M %p") if r.deleted_at else "Recently",
-                "acc_dep": "Pending",
-                "gatepass": r.gatepass or "Pending",
-                "remark": r.remarks or "",
-            })
-    except Exception:
-        pass
+    from app.sales.models import SaleOrder
+    db_stmt = select(SaleOrder).where(SaleOrder.deleted_at.is_not(None)).order_by(SaleOrder.deleted_at.desc())
+    db_rows = (await db.execute(db_stmt)).scalars().all()
+    for r in db_rows:
+        items.append({
+            "id": str(r.id),
+            "order_no": r.order_no,
+            "order_date": r.order_date,
+            "warehouse": r.warehouse or "",
+            "expected_delivery_date": r.delivery_date or r.order_date,
+            "company_name": r.company_name or r.buyer_name,
+            "city": r.city or "",
+            "state": r.state or "",
+            "third_party": r.third_party_delivery or "No",
+            "po": "No",
+            "sales_person": r.sales_person or "",
+            "amount_inc_gst": float(r.amount_inc_gst or r.total_amount or 0.0),
+            "discount": float(r.discount or 0.0),
+            "status": "Trash",
+            "deleted_at": r.deleted_at.strftime("%d-%m-%Y %I:%M %p") if r.deleted_at else "",
+            "acc_dep": "Pending",
+            "gatepass": r.gatepass or "Pending",
+            "remark": r.remarks or "",
+        })
 
     # Apply filters
     filtered = items
@@ -1366,39 +1360,46 @@ async def list_deleted_orders(
     )
 
 
-@router.post("/sales/deleted-orders/{order_id}/restore", summary="Restore a deleted order", dependencies=[Depends(get_current_user)])
-@router.post("/delete_order_report/{order_id}/restore", summary="Alias to restore a deleted order", dependencies=[Depends(get_current_user)])
-@router.post("/delete-order-report/{order_id}/restore", summary="Alias to restore a deleted order", dependencies=[Depends(get_current_user)])
+@router.post("/sales/deleted-orders/{order_id}/restore", summary="Restore a deleted order")
+@router.post("/delete_order_report/{order_id}/restore", summary="Alias to restore a deleted order")
+@router.post("/delete-order-report/{order_id}/restore", summary="Alias to restore a deleted order")
 async def restore_deleted_order(
     order_id: str,
     request: Request,
     db: AsyncSession = Depends(get_db_session),
+    _current_user: CurrentUser = Depends(require_any_permission(*_DELETED_ORDERS_RESTORE_PERMS)),
 ) -> dict:
     req_id = getattr(request.state, "request_id", "-")
     from app.sales.models import SaleOrder
-    import uuid
 
-    # Try UUID parse
-    found = False
+    order = None
     try:
         u_id = uuid.UUID(order_id)
         stmt = select(SaleOrder).where(SaleOrder.id == u_id)
         order = (await db.execute(stmt)).scalars().first()
-        if order:
-            order.deleted_at = None
-            await db.flush()
-            found = True
     except (ValueError, TypeError):
         pass
 
-    if not found:
-        # Also check by order_no
+    if order is None:
         stmt = select(SaleOrder).where(SaleOrder.order_no == order_id)
         order = (await db.execute(stmt)).scalars().first()
-        if order:
-            order.deleted_at = None
+
+    if order is None:
+        raise NotFoundException("Deleted order not found.")
+
+    order.deleted_at = None
+    await db.flush()
+
+    try:
+        async with db.begin_nested():
+            dp_rows = (
+                await db.execute(select(DiscountPayment).where(DiscountPayment.order_ref == order.order_no))
+            ).scalars().all()
+            for dp in dp_rows:
+                dp.deleted_at = None
             await db.flush()
-            found = True
+    except Exception:
+        pass
 
     return build_success_response(
         data={"id": order_id, "restored": True},

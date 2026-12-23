@@ -10,7 +10,7 @@ import type { Country, State } from "@/types";
 const EMPTY: FormState = { country_id: "", name: "", code: "", status: "active" };
 
 export function StatesPage() {
-  const countries = useLookup<Country>("/masters/countries", 250);
+  const countries = useLookup<Country>("/masters/countries/lookup", 250);
   const countryName = useNameMap(countries.items, (c) => c.name);
   const [countryFilter, setCountryFilter] = useState("");
 

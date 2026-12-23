@@ -12,7 +12,7 @@ import json
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, WebSocket, WebSocketDisconnect, status
 
 from app.auth.dependencies import get_auth_service
 from app.auth.service import AuthService, CurrentUser
@@ -85,32 +85,54 @@ def _actor_display_name(current_user: CurrentUser) -> str:
 async def sheet_live_updates(
     websocket: WebSocket,
     sheet_id: uuid.UUID,
-    token: str = Query(..., description="Access token (same one used for Authorization: Bearer)."),
-    auth_service: AuthService = Depends(get_auth_service),
+    token: str | None = Query(default=None, description="Access token (or sent via initial auth frame)."),
 ) -> None:
     """
     Push every change made to this sheet to every other open tab, live.
-
-    Browsers can't set an ``Authorization`` header on a WebSocket
-    handshake, so the same access token normally sent as a Bearer header
-    is instead passed as ``?token=...`` here -- verified through the
-    exact same :meth:`AuthService.verify_access_token` path as every REST
-    request, so an expired/blacklisted/revoked token is rejected exactly
-    the same way.
-
-    Once connected, this socket only *receives* events (cell edits,
-    column/row changes, ...); the client keeps making its normal REST
-    calls to actually perform edits. See ``app.planning.ws_manager`` for
-    what triggers a broadcast and ``app.planning.service`` for the call
-    sites.
+    Hardened (AUD-039): supports first-frame auth and enforces planning.read / planning.view RBAC.
     """
-    try:
-        current_user = await auth_service.verify_access_token(token)
-    except UnauthorizedException:
-        await websocket.close(code=4401, reason="Invalid or expired token.")
+    import asyncio
+    from app.auth.dependencies import verify_websocket_token
+
+    already_accepted = False
+    if token:
+        try:
+            current_user = await verify_websocket_token(websocket, token)
+        except UnauthorizedException:
+            await websocket.accept()
+            await websocket.close(code=4401, reason="Invalid or expired token.")
+            return
+    else:
+        await websocket.accept()
+        already_accepted = True
+        try:
+            raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+            if len(raw_auth.encode("utf-8", errors="ignore")) > 65536:
+                raise UnauthorizedException("Auth frame too large.")
+            parsed = json.loads(raw_auth)
+            if not isinstance(parsed, dict) or parsed.get("action") != "auth" or not isinstance(parsed.get("token"), str):
+                raise UnauthorizedException("Missing auth token.")
+            current_user = await verify_websocket_token(websocket, parsed["token"])
+        except Exception:
+            try:
+                await websocket.close(code=4401, reason="Invalid or missing auth token.")
+            except Exception:
+                pass
+            return
+
+    user_perms = set(current_user.permissions or ())
+    if not (
+        current_user.is_super_admin
+        or "*" in user_perms
+        or "planning.view" in user_perms
+        or "planning.read" in user_perms
+    ):
+        if not already_accepted:
+            await websocket.accept()
+        await websocket.close(code=4403, reason="Insufficient permissions to view planning updates.")
         return
 
-    await connection_manager.connect(sheet_id, current_user.id, websocket)
+    await connection_manager.connect(sheet_id, current_user.id, websocket, already_accepted=already_accepted)
     try:
         while True:
             # This socket is push-only from the server's perspective, but we
@@ -171,6 +193,25 @@ def _parse_search_query_param(search: str | None) -> list[ColumnSearchFilter] | 
             )
         )
     return filters
+
+
+async def _dispatch_deferred_notifications(notifications: list[dict[str, Any]]) -> None:
+    """Dispatch planning notifications in a dedicated background session after the HTTP write commits."""
+    if not notifications:
+        return
+    try:
+        from app.database.engine import get_sessionmaker
+        from app.notifications.service import NotificationService
+
+        async with get_sessionmaker()() as db:
+            for payload in notifications:
+                try:
+                    await NotificationService.dispatch_event(db, **payload)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"Failed to dispatch deferred planning notification {payload.get('event_key')}: {exc}")
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("Failed to run deferred planning notification background task.")
 
 
 async def _broadcast(
@@ -366,7 +407,9 @@ async def duplicate_sheet(
 async def list_sheets(
     request: Request,
     service: PlanningService = Depends(get_planning_service),
-    _current_user: CurrentUser = Depends(require_permission("planning.view")),
+    _current_user: CurrentUser = Depends(
+        require_any_permission("planning.view", "sale_process.view", "sale_process.create", "sale_process.update")
+    ),
 ) -> dict:
     sheets = await service.list_sheets()
     data = [PlanningSheetRead.model_validate(s).model_dump(mode="json") for s in sheets]
@@ -664,9 +707,9 @@ async def get_grid(
                     "updated_at": None,
                 }
             cell_data["display_value"] = display_value
+            is_auto_filled = auto_approval_date is not None and cell_data.get("value") in (None, "")
             if cell_data.get("value") in (None, "") and display_value is not None:
                 cell_data["value"] = display_value
-            is_auto_filled = auto_approval_date is not None and cell_data.get("value") in (None, "")
             if is_auto_filled:
                 cell_data["value"] = auto_approval_date
             if column.id == approval_date_column_id:
@@ -973,7 +1016,7 @@ async def auto_populate_rows_from_item_source(
     payload: PlanningItemAutoPopulate,
     request: Request,
     service: PlanningService = Depends(get_planning_service),
-    current_user: CurrentUser = Depends(require_permission("planning.row.manage")),
+    current_user: CurrentUser = Depends(require_permission("planning.column.manage")),
 ) -> dict:
     """
     "Load everything from that field's data automatically" -- the checkbox
@@ -1228,7 +1271,7 @@ async def rename_row(
     payload: PlanningRowRename,
     request: Request,
     service: PlanningService = Depends(get_planning_service),
-    current_user: CurrentUser = Depends(require_permission("planning.row.manage")),
+    current_user: CurrentUser = Depends(require_permission("planning.column.manage")),
 ) -> dict:
     row = await service.rename_row(sheet_id, row_id, label=payload.label, user_id=current_user.id, username=_actor_display_name(current_user))
     data = PlanningRowRead.model_validate(_row_to_read_dict(row)).model_dump(mode="json")
@@ -1266,7 +1309,7 @@ async def move_row(
     payload: PlanningRowMove,
     request: Request,
     service: PlanningService = Depends(get_planning_service),
-    current_user: CurrentUser = Depends(require_permission("planning.row.manage")),
+    current_user: CurrentUser = Depends(require_permission("planning.column.manage")),
 ) -> dict:
     row = await service.move_row(
         sheet_id, row_id, new_position=payload.position, user_id=current_user.id, username=_actor_display_name(current_user)
@@ -1282,7 +1325,7 @@ async def delete_row(
     row_id: uuid.UUID,
     request: Request,
     service: PlanningService = Depends(get_planning_service),
-    current_user: CurrentUser = Depends(require_permission("planning.row.manage")),
+    current_user: CurrentUser = Depends(require_permission("planning.column.manage")),
 ) -> dict:
     await service.delete_row(sheet_id, row_id, user_id=current_user.id, username=_actor_display_name(current_user))
     await _broadcast(sheet_id, "row_deleted", {"row_id": str(row_id)}, current_user=current_user, service=service)
@@ -1334,6 +1377,7 @@ async def set_cell_value(
     column_id: uuid.UUID,
     payload: PlanningCellValueUpdate,
     request: Request,
+    background_tasks: BackgroundTasks,
     service: PlanningService = Depends(get_planning_service),
     # Coarse gate: let through anyone with the general planning.cell.edit
     # OR either of the two column-specific permissions. The FINE-GRAINED
@@ -1345,47 +1389,30 @@ async def set_cell_value(
         require_any_permission("planning.cell.edit", "planning.textyn.edit", "planning.approvaldate.edit")
     ),
 ) -> dict:
+    deferred_notifications: list[dict[str, Any]] = []
+    derived: dict[str, Any] = {}
     cell = await service.set_cell_value(
         sheet_id, row_id, column_id, value=payload.value, user_id=current_user.id, username=_actor_display_name(current_user),
         user_permissions=current_user.permissions,
+        defer_notifications=deferred_notifications,
+        out_derived_values=derived,
     )
     data = PlanningCellRead.model_validate(cell).model_dump(mode="json")
     data["display_value"] = cell.value  # only MANUAL columns reach here; locked columns are rejected earlier
-    # This is a real, directly-typed value (this endpoint IS the "someone
-    # typed into a cell" path), never a backend auto-fill -- explicit
-    # False so the frontend's hidden-column-aware Approval Date override
-    # never mistakes a value the person just typed for an auto-computed one.
     data["is_auto_approval_date"] = False
-    # Recompute every FORMULA column on this row (e.g. NO. OF PKG / TOTAL
-    # WEIGHT / TOTAL CBM columns that reference the Mum column just typed
-    # into), plus the Approval Date column's auto-computed date. Included
-    # in BOTH the broadcast to other tabs AND this response: the acting
-    # user's own tab is deliberately excluded from receiving its own
-    # broadcast (see _broadcast's exclude_user_id), so without this in the
-    # direct response, the person who actually typed the value would see
-    # their own derived columns (Approval Date, formula totals) go stale
-    # until their next manual reload -- everyone else gets it live via
-    # the socket, but the actor themselves would not.
-    #
-    # The cell's own write above has ALREADY COMMITTED by this point, so a
-    # failure recomputing these secondary display values must not turn a
-    # successful save into a failed response -- that would make the
-    # frontend's optimistic-save retry logic think the value never
-    # reached the server (and retry) when it actually did. Degrade to "no
-    # derived values this round-trip" instead; the next full grid load (or
-    # another tab's own edit) recomputes them correctly regardless, since
-    # nothing here is ever persisted from this dict -- it's a live,
-    # recompute-on-every-read value same as everywhere else in this file.
-    try:
-        derived = await service.get_row_formula_display_values(sheet_id, row_id)
-    except Exception:  # noqa: BLE001
-        logger.exception(
-            "Failed to recompute derived cell values after a successful write; the write itself is unaffected.",
-            extra={"sheet_id": str(sheet_id), "row_id": str(row_id), "column_id": str(column_id)},
-        )
-        derived = {}
+    if not derived:
+        try:
+            derived = await service.get_row_formula_display_values(sheet_id, row_id)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Failed to recompute derived cell values after a successful write; the write itself is unaffected.",
+                extra={"sheet_id": str(sheet_id), "row_id": str(row_id), "column_id": str(column_id)},
+            )
+            derived = {}
     payload_out = {"cell": data, "row_id": str(row_id), "derived_values": derived}
     await _broadcast(sheet_id, "cell_value_changed", payload_out, current_user=current_user, service=service)
+    if deferred_notifications:
+        background_tasks.add_task(_dispatch_deferred_notifications, deferred_notifications)
     return build_success_response(
         data={"cell": data, "derived_values": derived}, request_id=request.state.request_id, message="Cell updated."
     )
@@ -1398,6 +1425,7 @@ async def set_cell_status(
     column_id: uuid.UUID,
     payload: PlanningCellStatusUpdate,
     request: Request,
+    background_tasks: BackgroundTasks,
     service: PlanningService = Depends(get_planning_service),
     # Coarse gate: let through anyone with the general planning.cell.edit OR
     # either color-specific permission. Which color the request is actually
@@ -1416,6 +1444,7 @@ async def set_cell_status(
     manufacturer), green (purchased), or a custom admin-defined color.
     Send ``status_color: null`` to clear the tag.
     """
+    deferred_notifications: list[dict[str, Any]] = []
     cell = await service.set_cell_status(
         sheet_id,
         row_id,
@@ -1425,9 +1454,12 @@ async def set_cell_status(
         user_id=current_user.id,
         username=_actor_display_name(current_user),
         user_permissions=current_user.permissions,
+        defer_notifications=deferred_notifications,
     )
     data = PlanningCellRead.model_validate(cell).model_dump(mode="json")
     await _broadcast(sheet_id, "cell_status_changed", {"cell": data, "row_id": str(row_id)}, current_user=current_user, service=service)
+    if deferred_notifications:
+        background_tasks.add_task(_dispatch_deferred_notifications, deferred_notifications)
     return build_success_response(data=data, request_id=request.state.request_id, message="Cell status updated.")
 
 

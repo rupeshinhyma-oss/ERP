@@ -16,9 +16,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-import { API_BASE, apiGet, apiPost } from "@/lib/api";
+import { API_BASE, apiGet, apiPost, setForbiddenHandler } from "@/lib/api";
 import { Auth, initials, roleLabel } from "@/lib/auth";
 import { useAuth } from "@/lib/hooks";
+import { InlineListSkeleton } from "@/components/Skeleton";
 import {
   NAV_ITEMS_BY_KEY,
   NAV_SECTIONS,
@@ -35,7 +36,7 @@ import {
 } from "@/lib/brand";
 import { ICONS, IconBell, IconChevronDown, IconChevronRight } from "./icons";
 import { EcosystemSwitcher } from "./EcosystemSwitcher";
-import { enforceCentralLanding, processIncomingSsoHandover } from "@/lib/ssoBridge";
+import { enforceCentralLanding, hasSsoHandoverInLocation, processIncomingSsoHandover } from "@/lib/ssoBridge";
 import { globalEcosystemLogout, initEcosystemSessionWatcher, isExplicitlyLoggedOut } from "@/lib/ecosystemSession";
 import { liveClient } from "@/lib/live/liveClient";
 import { userChannel, type LiveEvent } from "@/lib/live/liveEvent";
@@ -82,11 +83,37 @@ function formatRelativeTime(dateStr: string): string {
 }
 
 function getNotificationIcon(type: string, module?: string | null): string {
-  if (type === "shipment_requirement_raised") return "📦";
-  if (type === "shipment_status_ordered") return "🔵";
-  if (type === "sale_process_created" || module === "sales") return "💼";
-  if (type === "local_purchase_created" || module === "purchases") return "🛒";
-  if (type === "inquiry_created" || module === "inquiries") return "📩";
+  const t = (type || "").toLowerCase();
+  if (t === "feed_announcement") return "📢";
+  if (t === "feed_comment" || t === "feed_discussion") return "💬";
+  if (t === "feed_message") return "✉️";
+  // HRMS notifications
+  if (t.startsWith("hrms_leave") || t.includes("leave_")) return "🗓️";
+  if (t.startsWith("hrms_regularization") || t.includes("regularization_")) return "⏰";
+  if (t.startsWith("hrms_expense") || t.includes("expense_")) return "💳";
+  if (t.startsWith("hrms_asset") || t.includes("asset_")) return "💻";
+  if (t.startsWith("hrms_site_visit")) return "📍";
+  if (t.startsWith("hrms_payslip") || t.startsWith("hrms_salary")) return "💰";
+  // CRM Lead Management notifications
+  if (t === "crm_lead_won") return "🏆";
+  if (t === "crm_lead_lost") return "📉";
+  if (t.startsWith("crm_follow_up")) return "📞";
+  if (t.startsWith("crm_quotation")) return "📄";
+  if (t.startsWith("crm_lead")) return "🎯";
+  // Enterprise Task notifications
+  if (t === "task_escalated" || t.startsWith("escalation_")) return "🚨";
+  if (t === "task_overdue" || t.startsWith("task_deadline")) return "⏳";
+  if (t === "task_completed" || t === "subtask_completed") return "✅";
+  if (t.startsWith("task_approval")) return "📝";
+  if (t === "task_mention" || t === "comment_added" || t === "subtask_comment_added") return "💬";
+  if (t.startsWith("hold_")) return "⏸️";
+  if (t.startsWith("task_") || t.startsWith("subtask_")) return "📌";
+  // Other ERP modules
+  if (t === "shipment_requirement_raised") return "📦";
+  if (t === "shipment_status_ordered") return "🔵";
+  if (t === "sale_process_created" || module === "sales") return "💼";
+  if (t === "local_purchase_created" || module === "purchases") return "🛒";
+  if (t === "inquiry_created" || module === "inquiries") return "📩";
   return "🔔";
 }
 
@@ -119,10 +146,24 @@ export function NotificationBell() {
   }, []);
 
   useEffect(() => {
+    if (!userId) return;
     void pollUnreadCount();
-    const interval = setInterval(pollUnreadCount, 30000);
-    return () => clearInterval(interval);
-  }, [pollUnreadCount]);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void pollUnreadCount();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const interval = setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void pollUnreadCount();
+      }
+    }, 30000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(interval);
+    };
+  }, [pollUnreadCount, userId]);
 
   // Load full notification list when opened
   const loadNotifications = useCallback(async () => {
@@ -365,8 +406,8 @@ export function NotificationBell() {
           {/* List */}
           <div style={{ maxHeight: "360px", overflowY: "auto" }}>
             {loading && notifications.length === 0 ? (
-              <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
-                Loading alerts...
+              <div style={{ padding: "12px 16px" }}>
+                <InlineListSkeleton count={3} showAvatar compact />
               </div>
             ) : notifications.length === 0 ? (
               <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
@@ -471,27 +512,15 @@ export function NotificationBell() {
           {/* Footer */}
           <div
             style={{
-              padding: "10px 16px",
+              padding: "8px 16px",
               background: "#f8fafc",
               borderTop: "1px solid #e2e8f0",
               textAlign: "center",
+              fontSize: "11.5px",
+              color: "#64748b",
             }}
           >
-            <Link
-              to="/notification-settings"
-              onClick={() => setOpen(false)}
-              style={{
-                fontSize: "12px",
-                color: "#2563eb",
-                fontWeight: 600,
-                textDecoration: "none",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              ⚙️ Configure Notification Rules & Alerts
-            </Link>
+            Click any notification to open the related record
           </div>
         </div>
       )}
@@ -721,6 +750,13 @@ function Sidebar({
 }) {
   const { isSuperAdmin, hasPermission } = useAuth();
   const navRef = useRef<HTMLElement>(null);
+  const [logoLoadError, setLogoLoadError] = useState(false);
+
+  useEffect(() => {
+    setLogoLoadError(false);
+  }, [brandLogo]);
+
+  const resolvedBrandLogo = brandLogo && !logoLoadError ? resolveImageUrl(brandLogo) : "";
 
   const visibleSections = useMemo(
     () =>
@@ -731,6 +767,9 @@ function Sidebar({
             if (item.children) {
               const visibleChildren = item.children.filter((child) => {
                 if (child.superAdminOnly && !isSuperAdmin) return false;
+                if (child.anyPermissions && child.anyPermissions.length > 0 && !child.anyPermissions.some((p) => hasPermission(p))) {
+                  return false;
+                }
                 return !child.permission || hasPermission(child.permission);
               });
               return { ...item, children: visibleChildren };
@@ -740,6 +779,12 @@ function Sidebar({
           .filter((item) => {
             if (item.children) return item.children.length > 0;
             if (item.superAdminOnly && !isSuperAdmin) return false;
+            if (item.allowActiveSalesperson && Auth.isActiveSalesperson(item.allowActiveSalesperson)) {
+              return true;
+            }
+            if (item.anyPermissions && item.anyPermissions.length > 0 && !item.anyPermissions.some((p) => hasPermission(p))) {
+              return false;
+            }
             return !item.permission || hasPermission(item.permission);
           }),
       })).filter((section) => section.items.length > 0),
@@ -839,20 +884,20 @@ function Sidebar({
           gap: "6px",
         }}
       >
-        {!collapsed && (
-          <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer", maxHeight: "44px" }}>
-            <img
-              src={resolveImageUrl(brandLogo) || "/logo.png"}
-              alt={`${brandName || "ERP"} Logo`}
-              onError={(e) => {
-                if (e.currentTarget.src !== window.location.origin + "/logo.png") {
-                  e.currentTarget.src = "/logo.png";
-                }
-              }}
-              style={{ maxHeight: "38px", maxWidth: "160px", width: "auto", objectFit: "contain" }}
-            />
-          </Link>
-        )}
+        {!collapsed &&
+          (resolvedBrandLogo ? (
+            <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer", maxHeight: "44px" }}>
+              <img
+                src={resolvedBrandLogo}
+                alt={`${brandName || "ERP"} Logo`}
+                crossOrigin="anonymous"
+                onError={() => setLogoLoadError(true)}
+                style={{ maxHeight: "38px", maxWidth: "160px", width: "auto", objectFit: "contain" }}
+              />
+            </Link>
+          ) : (
+            <div aria-hidden="true" />
+          ))}
         <button
           type="button"
           style={{
@@ -1337,19 +1382,62 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
 
   const loggedIn = Auth.isLoggedIn();
 
+  const syncProfileNow = useCallback(
+    (force = false) =>
+      Auth.syncProfile(async () => {
+        const res = await apiGet<Profile>("/auth/profile");
+        return res?.data || null;
+      }, force),
+    []
+  );
+
   useEffect(() => {
-    if (!loggedIn || !Auth.shouldSyncProfile()) return;
-    apiGet<Profile>("/auth/profile")
-      .then((res) => {
-        if (res && res.data) {
-          Auth.updateProfile(res.data);
-          Auth.markProfileSynced();
-        }
-      })
-      .catch(() => {
-        /* profile refresh fallback */
-      });
-  }, [loggedIn]);
+    if (!loggedIn) {
+      setForbiddenHandler(null);
+      return;
+    }
+    setForbiddenHandler(() => {
+      void syncProfileNow(true);
+    });
+    return () => setForbiddenHandler(null);
+  }, [loggedIn, syncProfileNow]);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    void syncProfileNow(false);
+  }, [loggedIn, location.pathname, syncProfileNow]);
+
+  useEffect(() => {
+    if (!loggedIn) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      void syncProfileNow(false);
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const interval = setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void syncProfileNow(false);
+      }
+    }, 60000);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      clearInterval(interval);
+    };
+  }, [loggedIn, syncProfileNow]);
+
+  useEffect(() => {
+    if (!loggedIn || !profile?.id) return;
+    const unsubscribe = liveClient.onEvent((event: LiveEvent) => {
+      if (event && event.event_type === "PERMISSIONS_UPDATED") {
+        void syncProfileNow(true);
+      }
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [loggedIn, profile?.id, syncProfileNow]);
 
   useEffect(() => subscribeBrandName(setBrandName), []);
   useEffect(() => subscribeBrandLogo(setBrandLogo), []);
@@ -1403,7 +1491,7 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
   //     in flight, logging out users -- including Super Admins -- who
   //     had a perfectly valid session about to be established.
   const [ssoCheckPending, setSsoCheckPending] = useState(
-    () => !loggedIn && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover")
+    () => !loggedIn && hasSsoHandoverInLocation()
   );
 
   useEffect(() => {
@@ -1446,7 +1534,7 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
         <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc" }}>
           <div style={{ textAlign: "center" }}>
             <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0284c7", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
-            <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>Checking your session…</div>
+            <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>ERP loading</div>
           </div>
         </div>
       );
@@ -1459,15 +1547,25 @@ export function AppShell({ activeKey, children, pageClassName }: AppShellProps) 
 
   const navItem = NAV_ITEMS_BY_KEY[activeKey];
   if (navItem && activeKey !== "403") {
+    const allowedByActiveSalesperson = Boolean(
+      navItem.allowActiveSalesperson && Auth.isActiveSalesperson(navItem.allowActiveSalesperson)
+    );
     const deniedBySuperAdmin = navItem.superAdminOnly && !isSuperAdmin;
-    const deniedByPermission = navItem.permission && !hasPermission(navItem.permission);
-    if (deniedBySuperAdmin || deniedByPermission) {
+    const deniedByPermission = !allowedByActiveSalesperson && navItem.permission && !hasPermission(navItem.permission);
+    const deniedByAnyPermissions =
+      !allowedByActiveSalesperson &&
+      navItem.anyPermissions &&
+      navItem.anyPermissions.length > 0 &&
+      !navItem.anyPermissions.some((p) => hasPermission(p));
+    if (deniedBySuperAdmin || deniedByPermission || deniedByAnyPermissions) {
       const moduleName = PAGE_TITLES[activeKey] || activeKey;
       return <Navigate to={`/403?module=${encodeURIComponent(moduleName)}`} replace />;
     }
   }
 
-  const mustChangePassword = Boolean(profile?.must_change_password) && !passwordModalDismissed;
+  // Forced password change was removed: users change their password from Profile whenever they want.
+  const mustChangePassword = false as boolean;
+  void passwordModalDismissed;
 
   return (
     <div

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { Banner, Modal } from "@/components/ui";
+import { TableSkeletonRows } from "@/components/Skeleton";
 import { useAuth } from "@/lib/auth";
 import { apiGet, apiPut } from "@/lib/api";
 import type { NotificationRule } from "@/types/notifications";
@@ -45,6 +46,7 @@ export function NotificationSettings() {
   const [modalUserIds, setModalUserIds] = useState<string[]>([]);
   const [modalIsActive, setModalIsActive] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
+  const [busyRuleKeys, setBusyRuleKeys] = useState<Set<string>>(() => new Set());
   const [userSearch, setUserSearch] = useState("");
 
   const fetchData = useCallback(async () => {
@@ -85,6 +87,7 @@ export function NotificationSettings() {
       setUsers(
         userList.map((u) => ({
           id: String(u.id),
+          username: u.username,
           display_name: u.display_name,
           full_name: u.full_name,
           first_name: u.first_name,
@@ -113,7 +116,7 @@ export function NotificationSettings() {
     const map = new Map<string, string>();
     users.forEach((u) => {
       const full = [u.first_name, u.last_name].filter(Boolean).join(" ").trim();
-      map.set(u.id, u.display_name || u.full_name || full || u.email || "Unnamed");
+      map.set(u.id, u.display_name || u.full_name || full || u.username || u.email || "Unnamed");
     });
     return map;
   }, [users]);
@@ -149,17 +152,85 @@ export function NotificationSettings() {
   };
 
   const handleToggleActiveQuick = async (rule: NotificationRule) => {
+    if (busyRuleKeys.has(rule.event_key)) return;
+    setBusyRuleKeys((prev) => new Set(prev).add(rule.event_key));
+    setError(null);
     try {
-      await apiPut(`/notifications/rules/${rule.event_key}`, {
+      const res = await apiPut<NotificationRule>(`/notifications/rules/${rule.event_key}`, {
         is_active: !rule.is_active,
       });
+      const updated = res?.data;
       setRules((prev) =>
-        prev.map((r) => (r.id === rule.id ? { ...r, is_active: !r.is_active } : r))
+        prev.map((r) => (r.id === rule.id ? (updated || { ...r, is_active: !r.is_active }) : r))
       );
     } catch (err) {
       setError(err);
+    } finally {
+      setBusyRuleKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(rule.event_key);
+        return next;
+      });
     }
   };
+
+  const handleRemoveRoleQuick = async (rule: NotificationRule, roleIdToRemove: string) => {
+    if (busyRuleKeys.has(rule.event_key)) return;
+    setBusyRuleKeys((prev) => new Set(prev).add(rule.event_key));
+    setError(null);
+    try {
+      const nextRoleIds = (rule.role_ids || []).filter((id) => id !== roleIdToRemove);
+      const res = await apiPut<NotificationRule>(`/notifications/rules/${rule.event_key}`, {
+        role_ids: nextRoleIds,
+      });
+      const updated = res?.data;
+      setRules((prev) =>
+        prev.map((r) => (r.id === rule.id ? (updated || { ...r, role_ids: nextRoleIds }) : r))
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusyRuleKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(rule.event_key);
+        return next;
+      });
+    }
+  };
+
+  const handleRemoveUserQuick = async (rule: NotificationRule, userIdToRemove: string) => {
+    if (busyRuleKeys.has(rule.event_key)) return;
+    setBusyRuleKeys((prev) => new Set(prev).add(rule.event_key));
+    setError(null);
+    try {
+      const nextUserIds = (rule.user_ids || []).filter((id) => id !== userIdToRemove);
+      const res = await apiPut<NotificationRule>(`/notifications/rules/${rule.event_key}`, {
+        user_ids: nextUserIds,
+      });
+      const updated = res?.data;
+      setRules((prev) =>
+        prev.map((r) => (r.id === rule.id ? (updated || { ...r, user_ids: nextUserIds }) : r))
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusyRuleKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(rule.event_key);
+        return next;
+      });
+    }
+  };
+
+  const unlistedModalUserIds = useMemo(
+    () => modalUserIds.filter((uid) => !usersMap.has(uid)),
+    [modalUserIds, usersMap]
+  );
+
+  const unlistedModalRoleIds = useMemo(
+    () => modalRoleIds.filter((rid) => !rolesMap.has(rid)),
+    [modalRoleIds, rolesMap]
+  );
 
   const filteredUsers = useMemo(() => {
     if (!userSearch.trim()) return users;
@@ -168,7 +239,7 @@ export function NotificationSettings() {
 
     return users.filter((u) => {
       const full = [u.first_name, u.last_name].filter(Boolean).join(" ").trim();
-      const combined = `${u.display_name || ""} ${u.full_name || ""} ${full} ${u.email || ""} ${u.first_name || ""} ${u.last_name || ""}`.toLowerCase();
+      const combined = `${u.username || ""} ${u.display_name || ""} ${u.full_name || ""} ${full} ${u.email || ""} ${u.first_name || ""} ${u.last_name || ""}`.toLowerCase();
       return tokens.every((token) => combined.includes(token));
     });
   }, [users, userSearch]);
@@ -262,11 +333,7 @@ export function NotificationSettings() {
               </thead>
             <tbody>
               {loading && rules.length === 0 ? (
-                <tr>
-                  <td colSpan={5} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
-                    Loading notification rules...
-                  </td>
-                </tr>
+                <TableSkeletonRows colCount={5} rowCount={6} cellPadding="12px 14px" />
               ) : rules.length === 0 ? (
                 <tr>
                   <td colSpan={5} style={{ padding: "32px", textAlign: "center", color: "#64748b" }}>
@@ -324,23 +391,51 @@ export function NotificationSettings() {
                           </span>
                         ) : (
                           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                            {rule.role_ids.map((rid) => (
-                              <span
-                                key={rid}
-                                style={{
-                                  background: "#eff6ff",
-                                  color: "#1d4ed8",
-                                  border: "1px solid #bfdbfe",
-                                  borderRadius: "16px",
-                                  padding: "3px 10px",
-                                  fontSize: "12px",
-                                  fontWeight: 600,
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                🏢 {rolesMap.get(rid) || "Department"}
-                              </span>
-                            ))}
+                            {rule.role_ids.map((rid) => {
+                              const roleName = rolesMap.get(rid);
+                              const isMissing = !roleName;
+                              return (
+                                <span
+                                  key={rid}
+                                  style={{
+                                    background: isMissing ? "#fef3c7" : "#eff6ff",
+                                    color: isMissing ? "#92400e" : "#1d4ed8",
+                                    border: isMissing ? "1px solid #fcd34d" : "1px solid #bfdbfe",
+                                    borderRadius: "16px",
+                                    padding: "3px 10px",
+                                    fontSize: "12px",
+                                    fontWeight: 600,
+                                    whiteSpace: "nowrap",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "6px",
+                                  }}
+                                >
+                                  <span>🏢 {roleName || "Unknown Department"}</span>
+                                  {canManage && (
+                                    <button
+                                      type="button"
+                                      disabled={busyRuleKeys.has(rule.event_key)}
+                                      onClick={() => void handleRemoveRoleQuick(rule, rid)}
+                                      title="Remove department from this rule"
+                                      style={{
+                                        border: "none",
+                                        background: "transparent",
+                                        color: "inherit",
+                                        cursor: busyRuleKeys.has(rule.event_key) ? "wait" : "pointer",
+                                        padding: 0,
+                                        lineHeight: 1,
+                                        fontSize: "13px",
+                                        fontWeight: 700,
+                                        opacity: busyRuleKeys.has(rule.event_key) ? 0.35 : 0.75,
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </td>
@@ -353,23 +448,51 @@ export function NotificationSettings() {
                           </span>
                         ) : (
                           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                            {rule.user_ids.map((uid) => (
-                              <span
-                                key={uid}
-                                style={{
-                                  background: "#f0fdf4",
-                                  color: "#15803d",
-                                  border: "1px solid #bbf7d0",
-                                  borderRadius: "16px",
-                                  padding: "3px 10px",
-                                  fontSize: "12px",
-                                  fontWeight: 600,
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                👤 {usersMap.get(uid) || "User"}
-                              </span>
-                            ))}
+                            {rule.user_ids.map((uid) => {
+                              const userName = usersMap.get(uid);
+                              const isMissing = !userName;
+                              return (
+                                <span
+                                  key={uid}
+                                  style={{
+                                    background: isMissing ? "#fef3c7" : "#f0fdf4",
+                                    color: isMissing ? "#92400e" : "#15803d",
+                                    border: isMissing ? "1px solid #fcd34d" : "1px solid #bbf7d0",
+                                    borderRadius: "16px",
+                                    padding: "3px 10px",
+                                    fontSize: "12px",
+                                    fontWeight: 600,
+                                    whiteSpace: "nowrap",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "6px",
+                                  }}
+                                >
+                                  <span>👤 {userName || "Unknown / Inactive User"}</span>
+                                  {canManage && (
+                                    <button
+                                      type="button"
+                                      disabled={busyRuleKeys.has(rule.event_key)}
+                                      onClick={() => void handleRemoveUserQuick(rule, uid)}
+                                      title="Remove user from this rule"
+                                      style={{
+                                        border: "none",
+                                        background: "transparent",
+                                        color: "inherit",
+                                        cursor: busyRuleKeys.has(rule.event_key) ? "wait" : "pointer",
+                                        padding: 0,
+                                        lineHeight: 1,
+                                        fontSize: "13px",
+                                        fontWeight: 700,
+                                        opacity: busyRuleKeys.has(rule.event_key) ? 0.35 : 0.75,
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </td>
@@ -380,7 +503,7 @@ export function NotificationSettings() {
                           onClick={() => {
                             if (canManage) void handleToggleActiveQuick(rule);
                           }}
-                          disabled={!canManage}
+                          disabled={!canManage || busyRuleKeys.has(rule.event_key)}
                           style={{
                             border: "none",
                             background: rule.is_active ? "#10b981" : "#cbd5e1",
@@ -389,8 +512,8 @@ export function NotificationSettings() {
                             borderRadius: "12px",
                             fontSize: "11px",
                             fontWeight: 700,
-                            cursor: canManage ? "pointer" : "default",
-                            opacity: canManage ? 1 : 0.85,
+                            cursor: canManage && !busyRuleKeys.has(rule.event_key) ? "pointer" : "default",
+                            opacity: canManage && !busyRuleKeys.has(rule.event_key) ? 1 : 0.65,
                             transition: "background 0.2s ease",
                           }}
                           title={
@@ -534,9 +657,66 @@ export function NotificationSettings() {
 
               {/* Department / Role Selector */}
               <div style={{ marginBottom: "24px" }}>
-                <label style={{ display: "block", fontWeight: 700, fontSize: "13.5px", color: "#0f172a", marginBottom: "6px" }}>
-                  🏢 Select Departments / Roles to Notify
-                </label>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                  <label style={{ fontWeight: 700, fontSize: "13.5px", color: "#0f172a" }}>
+                    🏢 Select Departments / Roles to Notify
+                  </label>
+                  {modalRoleIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setModalRoleIds([])}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "#dc2626",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      Clear All ({modalRoleIds.length})
+                    </button>
+                  )}
+                </div>
+                {unlistedModalRoleIds.length > 0 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      background: "#fef3c7",
+                      border: "1px solid #fcd34d",
+                      borderRadius: "6px",
+                      padding: "8px 12px",
+                      marginBottom: "10px",
+                      fontSize: "12px",
+                      color: "#92400e",
+                    }}
+                  >
+                    <span>
+                      {unlistedModalRoleIds.length} inactive or deleted department ID(s) attached.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setModalRoleIds((prev) => prev.filter((rid) => rolesMap.has(rid)))
+                      }
+                      style={{
+                        border: "none",
+                        background: "#d97706",
+                        color: "#ffffff",
+                        borderRadius: "4px",
+                        padding: "3px 8px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Remove Unlisted
+                    </button>
+                  </div>
+                )}
                 <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "10px" }}>
                   All active team members assigned to any selected department will receive alerts.
                 </div>
@@ -595,9 +775,66 @@ export function NotificationSettings() {
 
               {/* Specific Users Selector */}
               <div style={{ marginBottom: "24px" }}>
-                <label style={{ display: "block", fontWeight: 700, fontSize: "13.5px", color: "#0f172a", marginBottom: "6px" }}>
-                  👤 Select Specific Users to Notify
-                </label>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                  <label style={{ fontWeight: 700, fontSize: "13.5px", color: "#0f172a" }}>
+                    👤 Select Specific Users to Notify
+                  </label>
+                  {modalUserIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setModalUserIds([])}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "#dc2626",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      Clear All ({modalUserIds.length})
+                    </button>
+                  )}
+                </div>
+                {unlistedModalUserIds.length > 0 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      background: "#fef3c7",
+                      border: "1px solid #fcd34d",
+                      borderRadius: "6px",
+                      padding: "8px 12px",
+                      marginBottom: "10px",
+                      fontSize: "12px",
+                      color: "#92400e",
+                    }}
+                  >
+                    <span>
+                      {unlistedModalUserIds.length} inactive or unlisted user ID(s) attached (shown as &quot;Unknown / Inactive User&quot;).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setModalUserIds((prev) => prev.filter((uid) => usersMap.has(uid)))
+                      }
+                      style={{
+                        border: "none",
+                        background: "#d97706",
+                        color: "#ffffff",
+                        borderRadius: "4px",
+                        padding: "3px 8px",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Remove Unlisted
+                    </button>
+                  </div>
+                )}
                 <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "10px" }}>
                   Directly notify specific team members, regardless of their department.
                 </div>

@@ -102,7 +102,7 @@ describe("GlobalUsers Page", () => {
       expect(screen.getByText("Alice Wang")).toBeDefined();
     });
 
-    const searchInput = screen.getByPlaceholderText("Search by name, email or ID...");
+    const searchInput = screen.getByPlaceholderText("Search by name, email, phone or ID...");
     fireEvent.change(searchInput, { target: { value: "Bob" } });
 
     expect(screen.queryByText("Alice Wang")).toBeNull();
@@ -143,9 +143,11 @@ describe("GlobalUsers Page", () => {
     // Fill form
     const nameInput = screen.getByLabelText(/Full Name/i);
     const emailInput = screen.getByLabelText(/Primary Email/i);
+    const phoneInput = screen.getByLabelText(/Mobile \/ Phone Number/i);
 
     fireEvent.change(nameInput, { target: { value: "Charlie Brown" } });
     fireEvent.change(emailInput, { target: { value: "charlie@company.com" } });
+    fireEvent.change(phoneInput, { target: { value: "+91 9876543210" } });
 
     const submitBtn = screen.getByRole("button", { name: "Create User" });
     fireEvent.click(submitBtn);
@@ -155,9 +157,32 @@ describe("GlobalUsers Page", () => {
       expect(postSpy).toHaveBeenCalledWith("/global/users", {
         display_name: "Charlie Brown",
         primary_email: "charlie@company.com",
+        phone: "+91 9876543210",
         external_identity_id: null,
       });
     });
+  });
+
+  it("blocks Create User submission when mobile/phone number is blank", async () => {
+    vi.spyOn(apiModule, "apiGet").mockImplementation((url: string) => {
+      if (url.includes("/global/users")) return Promise.resolve(mockUsers);
+      if (url.includes("/global/erps")) return Promise.resolve(mockErps);
+      return Promise.resolve([]);
+    });
+    const postSpy = vi.spyOn(apiModule, "apiPost").mockResolvedValue({});
+
+    render(
+      <MemoryRouter>
+        <GlobalUsers />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText("Alice Wang")).toBeDefined());
+    fireEvent.click(screen.getByText("Create Global User"));
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: "No Phone" } });
+    fireEvent.change(screen.getByLabelText(/Primary Email/i), { target: { value: "nophone@company.com" } });
+    fireEvent.submit(screen.getByLabelText(/Mobile \/ Phone Number/i).closest("form")!);
+
+    expect(postSpy).not.toHaveBeenCalled();
   });
 
   it("opens detail drawer and displays Ecosystem Footprint with linked ERPs and roles", async () => {
@@ -380,6 +405,7 @@ describe("GlobalUsers Page", () => {
 
     fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: "Diana Prince" } });
     fireEvent.change(screen.getByLabelText(/Primary Email/i), { target: { value: "diana@wonder.com" } });
+    fireEvent.change(screen.getByLabelText(/Mobile \/ Phone Number/i), { target: { value: "+91 9123456789" } });
 
     // Check Yinglima and Inhyma provisioning checkboxes
     const yinglimaCheckbox = screen.getByLabelText(/Grant Yinglima ERP access/i);
@@ -393,6 +419,7 @@ describe("GlobalUsers Page", () => {
       expect(postSpy).toHaveBeenCalledWith("/global/users", expect.objectContaining({
         display_name: "Diana Prince",
         primary_email: "diana@wonder.com",
+        phone: "+91 9123456789",
       }));
       expect(postSpy).toHaveBeenCalledWith("/global/users/u-new-1/provision", { erp_instance_id: "erp-yinglima" });
       expect(postSpy).toHaveBeenCalledWith("/global/users/u-new-1/provision", { erp_instance_id: "erp-inhyma" });

@@ -196,9 +196,12 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
   /* 1. Navigation & RBAC Structure                                             */
   /* -------------------------------------------------------------------------- */
   describe("1. Navigation & RBAC Integration", () => {
-    it("ensures Feed navigation item is registered under DASHBOARD section with messageSquare icon", () => {
+    it("ensures Feed navigation item is registered under DASHBOARD section without requiring a separate Feed permission", () => {
       const dashboardSection = NAV_SECTIONS.find((sec) => sec.label === "DASHBOARD");
       expect(dashboardSection).toBeDefined();
+
+      const feedItems = NAV_SECTIONS.flatMap((sec) => sec.items).filter((i) => i.key === "feed" || i.path === "/feed");
+      expect(feedItems.length).toBe(1);
 
       const feedItem = dashboardSection?.items.find((i) => i.key === "feed");
       expect(feedItem).toBeDefined();
@@ -328,7 +331,6 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
           audience_type: "ALL",
           status: "PUBLISHED",
           department_ids: undefined,
-          recipient_ids: undefined,
         });
         expect(mockToast).toHaveBeenCalledWith(
           "Announcement broadcast published successfully!",
@@ -380,7 +382,6 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
           audience_type: "ALL",
           status: "DRAFT",
           department_ids: undefined,
-          recipient_ids: undefined,
         });
         expect(mockToast).toHaveBeenCalledWith(
           "Draft announcement saved successfully.",
@@ -389,7 +390,7 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       });
     });
 
-    it("hides department and employee pickers when Everyone is selected", async () => {
+    it("hides department picker when Everyone is selected and exposes only Everyone and Departments options", async () => {
       render(
         <MemoryRouter initialEntries={["/feed"]}>
           <FeedPage />
@@ -400,9 +401,18 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
         expect(screen.getByTestId("feed-composer")).toBeDefined();
       });
 
+      // Individual Employees and Combined options must NOT exist in the announcement composer
+      expect(screen.getByTestId("audience-all-btn")).toBeDefined();
+      expect(screen.getByTestId("audience-dept-btn")).toBeDefined();
+      expect(screen.queryByTestId("audience-emp-btn")).toBeNull();
+      expect(screen.queryByTestId("audience-combined-btn")).toBeNull();
+      expect(screen.queryByText("Individual Employees")).toBeNull();
+      expect(screen.queryByText("Combined")).toBeNull();
+
       // Switch to Departments mode first
       fireEvent.click(screen.getByTestId("audience-dept-btn"));
       expect(screen.getByTestId("department-picker-section")).toBeDefined();
+      expect(screen.queryByTestId("recipient-picker-section")).toBeNull();
 
       // Switch to Everyone mode
       fireEvent.click(screen.getByTestId("audience-all-btn"));
@@ -413,9 +423,9 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
   });
 
   /* -------------------------------------------------------------------------- */
-  /* 4. Selected-Employee Targeting & Recipient Picker                          */
+  /* 4. Content Validation & Announcement / DM Separation                       */
   /* -------------------------------------------------------------------------- */
-  describe("4. Selected-Employee Targeting & Recipient Management", () => {
+  describe("4. Announcement Validation & Audience Separation from Direct Messages", () => {
     it("validates empty content and prevents submission", async () => {
       render(
         <MemoryRouter initialEntries={["/feed"]}>
@@ -433,7 +443,7 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       expect(feedApi.createPost).not.toHaveBeenCalled();
     });
 
-    it("validates empty recipients when Individual Employees audience is chosen", async () => {
+    it("does not expose Individual Employees or Combined audience controls and preserves historical recipient rendering", async () => {
       render(
         <MemoryRouter initialEntries={["/feed"]}>
           <FeedPage />
@@ -442,108 +452,18 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
 
       await waitFor(() => {
         expect(screen.getByTestId("feed-composer")).toBeDefined();
+        expect(screen.getByText("Targeted Strategy Note")).toBeDefined();
       });
 
-      fireEvent.change(screen.getByTestId("feed-composer-content"), {
-        target: { value: "Confidential message." },
-      });
+      // Composer offers only Everyone and Departments; never calls individual recipient search
+      expect(screen.queryByTestId("audience-emp-btn")).toBeNull();
+      expect(screen.queryByTestId("audience-combined-btn")).toBeNull();
+      expect(screen.queryByTestId("recipient-picker-section")).toBeNull();
+      expect(feedApi.getEligibleRecipients).not.toHaveBeenCalled();
 
-      // Switch to Individual Employees audience
-      fireEvent.click(screen.getByTestId("audience-emp-btn"));
-
-      fireEvent.click(screen.getByTestId("publish-btn"));
-
-      expect(mockToast).toHaveBeenCalledWith(
-        "Please select at least one recipient for a targeted post.",
-        "warning"
-      );
-      expect(feedApi.createPost).not.toHaveBeenCalled();
-    });
-
-    it("searches employees, adds multiple chips, removes a chip, and publishes", async () => {
-      (feedApi.createPost as any).mockResolvedValueOnce({
-        data: {
-          id: "post-sel-1",
-          author_id: "user-author-1",
-          content: "Targeted announcement.",
-          audience_type: "SELECTED",
-          status: "PUBLISHED",
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          targeted_departments: [],
-          recipients: [{ id: "r-1", recipient_id: "emp-101" }],
-          is_author: true,
-        },
-      });
-
-      render(
-        <MemoryRouter initialEntries={["/feed"]}>
-          <FeedPage />
-        </MemoryRouter>
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("feed-composer")).toBeDefined();
-      });
-
-      fireEvent.change(screen.getByTestId("feed-composer-content"), {
-        target: { value: "Targeted announcement." },
-      });
-
-      // Switch to Individual Employees audience
-      fireEvent.click(screen.getByTestId("audience-emp-btn"));
-      expect(screen.getByTestId("recipient-picker-section")).toBeDefined();
-
-      // Search input triggers autocomplete dropdown
-      fireEvent.change(screen.getByTestId("recipient-search-input"), {
-        target: { value: "alice" },
-      });
-
-      await waitFor(() => {
-        expect(screen.getByTestId("recipient-dropdown")).toBeDefined();
-        expect(screen.getByText("Alice Developer")).toBeDefined();
-        expect(screen.getByText("🏢 Engineering")).toBeDefined();
-      });
-
-      // Add Alice Developer
-      fireEvent.click(screen.getByTestId("recipient-item-emp-101"));
-
-      // Add Bob Designer
-      fireEvent.change(screen.getByTestId("recipient-search-input"), {
-        target: { value: "bob" },
-      });
-      await waitFor(() => {
-        expect(screen.getByText("Bob Designer")).toBeDefined();
-        expect(screen.getByText("🏢 Design")).toBeDefined();
-      });
-      fireEvent.click(screen.getByTestId("recipient-item-emp-102"));
-
-      // Verify both chips are rendered with department meta
-      expect(screen.getByTestId("chip-emp-101")).toBeDefined();
-      expect(screen.getByTestId("chip-emp-101").textContent).toContain("Engineering");
-      expect(screen.getByTestId("chip-emp-102")).toBeDefined();
-      expect(screen.getByTestId("chip-emp-102").textContent).toContain("Design");
-
-      // Remove Bob Designer
-      const removeBobBtn = screen.getByLabelText("Remove Bob Designer");
-      fireEvent.click(removeBobBtn);
-
-      expect(screen.queryByTestId("chip-emp-102")).toBeNull();
-      expect(screen.getByTestId("chip-emp-101")).toBeDefined();
-
-      // Publish
-      fireEvent.click(screen.getByTestId("publish-btn"));
-
-      await waitFor(() => {
-        expect(feedApi.createPost).toHaveBeenCalledWith({
-          title: undefined,
-          content: "Targeted announcement.",
-          audience_type: "SELECTED",
-          status: "PUBLISHED",
-          department_ids: [],
-          recipient_ids: ["emp-101"],
-        });
-      });
+      // Historical targeted post (`samplePosts[1]`) with legacy explicit recipients still renders cleanly
+      const selectedBadges = screen.getAllByTestId("audience-selected-badge");
+      expect(selectedBadges.length).toBeGreaterThanOrEqual(1);
     });
   });
 
@@ -591,6 +511,10 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
         expect(screen.getByTestId("department-picker-section")).toBeDefined();
       });
 
+      // Summary before selecting any department
+      const summaryText = screen.getByTestId("estimated-reach-text");
+      expect(summaryText.textContent).toContain("0 departments selected");
+
       // Open department dropdown
       fireEvent.focus(screen.getByTestId("dept-search-input"));
 
@@ -612,7 +536,6 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       expect(screen.getByTestId("dept-chip-dept-it")).toBeDefined();
 
       // Verify audience summary shows 2 departments and 13 members
-      const summaryText = screen.getByTestId("estimated-reach-text");
       expect(summaryText.textContent).toContain("13 employee(s) across 2 department(s)");
 
       // Remove IT department
@@ -635,7 +558,6 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
           audience_type: "SELECTED",
           status: "PUBLISHED",
           department_ids: ["dept-hr", "dept-it"],
-          recipient_ids: [],
         });
       });
     });
@@ -663,91 +585,6 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
         "warning"
       );
       expect(feedApi.createPost).not.toHaveBeenCalled();
-    });
-  });
-
-  /* -------------------------------------------------------------------------- */
-  /* 6. Combined Audience Targeting (Phase 3)                                    */
-  /* -------------------------------------------------------------------------- */
-  describe("6. Combined Audience Targeting (Departments + Individuals)", () => {
-    it("allows publisher to combine departments and individual employees in a single broadcast", async () => {
-      (feedApi.createPost as any).mockResolvedValueOnce({
-        data: {
-          id: "post-combined-1",
-          author_id: "user-author-1",
-          title: "Quarterly Strategy Alignment",
-          content: "HR team plus project lead Bob Designer.",
-          audience_type: "SELECTED",
-          status: "PUBLISHED",
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          targeted_departments: [
-            { department_id: "dept-hr", name: "Human Resources", code: "HR" },
-          ],
-          recipients: [{ id: "r-2", recipient_id: "emp-102" }],
-          is_author: true,
-        },
-      });
-
-      render(
-        <MemoryRouter initialEntries={["/feed"]}>
-          <FeedPage />
-        </MemoryRouter>
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("feed-composer")).toBeDefined();
-      });
-
-      fireEvent.change(screen.getByTestId("feed-composer-title"), {
-        target: { value: "Quarterly Strategy Alignment" },
-      });
-      fireEvent.change(screen.getByTestId("feed-composer-content"), {
-        target: { value: "HR team plus project lead Bob Designer." },
-      });
-
-      // Switch to Combined mode
-      fireEvent.click(screen.getByTestId("audience-combined-btn"));
-
-      // Verify both picker sections are present
-      expect(screen.getByTestId("department-picker-section")).toBeDefined();
-      expect(screen.getByTestId("recipient-picker-section")).toBeDefined();
-
-      // Pick HR department
-      fireEvent.focus(screen.getByTestId("dept-search-input"));
-      await waitFor(() => {
-        expect(screen.getByTestId("dept-item-dept-hr")).toBeDefined();
-      });
-      fireEvent.click(screen.getByTestId("dept-item-dept-hr"));
-      expect(screen.getByTestId("dept-chip-dept-hr")).toBeDefined();
-
-      // Pick Bob Designer individually
-      fireEvent.change(screen.getByTestId("recipient-search-input"), {
-        target: { value: "bob" },
-      });
-      await waitFor(() => {
-        expect(screen.getByTestId("recipient-item-emp-102")).toBeDefined();
-      });
-      fireEvent.click(screen.getByTestId("recipient-item-emp-102"));
-      expect(screen.getByTestId("chip-emp-102")).toBeDefined();
-
-      // Check estimated reach
-      const summaryText = screen.getByTestId("estimated-reach-text");
-      expect(summaryText.textContent).toContain("~6 employee(s) (approx. union)");
-
-      // Publish
-      fireEvent.click(screen.getByTestId("publish-btn"));
-
-      await waitFor(() => {
-        expect(feedApi.createPost).toHaveBeenCalledWith({
-          title: "Quarterly Strategy Alignment",
-          content: "HR team plus project lead Bob Designer.",
-          audience_type: "SELECTED",
-          status: "PUBLISHED",
-          department_ids: ["dept-hr"],
-          recipient_ids: ["emp-102"],
-        });
-      });
     });
   });
 
@@ -796,11 +633,33 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       expect(screen.queryByTestId("delete-post-post-2")).toBeNull();
     });
 
-    it("enforces author-only edit/delete and hides controls from administrator on other users' posts", async () => {
+    it("allows feed.manage moderator to delete published posts while keeping Edit strictly author-only, and hides Delete when feed.manage is absent", async () => {
       mockAuthState = {
-        profile: { id: "user-admin", display_name: "Admin User", email: "admin@example.com" },
-        isSuperAdmin: true,
-        hasPermission: () => true,
+        profile: { id: "user-moderator", display_name: "Moderator User", email: "mod@example.com" },
+        isSuperAdmin: false,
+        hasPermission: (perm: string) => ["feed.view", "feed.manage"].includes(perm),
+      };
+
+      const { unmount } = render(
+        <MemoryRouter initialEntries={["/feed"]}>
+          <FeedPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("Targeted Strategy Note")).toBeDefined();
+      });
+
+      // Moderator never sees Edit on another user's post, but DOES see Delete for moderation
+      expect(screen.queryByTestId("edit-post-post-2")).toBeNull();
+      expect(screen.getByTestId("delete-post-post-2")).toBeDefined();
+      unmount();
+
+      // Admin-labeled user WITHOUT feed.manage does NOT see Delete on another user's post
+      mockAuthState = {
+        profile: { id: "user-hr-admin", display_name: "HR Admin", email: "hradmin@example.com" },
+        isSuperAdmin: false,
+        hasPermission: (perm: string) => ["feed.view", "feed.create"].includes(perm),
       };
 
       render(
@@ -813,14 +672,36 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
         expect(screen.getByText("Targeted Strategy Note")).toBeDefined();
       });
 
-      // Admin does NOT see edit or delete buttons on post-2 because admin is not the author
       expect(screen.queryByTestId("edit-post-post-2")).toBeNull();
       expect(screen.queryByTestId("delete-post-post-2")).toBeNull();
     });
 
-    it("allows ordinary users without feed.create or feed.manage to see composer and publish", async () => {
+    it("allows authenticated employees without feed.view to view Feed, hides composer without feed.create, and still honors explicit deny:feed.view", async () => {
+      // Explicit deny:feed.view blocks access
       mockAuthState = {
-        profile: { id: "user-ordinary", display_name: "Ordinary Employee", email: "emp@example.com" },
+        profile: {
+          id: "user-denied-feed",
+          display_name: "Denied Feed User",
+          email: "denied@example.com",
+          permissions: ["deny:feed.view"],
+        } as any,
+        isSuperAdmin: false,
+        hasPermission: () => false,
+      };
+
+      const { unmount } = render(
+        <MemoryRouter initialEntries={["/feed"]}>
+          <FeedPage />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByTestId("feed-forbidden-state")).toBeDefined();
+      expect(feedApi.listPosts).not.toHaveBeenCalled();
+      unmount();
+
+      // Authenticated employee with NO separate feed permissions still accesses Feed (composer hidden without feed.create)
+      mockAuthState = {
+        profile: { id: "user-no-perms", display_name: "Normal Employee", email: "emp@example.com", permissions: [] } as any,
         isSuperAdmin: false,
         hasPermission: () => false,
       };
@@ -834,9 +715,7 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
       await waitFor(() => {
         expect(screen.getByText("Company Townhall Q4")).toBeDefined();
       });
-
-      // Ordinary employee CAN see the composer (open access for all authenticated employees)
-      expect(screen.getByTestId("feed-composer")).toBeDefined();
+      expect(screen.queryByTestId("feed-composer")).toBeNull();
     });
 
     it("opens Edit modal and submits update", async () => {
@@ -998,6 +877,120 @@ describe("Feed & Broadcast Messaging — Phase 2 & 3 Frontend Tests", () => {
         expect(feedApi.getPost).toHaveBeenCalledWith("nonexistent-post");
         expect(mockToast).toHaveBeenCalledWith("The requested announcement could not be found or has been removed.", "error");
       });
+    });
+  });
+
+  describe("10. Pagination, Content Validation & Direct Messages Integration", () => {
+    it("renders multi-page pagination controls and fetches page 2 on Next click", async () => {
+      (feedApi.listPosts as any)
+        .mockResolvedValueOnce({
+          data: {
+            items: samplePosts,
+            total: 17,
+            page: 1,
+            page_size: 10,
+            total_pages: 2,
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            items: [samplePosts[0]],
+            total: 17,
+            page: 2,
+            page_size: 10,
+            total_pages: 2,
+          },
+        });
+
+      render(
+        <MemoryRouter initialEntries={["/feed"]}>
+          <FeedPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("feed-pagination")).toBeDefined();
+        expect(screen.getByText(/Page 1 of 2/i)).toBeDefined();
+      });
+
+      const nextBtn = screen.getByRole("button", { name: "Next" });
+      expect((nextBtn as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(nextBtn);
+
+      await waitFor(() => {
+        expect(feedApi.listPosts).toHaveBeenCalledWith({
+          page: 2,
+          page_size: 10,
+          search: undefined,
+        });
+        expect(screen.getByText(/Page 2 of 2/i)).toBeDefined();
+      });
+    });
+
+    it("mounts Direct Messages view when ?tab=messages&conversation_id=... deep-link is opened", async () => {
+      (feedApi.getUnreadDirectMessagesCount as any).mockResolvedValue({
+        data: { unread_count: 3 },
+      });
+      (feedApi.getConversation as any).mockResolvedValueOnce({
+        data: {
+          id: "conv-deep-42",
+          created_at: "2026-11-16T10:00:00Z",
+          updated_at: "2026-11-16T10:05:00Z",
+          unread_count: 1,
+          participants: [],
+          other_participant: {
+            user_id: "emp-101",
+            display_name: "Alice Developer",
+            email: "alice@example.com",
+            department_name: "Engineering",
+          },
+          last_message_preview: "Deep-linked message preview",
+          last_message_at: "2026-11-16T10:05:00Z",
+        },
+      });
+
+      render(
+        <MemoryRouter initialEntries={["/feed?tab=messages&conversation_id=conv-deep-42"]}>
+          <FeedPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("feed-dm-container")).toBeDefined();
+        expect(feedApi.getConversation).toHaveBeenCalledWith("conv-deep-42");
+        expect(screen.getAllByText("Alice Developer").length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText("Deep-linked message preview")).toBeDefined();
+      });
+    });
+
+    it("rejects oversized post content (> 20,000 chars) and displays accurate privacy copy", async () => {
+      render(
+        <MemoryRouter initialEntries={["/feed"]}>
+          <FeedPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("feed-composer")).toBeDefined();
+      });
+
+      fireEvent.click(screen.getByTestId("audience-dept-btn"));
+      expect(screen.queryByText(/and administrators/i)).toBeNull();
+      expect(
+        screen.getByText(/current members of targeted departments and the author/i)
+      ).toBeDefined();
+
+      fireEvent.click(screen.getByTestId("audience-all-btn"));
+      fireEvent.change(screen.getByTestId("feed-composer-content"), {
+        target: { value: "Z".repeat(20001) },
+      });
+      fireEvent.click(screen.getByTestId("publish-btn"));
+
+      expect(mockToast).toHaveBeenCalledWith(
+        "Message content must not exceed 20,000 characters.",
+        "warning"
+      );
+      expect(feedApi.createPost).not.toHaveBeenCalled();
     });
   });
 });

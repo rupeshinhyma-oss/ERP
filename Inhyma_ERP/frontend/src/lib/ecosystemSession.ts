@@ -17,12 +17,97 @@ export interface EcosystemSessionData {
   expires_at?: string;
   revoked_at?: string | null;
   active?: boolean;
+  exchange_code?: string;
 }
 
 const COOKIE_NAME = "ihm_ecosystem_session";
 const LOCAL_STORAGE_KEY = "ihm_ecosystem_session";
 const LOGOUT_COOKIE_NAME = "ihm_ecosystem_logged_out";
 const BROADCAST_CHANNEL_NAME = "ihm_ecosystem_auth";
+const UNAUTH_CENTRAL_SIDS_KEY = "ihm_unauth_central_sids";
+
+const unauthorizedCentralSids = new Set<string>();
+const establishedCentralCache = new Map<string, EcosystemSessionData>();
+
+export function isLocalOnlySessionId(sessionId?: string | null): boolean {
+  if (!sessionId) return true;
+  const s = sessionId.trim();
+  return (
+    !s ||
+    s.startsWith("ihm-sess-") ||
+    s.startsWith("ylm-sess-") ||
+    s.startsWith("loc-") ||
+    s.startsWith("local-")
+  );
+}
+
+/** Alias kept for contract compatibility with Wave 6 tests/callers. */
+export function isLocalStandaloneSessionId(sessionId: string | null | undefined): boolean {
+  return isLocalOnlySessionId(sessionId);
+}
+
+function readUnauthCentralSidsFromStorage(): Set<string> {
+  const out = new Set<string>(unauthorizedCentralSids);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(UNAUTH_CENTRAL_SIDS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === "string" && item) out.add(item);
+          }
+        }
+      }
+    }
+  } catch {
+    /* ignore storage failures */
+  }
+  return out;
+}
+
+export function isCentralSessionUnauthorized(sessionId?: string | null): boolean {
+  if (!sessionId) return false;
+  return readUnauthCentralSidsFromStorage().has(sessionId);
+}
+
+export function markCentralSessionUnauthorized(sessionId?: string | null): void {
+  if (!sessionId || isLocalOnlySessionId(sessionId)) return;
+  unauthorizedCentralSids.add(sessionId);
+  establishedCentralCache.delete(sessionId);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const merged = Array.from(readUnauthCentralSidsFromStorage()).slice(-20);
+      sessionStorage.setItem(UNAUTH_CENTRAL_SIDS_KEY, JSON.stringify(merged));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearCentralSessionUnauthorized(sessionId?: string | null): void {
+  if (!sessionId) return;
+  unauthorizedCentralSids.delete(sessionId);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const next = Array.from(readUnauthCentralSidsFromStorage()).filter((s) => s !== sessionId);
+      if (next.length > 0) {
+        sessionStorage.setItem(UNAUTH_CENTRAL_SIDS_KEY, JSON.stringify(next));
+      } else {
+        sessionStorage.removeItem(UNAUTH_CENTRAL_SIDS_KEY);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tests only: clear module-level central session caches. */
+export function resetEcosystemSessionCachesForTests(): void {
+  unauthorizedCentralSids.clear();
+  establishedCentralCache.clear();
+  inflightVerify.clear();
+}
 
 const isLoopbackHost = (hostname: string): boolean => {
   const h = (hostname || "").trim().toLowerCase();
@@ -103,6 +188,10 @@ function setCookieEverywhere(name: string, value: string, maxAgeSeconds: number)
 export function getRawEcosystemCookie(): EcosystemSessionData | null {
   if (typeof document === "undefined") return null;
   try {
+    const stored = typeof localStorage !== "undefined" ? localStorage.getItem(LOCAL_STORAGE_KEY) : null;
+    if (stored) {
+      return JSON.parse(stored);
+    }
     const match = document.cookie
       .split("; ")
       .find((row) => row.startsWith(`${COOKIE_NAME}=`));
@@ -111,10 +200,6 @@ export function getRawEcosystemCookie(): EcosystemSessionData | null {
       if (val) {
         return JSON.parse(decodeURIComponent(val));
       }
-    }
-    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (stored) {
-      return JSON.parse(stored);
     }
   } catch {
     /* ignore parsing errors */
@@ -127,10 +212,11 @@ export function isExplicitlyLoggedOut(currentSessionId?: string): boolean {
 
   // 1. If an incoming SSO handover ticket is in the URL, this is an explicit cross-ERP login or switch!
   // Any prior logout in this tab or cookie is superseded.
-  if (typeof window !== "undefined" && window.location.search) {
+  if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
     try {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
       const params = new URLSearchParams(window.location.search);
-      if (params.has("sso_handover")) {
+      if (hashParams.has("sso_handover") || params.has("sso_handover")) {
         if (typeof sessionStorage !== "undefined") {
           sessionStorage.removeItem("ihm_explicit_logout");
         }
@@ -189,7 +275,7 @@ export const getCentralAuthApi = (): string => {
       return fromCpApi;
     }
   }
-  return sanitizeEndpointUrl("http://localhost:8000/api/v1/global/ecosystem-session");
+  return "";
 };
 export const CENTRAL_AUTH_API = getCentralAuthApi();
 
@@ -206,9 +292,13 @@ export function setEcosystemCookie(session: EcosystemSessionData): void {
     // Completely clear any prior explicit logout flag across all domain permutations
     clearCookieEverywhere(LOGOUT_COOKIE_NAME);
 
-    const serialized = encodeURIComponent(JSON.stringify(session));
+    // BUG-003: Never expose raw session_id or exchange_code in browser-readable document.cookie.
+    const { session_id: _omitSid, exchange_code: _omitCode, ...publicCookieMeta } = session;
+    const serialized = encodeURIComponent(JSON.stringify(publicCookieMeta));
     setCookieEverywhere(COOKIE_NAME, serialized, 604800);
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(session));
+    const { exchange_code: _omitStoredCode, ...storedSession } = session;
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(storedSession));
+    clearCentralSessionUnauthorized(session.session_id);
   } catch (err) {
     console.warn("Could not write ecosystem session cookie:", err);
   }
@@ -284,6 +374,8 @@ export function broadcastEcosystemEvent(event: { type: "LOGIN" | "LOGOUT"; sessi
 /**
  * Centrally registers or syncs an ecosystem session with ERP_Main.
  */
+const inflightEstablish = new Map<string, Promise<EcosystemSessionData | null>>();
+
 export async function establishCentralEcosystemSession(params: {
   email?: string;
   password?: string;
@@ -292,36 +384,146 @@ export async function establishCentralEcosystemSession(params: {
 }): Promise<EcosystemSessionData | null> {
   const apiUrl = getCentralAuthApi();
   if (!apiUrl) return null;
-  try {
-    const res = await fetch(`${apiUrl}/establish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-
-    if (!res.ok) return null;
-    const body = await res.json();
-    const session: EcosystemSessionData = body.data || body;
-
-    if (session?.session_id) {
-      setEcosystemCookie(session);
-      broadcastEcosystemEvent({ type: "LOGIN", session });
-      return session;
-    }
-  } catch (err) {
-    console.warn("Could not establish central ecosystem session:", err);
+  // BUG-019: Never fire a doomed 401 POST /establish for direct-login sessions
+  // that have neither a central existing_session_id nor a password.
+  const hasCentralSid = !isLocalOnlySessionId(params.existing_session_id);
+  if (!hasCentralSid && !params.password) {
+    return null;
   }
-  return null;
+  if (!params.password && params.existing_session_id) {
+    if (isCentralSessionUnauthorized(params.existing_session_id)) {
+      return null;
+    }
+    const cached = establishedCentralCache.get(params.existing_session_id);
+    if (cached) {
+      return cached;
+    }
+  }
+  const dedupeKey = hasCentralSid ? `sid:${params.existing_session_id}` : "";
+  if (dedupeKey && inflightEstablish.has(dedupeKey)) {
+    return inflightEstablish.get(dedupeKey)!;
+  }
+  const run = (async () => {
+    try {
+      const res = await fetch(`${apiUrl}/establish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(params),
+      });
+
+      if (!res.ok) {
+        if ((res.status === 401 || res.status === 403) && !params.password && params.existing_session_id) {
+          markCentralSessionUnauthorized(params.existing_session_id);
+        }
+        return null;
+      }
+      const body = await res.json();
+      const session: EcosystemSessionData = body.data || body;
+
+      if (session?.session_id) {
+        clearCentralSessionUnauthorized(session.session_id);
+        establishedCentralCache.set(session.session_id, session);
+        setEcosystemCookie(session);
+        broadcastEcosystemEvent({ type: "LOGIN", session });
+        return session;
+      }
+    } catch (err) {
+      console.warn("Could not establish central ecosystem session:", err);
+    }
+    return null;
+  })();
+  if (dedupeKey) {
+    inflightEstablish.set(dedupeKey, run);
+    run.finally(() => inflightEstablish.delete(dedupeKey));
+  }
+  return run;
 }
 
 /**
- * Validates whether an ecosystem session is currently active or revoked.
+ * After a direct sign-in on this ERP, ERP_Main opened the session server-to-server, so this browser has no ERP_Main
+ * session cookie yet.  Bind it with the single-use exchange code from the login response -- no password is sent to
+ * ERP_Main (its password may differ from this ERP's), and no ERP_Main dashboard token is issued.  Without the cookie
+ * every later browser-side session check would be refused with 401.
  */
-export async function verifyCentralEcosystemSession(sessionId: string): Promise<{ active: boolean; revoked?: boolean; session?: EcosystemSessionData }> {
+export async function bindCentralSessionWithExchangeCode(params: {
+  session_id: string;
+  email: string;
+  exchange_code: string;
+}): Promise<EcosystemSessionData | null> {
   const apiUrl = getCentralAuthApi();
-  // Local standalone sessions (ihm-sess-*) are strictly internal to this ERP
-  // and must NEVER be queried against ERP_Main or considered revoked.
-  if (!sessionId || sessionId.startsWith("ihm-sess-") || !apiUrl) {
+  if (!apiUrl || isLocalOnlySessionId(params.session_id) || !params.exchange_code) return null;
+  try {
+    const res = await fetch(`${apiUrl}/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ ...params, bind_only: true }),
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const session: EcosystemSessionData | undefined = (body?.data ?? body)?.session;
+    if (!session?.session_id) return null;
+    clearCentralSessionUnauthorized(session.session_id);
+    establishedCentralCache.set(session.session_id, session);
+    setEcosystemCookie(session);
+    broadcastEcosystemEvent({ type: "LOGIN", session });
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mints a fresh single-use exchange_code using ERP_Main's HttpOnly session cookie so switching back to
+ * ERP Dashboard (`ERP_Main`) succeeds without re-entering credentials.
+ */
+export async function requestEcosystemExchangeCode(sessionId: string): Promise<string | null> {
+  const apiUrl = getCentralAuthApi();
+  if (!apiUrl || isLocalOnlySessionId(sessionId) || isCentralSessionUnauthorized(sessionId)) return null;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+  try {
+    const res = await fetch(`${apiUrl}/exchange-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ session_id: sessionId }),
+      signal: controller?.signal,
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const data = body?.data ?? body;
+    return typeof data?.exchange_code === "string" && data.exchange_code ? data.exchange_code : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+type CentralCheck = { active: boolean; revoked?: boolean; session?: EcosystemSessionData };
+const inflightVerify = new Map<string, Promise<CentralCheck>>();
+
+/**
+ * Validates whether an ecosystem session is currently active or revoked.
+ * Simultaneous callers (session poller, SSO bridge, app shell) share ONE request per session id, so a refused
+ * check shows up once in the console instead of once per caller.
+ */
+export function verifyCentralEcosystemSession(sessionId: string): Promise<CentralCheck> {
+  const pending = inflightVerify.get(sessionId);
+  if (pending) return pending;
+  const run = verifyCentralEcosystemSessionOnce(sessionId);
+  inflightVerify.set(sessionId, run);
+  run.finally(() => inflightVerify.delete(sessionId));
+  return run;
+}
+
+async function verifyCentralEcosystemSessionOnce(sessionId: string): Promise<CentralCheck> {
+  const apiUrl = getCentralAuthApi();
+  // Local standalone sessions (ihm-sess-*, ylm-sess-*, loc-*, local-*) and uncookied/terminal
+  // sessions must NOT be hammered against ERP_Main with repeated 401/404 requests.
+  if (isLocalOnlySessionId(sessionId) || isCentralSessionUnauthorized(sessionId) || !apiUrl) {
     return { active: true, revoked: false };
   }
 
@@ -332,10 +534,14 @@ export async function verifyCentralEcosystemSession(sessionId: string): Promise<
     const res = await fetch(`${apiUrl}/${sessionId}`, {
       method: "GET",
       headers: { "Content-Type": "application/json" },
+      credentials: "include",
       signal: controller?.signal,
     });
 
     if (!res.ok) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        markCentralSessionUnauthorized(sessionId);
+      }
       // Offline, network hiccup, or non-200 from central server must never kill an active session
       return { active: true, revoked: false };
     }
@@ -378,11 +584,12 @@ export async function globalEcosystemLogout(sessionId?: string): Promise<void> {
   broadcastEcosystemEvent({ type: "LOGOUT", session_id: idToRevoke });
 
   const apiUrl = getCentralAuthApi();
-  if (idToRevoke && !idToRevoke.startsWith("ihm-sess-") && apiUrl) {
+  if (idToRevoke && !isLocalOnlySessionId(idToRevoke) && !isCentralSessionUnauthorized(idToRevoke) && apiUrl) {
     try {
       await fetch(`${apiUrl}/${idToRevoke}/revoke`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         keepalive: true,
       });
     } catch {
@@ -445,10 +652,10 @@ export function initEcosystemSessionWatcher(
     }
 
     // 2. Only verify central ecosystem session if one was established (not local standalone)
-    if (currentSessionId && !currentSessionId.startsWith("ihm-sess-")) {
-      const res = await verifyCentralEcosystemSession(currentSessionId);
+    if (!isLocalOnlySessionId(currentSessionId) && !isCentralSessionUnauthorized(currentSessionId)) {
+      const res = await verifyCentralEcosystemSession(currentSessionId as string);
       if (res.revoked === true) {
-        clearEcosystemCookie(currentSessionId);
+        clearEcosystemCookie(currentSessionId || undefined);
         onSessionRevoked();
       }
     }

@@ -14,8 +14,8 @@ import type { Country, District, State } from "@/types";
 const EMPTY: FormState = { country_id: "", state_id: "", name: "", code: "", status: "active" };
 
 export function DistrictsPage() {
-  const countries = useLookup<Country>("/masters/countries", 250);
-  const states = useLookup<State>("/masters/states", 1000);
+  const countries = useLookup<Country>("/masters/countries/lookup", 250);
+  const states = useLookup<State>("/masters/states/lookup", 1000);
   const countryName = useNameMap(countries.items, (c) => c.name);
   const stateName = useNameMap(states.items, (s) => s.name);
 

@@ -12,7 +12,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { apiGet } from "@/lib/api";
 import { Auth, initials, roleLabel } from "@/lib/auth";
 import { useAuth, usePageTitle } from "@/lib/hooks";
@@ -22,7 +22,7 @@ import {
   NAV_SECTIONS,
   PAGE_TITLES,
 } from "@/lib/nav";
-import { createSsoHandoverUrl, fetchLanding, processIncomingSsoHandover, resolveErpTargetUrl, resolveSingleErpDirectUrl } from "@/lib/ssoBridge";
+import { createSsoHandoverUrl, fetchLanding, hasSsoHandoverInLocation, processIncomingSsoHandover, resolveErpTargetUrl, resolveSingleErpDirectUrl } from "@/lib/ssoBridge";
 import { getEcosystemCookie, isExplicitlyLoggedOut, setEcosystemCookie } from "@/lib/ecosystemSession";
 
 
@@ -55,7 +55,6 @@ export function AppShell({
       ? "Super Admin"
       : rawDisplayName;
   const location = useLocation();
-  const navigate = useNavigate();
 
   const { userType, memberships, loading: sessionLoading, logout } = useGlobalSession();
   const activeMemberships = (memberships || []).filter((m) => m.status === "ACTIVE");
@@ -181,28 +180,6 @@ export function AppShell({
     }
   }, [isLoggedIn, profile]);
 
-  // Global '/' shortcut for Search
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        navigate("/search");
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [navigate]);
-
   // Document title
   const currentTitle = pageTitle || PAGE_TITLES[location.pathname] || (NAV_ITEMS_BY_KEY[activeKey]?.label) || "Global Control Panel";
   usePageTitle(currentTitle);
@@ -221,30 +198,47 @@ export function AppShell({
   }, [isLoggedIn, logout]);
 
 
+  const [ssoCheckPending, setSsoCheckPending] = useState(
+    () => !isLoggedIn && hasSsoHandoverInLocation()
+  );
+
   useEffect(() => {
-    if (!isLoggedIn) {
-      processIncomingSsoHandover().then((result) => {
-        // Only a genuine fresh auto-login (a real state change) warrants a
-        // reload. "already-logged-in" means Auth was already logged in by
-        // the time this ran (e.g. this component remounting right after a
-        // previous reload) -- reloading again here would just repeat the
-        // same effect on the next mount, forever.
-        if (result === "logged-in") {
-          window.location.reload();
-        }
-      });
+    if (isLoggedIn) {
+      setSsoCheckPending(false);
+      return;
     }
+    if (!hasSsoHandoverInLocation()) {
+      setSsoCheckPending(false);
+      return;
+    }
+    let cancelled = false;
+    setSsoCheckPending(true);
+    processIncomingSsoHandover().then((result) => {
+      if (cancelled) return;
+      // Only a genuine fresh auto-login (a real state change) warrants a
+      // reload. "already-logged-in" means Auth was already logged in by
+      // the time this ran (e.g. this component remounting right after a
+      // previous reload) -- reloading again here would just repeat the
+      // same effect on the next mount, forever.
+      if (result === "logged-in") {
+        window.location.reload();
+        return;
+      }
+      setSsoCheckPending(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isLoggedIn]);
 
-  const hasSsoHandover = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("sso_handover");
   // Redirect to login if unauthenticated
   if (!isLoggedIn) {
-    if (hasSsoHandover) {
+    if (ssoCheckPending) {
       return (
         <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc" }}>
           <div style={{ textAlign: "center" }}>
             <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0061f2", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
-            <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>Authorizing Super Admin Single Sign-On...</div>
+            <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>ERP loading</div>
           </div>
         </div>
       );
@@ -306,7 +300,7 @@ export function AppShell({
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc" }}>
         <div style={{ textAlign: "center" }}>
           <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0061f2", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
-          <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>Redirecting directly to your authorized ERP application...</div>
+          <div style={{ fontSize: 14, color: "#64748b", fontWeight: 500 }}>ERP loading</div>
         </div>
       </div>
     );

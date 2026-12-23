@@ -14,6 +14,8 @@ export interface NavSubItem {
   path: string;
   icon?: IconKey;
   permission?: string;
+  anyPermissions?: string[];
+  allowActiveSalesperson?: "leads" | "pipelines";
   superAdminOnly?: boolean;
 }
 
@@ -23,6 +25,8 @@ export interface NavItem {
   path?: string;
   icon: IconKey;
   permission?: string;
+  anyPermissions?: string[];
+  allowActiveSalesperson?: "leads" | "pipelines";
   superAdminOnly?: boolean;
   children?: NavSubItem[];
 }
@@ -43,10 +47,10 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "TASK",
     items: [
-      { key: "tasks", label: "Tasks", path: "/tasks", icon: "task", permission: "task.view" },
+      { key: "tasks", label: "Tasks", path: "/tasks", icon: "task" },
       { key: "technical-tasks", label: "Technical Tasks", path: "/technical-task/list", icon: "wrench", permission: "technicaltask.view" },
-      { key: "payments", label: "Payments", path: "/payments", icon: "currency", permission: "technicaltask.view" },
-      { key: "technician-operations", label: "Technician Ops & Wallet", path: "/technician-operations", icon: "truck", permission: "technicaltask.view" },
+      { key: "payments", label: "Payments", path: "/payments", icon: "currency", permission: "payment.view" },
+      { key: "technician-operations", label: "Technician Ops & Wallet", path: "/technician-operations", icon: "truck", permission: "technician_operations.view" },
     ],
   },
   {
@@ -60,17 +64,30 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "CRM",
     items: [
-      { key: "crm-leads", label: "Lead Database", path: "/crm/leads", icon: "lead", permission: "crm.leads.view" },
-      { key: "crm-pipelines", label: "Pipeline Setup", path: "/crm/pipelines", icon: "pipeline", permission: "crm.pipelines.manage" },
+      { key: "crm-leads", label: "Lead Database", path: "/crm/leads", icon: "lead", permission: "crm.leads.view", allowActiveSalesperson: "leads" },
+      { key: "crm-pipelines", label: "Pipeline Setup", path: "/crm/pipelines", icon: "pipeline", anyPermissions: ["crm.pipelines.view", "crm.pipelines.manage"], allowActiveSalesperson: "pipelines" },
       { key: "crm-distribution", label: "Salesperson Configuration", path: "/crm/distribution", icon: "users", permission: "crm.distribution.view" },
     ],
   },
   {
     label: "INVENTORY",
     items: [
-      { key: "product-stock", label: "Product Stock", path: "/product-stock/list", icon: "stock", permission: "product.view" },
-      { key: "stock-adjustment", label: "Stock Adjustment", path: "/stock-adjustment", icon: "sliders", permission: "product.view" },
-      { key: "stock-transfer", label: "Stock Transfer", path: "/stock-transfer", icon: "transfer", permission: "product.view" },
+      { key: "product-stock", label: "Product Stock", path: "/product-stock/list", icon: "stock", permission: "product_stock.view" },
+      { key: "stock-adjustment", label: "Stock Adjustment", path: "/stock-adjustment", icon: "sliders", permission: "stock_adjustment.view" },
+      {
+        key: "stock-transfer",
+        label: "Stock Transfer",
+        path: "/stock-transfer",
+        icon: "transfer",
+        anyPermissions: [
+          "stock_transfer.view",
+          "stock_transfer.pending.view",
+          "stock_transfer.confirmed.view",
+          "stock_transfer.received.view",
+          "stock_transfer.cancel.view",
+          "stock_transfer.manage",
+        ],
+      },
       { key: "masters-products", label: "Product Master", path: "/product/list", icon: "box", permission: "product.view" },
       { key: "product-gallery", label: "Product Gallery", path: "/product-gallery", icon: "image", permission: "productgallery.view" },
       { key: "masters-categories", label: "Categories", path: "/masters/categories", icon: "layers", permission: "category.view" },
@@ -81,28 +98,161 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "SALE",
     items: [
-      { key: "proforma", label: "Proforma", path: "/proforma-invoice/list", icon: "fileText" },
-      { key: "sales-process", label: "Sales Process", path: "/sales/process", icon: "shoppingCart" },
-      { key: "discount-payments", label: "Discount Payments", path: "/discount-payments/list", icon: "creditCard" },
+      {
+        key: "proforma",
+        label: "Proforma",
+        path: "/proforma-invoice/list",
+        icon: "fileText",
+        anyPermissions: [
+          "proforma.view",
+          "proforma.pending.view",
+          "proforma.admin_approved.view",
+          "proforma.confirmed.view",
+          "proforma.cancelled.view",
+          "proforma.manage",
+        ],
+      },
+      {
+        key: "sales-process",
+        label: "Sales Process",
+        path: "/sales/process",
+        icon: "shoppingCart",
+        anyPermissions: [
+          "saleorder.view",
+          "saleorder.pending.view",
+          "saleorder.sales_confirmed.view",
+          "saleorder.admin_approved.view",
+          "saleorder.acc_confirmed.view",
+          "saleorder.gatepass_created.view",
+          "saleorder.dispatched.view",
+          "saleorder.gatepass_cancelled.view",
+          "saleorder.lr.view",
+          "saleorder.cancelled.view",
+          "saleorder.approve",
+          "saleorder.accounts",
+          "saleorder.warehouse",
+          "saleorder.manage",
+        ],
+      },
+      {
+        key: "discount-payments",
+        label: "Discount Payments",
+        path: "/discount-payments/list",
+        icon: "creditCard",
+        anyPermissions: [
+          "discount_payment.view",
+          "discount_payment.pending.view",
+          "discount_payment.completed.view",
+          "discount_payment.manage",
+        ],
+      },
     ],
   },
   {
     label: "PURCHASE",
     items: [
-      { key: "local-purchases", label: "Local Purchase", path: "/purchase/localpurchase", icon: "shoppingBag", permission: "purchase.view" },
-      { key: "import-purchases", label: "Import Purchase", path: "/purchase/importpurchase", icon: "ship", permission: "purchase.view" },
-      { key: "purchase-suppliers", label: "Suppliers", path: "/purchase/suppliers", icon: "factory", permission: "supplier.view" },
+      {
+        key: "local-purchases",
+        label: "Local Purchase",
+        path: "/purchase/localpurchase",
+        icon: "shoppingBag",
+        anyPermissions: ["localpurchase.view", "localpurchase.manage"],
+      },
+      {
+        key: "import-purchases",
+        label: "Import Purchase",
+        path: "/purchase/importpurchase",
+        icon: "ship",
+        anyPermissions: [
+          "importpurchase.view",
+          "importpurchase.pending.view",
+          "importpurchase.confirmed.view",
+          "importpurchase.received.view",
+          "importpurchase.closed.view",
+          "importpurchase.manage",
+        ],
+      },
+      {
+        key: "purchase-suppliers",
+        label: "Suppliers",
+        path: "/purchase/suppliers",
+        icon: "factory",
+        anyPermissions: ["supplier.view", "supplier.manage"],
+      },
     ],
   },
   {
     label: "REPORTS",
     items: [
-      { key: "reports-re-order", label: "Re-Order", path: "/reports/re-order", icon: "reorder", permission: "report.view" },
-      { key: "reports-stock-transactions", label: "Stock Transactions", path: "/reports/stock-transactions", icon: "refresh", permission: "report.view" },
-      { key: "reports-deleted-orders", label: "Deleted Orders", path: "/reports/deleted-orders", icon: "fileX", permission: "report.view" },
-      { key: "reports-general", label: "General Reports", path: "/reports/general", icon: "pieChart", permission: "report.view" },
-      { key: "reports-financial-planning", label: "Financial Planning Report", path: "/reports/financial-planning", icon: "barChart", permission: "report.view" },
-      { key: "reports-cargo-overview", label: "Cargo Overview", path: "/reports/cargo-overview", icon: "anchor", permission: "report.view" },
+      { key: "reports-re-order", label: "Re-Order", path: "/reports/re-order", icon: "reorder", anyPermissions: ["reorder.view", "reorder.manage"] },
+      { key: "reports-stock-transactions", label: "Stock Transactions", path: "/reports/stock-transactions", icon: "refresh", anyPermissions: ["stock_transactions.view", "stock_transactions.manage"] },
+      {
+        key: "reports-deleted-orders",
+        label: "Deleted Orders",
+        path: "/reports/deleted-orders",
+        icon: "fileX",
+        anyPermissions: [
+          "deleted_orders.view",
+          "deleted_orders.manage",
+          "trash.view",
+          "saleorder.view",
+          "saleorder.approve",
+          "saleorder.delete",
+          "saleorder.manage",
+        ],
+      },
+      {
+        key: "reports-general",
+        label: "General Reports",
+        path: "/reports/general",
+        icon: "pieChart",
+        anyPermissions: [
+          "general_reports.view",
+          "general_reports.call_logs.view",
+          "general_reports.monthly_summary.view",
+          "general_reports.manage",
+          "technicaltask.view",
+          "technicaltask.call_logs.view",
+          "technicaltask.manage",
+        ],
+      },
+      {
+        key: "reports-financial-planning",
+        label: "Financial Planning Report",
+        path: "/reports/financial-planning",
+        icon: "barChart",
+        anyPermissions: [
+          "financial_planning.view",
+          "financial_planning.cleared.view",
+          "financial_planning.manage",
+          "importpurchase.view",
+          "importpurchase.manage",
+          "localpurchase.view",
+          "localpurchase.manage",
+          "purchase.view",
+          "saleorder.view",
+          "saleorder.accounts",
+          "saleorder.approve",
+          "saleorder.manage",
+        ],
+      },
+      {
+        key: "reports-cargo-overview",
+        label: "Cargo Overview",
+        path: "/reports/cargo-overview",
+        icon: "anchor",
+        anyPermissions: [
+          "cargo_overview.view",
+          "cargo_overview.export",
+          "cargo_overview.finance.view",
+          "cargo_overview.gallery.view",
+          "cargo_overview.gallery.upload",
+          "cargo_overview.gallery.delete",
+          "cargo_overview.cargo_status.view",
+          "cargo_overview.cargo_status.edit",
+          "cargo_overview.product_summary.view",
+        ],
+      },
     ],
   },
   {
@@ -120,9 +270,9 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: "USER MANAGEMENT",
     items: [
-      { key: "users", label: "Users", path: "/users", icon: "user", permission: "user.view" },
-      { key: "positions", label: "Positions", path: "/positions", icon: "briefcase", permission: "position.view" },
-      { key: "rbac", label: "Departments & Permissions", path: "/rbac", icon: "shield", permission: "roles_permissions.view" },
+      { key: "users", label: "Users", path: "/users", icon: "user", anyPermissions: ["user.view", "user.manage"] },
+      { key: "positions", label: "Positions", path: "/positions", icon: "briefcase", anyPermissions: ["position.view", "position.manage"] },
+      { key: "rbac", label: "Departments & Permissions", path: "/rbac", icon: "shield", anyPermissions: ["roles_permissions.view", "roles_permissions.manage"] },
     ],
   },
   {
@@ -151,7 +301,6 @@ export const NAV_SECTIONS: NavSection[] = [
           { key: "masters-uom", label: "UOM", path: "/masters/uom", permission: "uom.view" },
           { key: "masters-billing-company", label: "Billing Company", path: "/masters/billing-company", permission: "billingcompany.view" },
           { key: "masters-company-list", label: "Organization List", path: "/masters/company-list", permission: "organizationlist.view" },
-          { key: "masters-technicians", label: "Technicians", path: "/masters/technicians", permission: "technician.view" },
           { key: "masters-technical-task-types", label: "Technical Task Types", path: "/masters/technical-task-types", permission: "option_list.manage" },
           { key: "masters-banks", label: "Bank", path: "/masters/banks", permission: "bank.view" },
           { key: "masters-transport", label: "Transport", path: "/masters/transport", permission: "transport.view" },
@@ -192,7 +341,6 @@ export const PAGE_TITLES: Record<string, string> = {
   "reports-general": "General Reports",
   "reports-financial-planning": "Financial Planning Report",
   "reports-cargo-overview": "Cargo Overview",
-  planning: "Shipment Planning",
   crm: "Customer Relationship Management",
   "crm-pipelines": "Pipeline Setup",
   sales: "Sales Process",
@@ -235,6 +383,7 @@ export const PAGE_TITLES: Record<string, string> = {
   "technical-tasks": "Technical Task List",
   payments: "Payments",
   "task-payments": "Payments",
+  "technician-operations": "Technician Gatepass & Wallet Management",
   "technical-call-logs": "Technical Call Log Report",
   "masters-technical-task-types": "Technical Task Types",
   "tasks-kanban": "Tasks Kanban Board",
@@ -253,7 +402,6 @@ export const PAGE_TITLES: Record<string, string> = {
   "masters-company-sectors": "Company Sectors",
   "masters-warehouses": "Warehouses",
   "masters-billing-company": "Billing Company",
-  "masters-technicians": "Technicians",
   "masters-bank": "Bank",
   "masters-transport": "Transport",
   "masters-payment-terms": "Payment Terms",
@@ -370,8 +518,8 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/masters-billing-company.html": "/masters/billing-company",
   "/company/list": "/masters/billing-company",
   "/company/addedit": "/masters/billing-company",
-  "/masters-technicians.html": "/masters/technicians",
-  "/technician/list": "/masters/technicians",
+  "/masters-technicians.html": "/rbac",
+  "/technician/list": "/rbac",
   "/masters-bank.html": "/masters/banks",
   "/masters-banks.html": "/masters/banks",
   "/bank/list": "/masters/banks",

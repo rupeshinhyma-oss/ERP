@@ -78,21 +78,6 @@ def get_engine() -> AsyncEngine:
                 connect_args={"check_same_thread": False},
                 future=True,
             )
-            from sqlalchemy import event
-
-            @event.listens_for(_engine.sync_engine, "engine_connect")
-            def _ensure_sqlite_schema(conn) -> None:
-                if getattr(_engine.sync_engine, "_sqlite_schema_initialized", False):
-                    return
-                setattr(_engine.sync_engine, "_sqlite_schema_initialized", True)
-                from app.database.base import Base
-                import app.api.v1.router  # noqa: F401
-                import app.integration.consumer_models  # noqa: F401
-                import app.integration.sync_models  # noqa: F401
-
-                Base.metadata.create_all(conn)
-                conn.commit()
-
             logger.info("SQLite test database engine created.")
             return _engine
         connect_args = {}

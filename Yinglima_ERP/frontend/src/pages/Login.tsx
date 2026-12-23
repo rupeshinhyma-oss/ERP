@@ -1,4 +1,9 @@
-import { establishCentralEcosystemSession, setEcosystemCookie } from "@/lib/ecosystemSession";
+import {
+  bindCentralSessionWithExchangeCode,
+  establishCentralEcosystemSession,
+  requestEcosystemExchangeCode,
+  setEcosystemCookie,
+} from "@/lib/ecosystemSession";
 /**
  * Sign-in page. Exact replica of INHYMA ERP Login Page.
  */
@@ -8,7 +13,7 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import { apiGet, apiPost } from "@/lib/api";
 import { Auth } from "@/lib/auth";
 import { controlPlaneUrl, createSsoHandoverUrlFromSession, processIncomingSsoHandover, routeForCentralSession } from "@/lib/ssoBridge";
-import { setBrandName } from "@/lib/brand";
+import { getCachedBrandLogo, resolveImageUrl, setBrandLogo, setBrandName, subscribeBrandLogo } from "@/lib/brand";
 import { ErrorBanner } from "@/components/ui";
 import type { Profile, TokenPair } from "@/types";
 
@@ -18,6 +23,7 @@ interface PublicOrgInfo {
   company_name: string;
   legal_name?: string | null;
   logo_url?: string | null;
+  logo_data?: string | null;
 }
 
 function EyeIcon({ visible }: { visible: boolean }) {
@@ -75,7 +81,17 @@ export function LoginPage() {
       return false;
     }
   });
+  const [brandLogo, setBrandLogoState] = useState<string | null>(() => getCachedBrandLogo());
+  const [logoLoadError, setLogoLoadError] = useState(false);
   const identifierRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setLogoLoadError(false);
+  }, [brandLogo]);
+
+  useEffect(() => {
+    return subscribeBrandLogo(setBrandLogoState);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,15 +101,20 @@ export function LoginPage() {
     (async () => {
       try {
         const { data } = await apiGet<PublicOrgInfo>("/organizations/public");
-        if (cancelled || !data?.company_name) return;
-        setBrand(data.company_name);
-        setBrandName(data.company_name);
-        try {
-          localStorage.setItem(BRAND_CACHE_KEY, data.company_name);
-        } catch {
-          /* ignore */
+        if (cancelled || !data) return;
+        if (data.company_name) {
+          setBrand(data.company_name);
+          setBrandName(data.company_name);
+          try {
+            localStorage.setItem(BRAND_CACHE_KEY, data.company_name);
+          } catch {
+            /* ignore */
+          }
+          document.title = `Sign In — ${data.company_name}`;
         }
-        document.title = `Sign In — ${data.company_name}`;
+        const logo = (data.logo_data && data.logo_data.startsWith("data:") ? data.logo_data : data.logo_url) || data.logo_data || null;
+        setBrandLogo(logo, data.logo_url || null);
+        setBrandLogoState(logo);
       } catch {
         /* fallback to default */
       }
@@ -135,8 +156,8 @@ export function LoginPage() {
         style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc", color: "#334155", fontFamily: "inherit" }}
       >
         <div style={{ textAlign: "center" }}>
-          <div style={{ fontSize: "18px", fontWeight: 600 }}>Signing you in…</div>
-          <div style={{ marginTop: "6px", fontSize: "13px", color: "#64748b" }}>Connecting to the ERP. This can take a few seconds.</div>
+          <div style={{ width: 36, height: 36, margin: "0 auto 16px", border: "3px solid #e2e8f0", borderTopColor: "#0284c7", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+          <div style={{ fontSize: "14px", color: "#64748b", fontWeight: 500 }}>ERP loading</div>
         </div>
       </div>
     );
@@ -172,7 +193,16 @@ export function LoginPage() {
       //    the ERP, or the local password did not match) fall back to proving identity with the password, as before.
       //    Every password login is its own session: a session id of another login is never reused.
       let central: Awaited<ReturnType<typeof establishCentralEcosystemSession>> = null;
-      if (tokens?.session_mode === "central" && tokens.session_id) {
+      //    Best: bind this browser with ERP_Main's single-use exchange code (no password goes to ERP_Main, whose
+      //    password can differ from this ERP's -- that mismatch is what made the old checks fail with 401).
+      if (tokens?.session_mode === "central" && tokens.session_id && tokens.central_exchange_code) {
+        central = await bindCentralSessionWithExchangeCode({
+          session_id: tokens.session_id,
+          email: tokens.central_email || tokens.user?.email || email,
+          exchange_code: tokens.central_exchange_code,
+        });
+      }
+      if (!central && tokens?.session_mode === "central" && tokens.session_id) {
         central = await establishCentralEcosystemSession({
           email,
           source_erp: ERP_KEY,
@@ -185,18 +215,20 @@ export function LoginPage() {
 
       if (central) {
         const route = routeForCentralSession(ERP_KEY, central);
-        if (route.kind === "redirect") {
-          // Not an ERP they were granted (or they have several / none): send them where they belong.
-          window.location.href = route.url;
-          return;
-        }
-        if (route.kind === "none") {
+        if (route.kind === "redirect" || route.kind === "none") {
+          const freshCode = central.exchange_code || (await requestEcosystemExchangeCode(central.session_id));
+          const handoffSession = freshCode ? { ...central, exchange_code: freshCode } : central;
+          if (route.kind === "redirect") {
+            const freshRoute = routeForCentralSession(ERP_KEY, handoffSession);
+            window.location.href = freshRoute.kind === "redirect" ? freshRoute.url : route.url;
+            return;
+          }
           // No ERP access (or no known address for where they belong): the ERP Dashboard -- never a guessed address.
-          const dashboard = controlPlaneUrl(central);
+          const dashboard = controlPlaneUrl(handoffSession);
           if (!dashboard) {
             throw new Error("This account cannot open this ERP, and the ERP Dashboard address is not configured. Please contact your administrator.");
           }
-          window.location.href = createSsoHandoverUrlFromSession(dashboard, central);
+          window.location.href = createSsoHandoverUrlFromSession(dashboard, handoffSession);
           return;
         }
         // This ERP is allowed.  If the local password did not match (for example a password change that has
@@ -253,10 +285,20 @@ export function LoginPage() {
   return (
     <div style={{ minHeight: "100vh", width: "100%", background: "#f8fafc", display: "flex", flexDirection: "column" }}>
       {/* Top Header Logo */}
-      <header style={{ padding: "10px 32px", background: "#ffffff", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center" }}>
-        <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer" }}>
-          <img src="/logo.png" alt="IHM Logo" style={{ height: "40px", width: "auto", objectFit: "contain" }} />
-        </Link>
+      <header style={{ padding: "10px 32px", background: "#ffffff", borderBottom: "1px solid #e2e8f0", display: "flex", alignItems: "center", minHeight: "60px", boxSizing: "border-box" }}>
+        {brandLogo && !logoLoadError && resolveImageUrl(brandLogo) ? (
+          <Link to="/dashboard" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none", cursor: "pointer" }}>
+            <img
+              src={resolveImageUrl(brandLogo)}
+              alt={`${brand || "ERP"} Logo`}
+              crossOrigin="anonymous"
+              onError={() => setLogoLoadError(true)}
+              style={{ height: "40px", width: "auto", maxWidth: "200px", objectFit: "contain" }}
+            />
+          </Link>
+        ) : (
+          <div style={{ height: "40px" }} aria-hidden="true" />
+        )}
       </header>
 
       {/* Main Login Content */}

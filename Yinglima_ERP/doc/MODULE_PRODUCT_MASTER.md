@@ -3,7 +3,7 @@
 **System:** Yinglima_ERP  
 **Module:** Products Master, Prices & Gallery (`/masters/products`, `/inventory/product-prices`, `/product-gallery`)  
 **Status:** Active / Production Ready  
-**Last Updated:** 2026-10-19  
+**Last Updated:** 2026-11-18  
 
 ---
 
@@ -292,3 +292,36 @@ Inhyma and Yinglima maintain independent relational UUID namespaces. Products ar
 * **Product Gallery Top-Right Funnel Filter Toggle (`ProductGallery.tsx`):**
   * Added the standardized `.btn-header-filter` funnel icon toggle button in the top-right `.page-header-actions` of **Product Gallery** (`/product-gallery`), matching **Product Master**, **Product Prices**, **Suppliers**, and **Buyers**.
   * The **Filter Options** card (Category, Sub Category, Brand, Search, and `Reset Filters`) is now collapsed by default (`filterOpen = false`) and toggles open/closed when clicking the top-right funnel button, while a quick search input (`🔍 Search code, name, supplier...`) remains accessible on the right side of the media tabs bar.
+
+---
+
+## 17. Product Name Column Readability & 2-Line Wrapping (`Products.tsx`)
+* **Wider Column + 2-Line Clamp (`Product Name (Tally)`):**
+  * Widened the `Product Name (Tally)` cell container from `240px–360px` to `minWidth: 280px` / `maxWidth: 420px` (`460px` when the `⚠️ LICENSE NEEDED` badge is displayed) so normal and medium-length product names fit on a single line without unnecessary truncation.
+  * Enabled 2-line wrapping (`whiteSpace: "normal"`, `WebkitLineClamp: 2`, `lineHeight: 1.35`, `wordBreak: "break-word"`) so long product names wrap cleanly onto a second line instead of cutting off mid-word with `...`, while keeping `title={name}` as a hover tooltip for ultra-long names.
+
+---
+
+## 18. Granular Product Gallery Permissions (`ProductGallery.tsx`, `seed.py`)
+* **Separated Section & Delete Controls (`productgallery.*`):**
+  * `productgallery.products.view` (**View Product Photos**), `productgallery.suppliers.view` (**View Supplier Photos**), `productgallery.quotations.view` (**View Quotation Docs**), and `productgallery.delete` (**Delete Photos / Media**). The Product Gallery sidebar link and route open automatically whenever any of the 3 tab permissions is granted.
+  * `ProductGallery.tsx` hides unauthorized tabs/sections and skips fetching disabled sections; `PATCH /masters/products/{id}` and `PATCH /suppliers/{id}` allow `productgallery.delete` strictly for media-only updates.
+
+
+---
+
+## Production Readiness Targeted Remediation (2026-11-30)
+
+- **Product Image Upload Validation & Detail RBAC (`AUD-040`, `AUD-047a` — `masters/products/routes.py`):**
+  - Enforced file size, raster extension, and magic-byte validation on product image uploads (blocking SVG/HTML uploads).
+  - Enforced `product.view` (and legitimate cross-module view permissions) on `GET /api/v1/masters/products/{product_id}`.
+- **CSV/XLSX Export Formula Neutralization & Import Limits (`AUD-048` — `masters/import_export.py`):**
+  - Prefixed formula-leading cell values (`=`, `+`, `-`, `@`, `	`, `
+`) during CSV/XLSX export to prevent spreadsheet formula injection, and enforced 20 MB / 10,000-row import caps.
+
+---
+
+## 19. Fast Product Edit (`PATCH /masters/products/{id}`) & Background Planning Cell Refresh (2026-12-14)
+* **Changed-Only Foreign-Key Validation (`masters/products/service.py`):** `ProductService.update()` now validates only foreign keys that were actually supplied and changed (while preserving `sub_category` → `category` and `secondary_uom != uom` invariants), eliminating up to 7 redundant DB `SELECT` queries per edit.
+* **Background Shipment Planning Refresh (`planning/ws_manager.py`, `masters/products/routes.py`):** Added `refresh_planning_cells_in_background("product", product.id)` scheduled via FastAPI `BackgroundTasks` after `PATCH /masters/products/{id}` commits, so the user's edit returns immediately while affected Shipment Planning cells still recompute, commit in a dedicated session, and broadcast live updates right afterward. Direct service callers (`defer_planning_refresh=False` default) retain synchronous behavior.
+* **Clean Supplier `<option>` Markup (`Products.tsx`):** Replaced nested `<span>`/`<strong>` elements inside Supplier Brand `<option>` tags with plain text `searchLabel`, eliminating the React `validateDOMNesting` console warning in the Edit Product form.

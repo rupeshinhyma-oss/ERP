@@ -66,6 +66,11 @@ class ProfileResponse(BaseModel):
     created_at: datetime
     roles: list[str] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+    hrms_effective_modules: list[str] = Field(default_factory=list)
+    hrms_assigned_location_ids: list[str] = Field(default_factory=list)
+    hrms_is_manager: bool = False
+    hrms_has_assigned_site_visits: bool = False
+    crm_is_active_salesperson: bool = False
 
 
 class TokenResponse(BaseModel):
@@ -78,6 +83,12 @@ class TokenResponse(BaseModel):
     user: ProfileResponse | None = None
     session_id: str | None = Field(default=None, description="The login (session) these tokens belong to.")
     session_mode: str | None = Field(default=None, description="\"central\" (ERP_Main knows it) or \"local\" (this ERP only).")
+    central_exchange_code: str | None = Field(
+        default=None,
+        description="Direct sign-in only: ERP_Main's single-use, short-lived code that lets this browser bind to the "
+        "central session (ERP_Main POST /global/ecosystem-session/exchange with bind_only) without a password.",
+    )
+    central_email: str | None = Field(default=None, description="The email ERP_Main holds the central session under.")
 
 
 class SessionRead(BaseModel):

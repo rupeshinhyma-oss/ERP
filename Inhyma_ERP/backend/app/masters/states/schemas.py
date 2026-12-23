@@ -29,11 +29,12 @@ class StateUpdate(BaseModel):
 
 
 class StateLookupRead(BaseModel):
-    """Bare id/name pair, for the permission-free ``/lookup`` endpoint."""
+    """Lightweight lookup projection, for the permission-free ``/lookup`` endpoint."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    country_id: uuid.UUID | None = None
     name: str
 
 

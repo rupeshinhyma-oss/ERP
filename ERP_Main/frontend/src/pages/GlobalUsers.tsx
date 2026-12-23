@@ -58,6 +58,7 @@ export function GlobalUsers() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createDisplayName, setCreateDisplayName] = useState("");
   const [createEmail, setCreateEmail] = useState("");
+  const [createPhone, setCreatePhone] = useState("");
   const [createPassword, setCreatePassword] = useState("");
   const [showCreatePassword, setShowCreatePassword] = useState(false);
   const [createRole, setCreateRole] = useState(""); // "" = no ERP_Main role (the normal case)
@@ -69,6 +70,7 @@ export function GlobalUsers() {
   const [editingUser, setEditingUser] = useState<GlobalUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editEmail, setEditEmail] = useState("");
+  const [editPhone, setEditPhone] = useState("");
   const [editPassword, setEditPassword] = useState("");
   const [showEditPassword, setShowEditPassword] = useState(false);
   const [editRole, setEditRole] = useState("PLATFORM_ADMIN");
@@ -78,10 +80,6 @@ export function GlobalUsers() {
   const [hasNext, setHasNext] = useState(false);
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
-
-  // Drawer Password Visibility
-  const [showDrawerPassword, setShowDrawerPassword] = useState(false);
-
 
   // User Detail Drawer / Modal
   const [detailUser, setDetailUser] = useState<GlobalUser | null>(null);
@@ -586,9 +584,10 @@ export function GlobalUsers() {
             : u.status === "DISABLED" || u.status === "SUSPENDED";
       const query = search.trim().toLowerCase();
       const email = (u.primary_email || u.email || "").toLowerCase();
+      const phone = (u.phone || "").toLowerCase();
       const name = (u.display_name || "").toLowerCase();
       const userRole = ((u as any).metadata?.role || "").toLowerCase();
-      const matchesSearch = !query || name.includes(query) || email.includes(query) || userRole.includes(query);
+      const matchesSearch = !query || name.includes(query) || email.includes(query) || phone.includes(query) || userRole.includes(query);
 
       let matchesErp = true;
       if (erpFilter === "NONE") {
@@ -622,12 +621,19 @@ export function GlobalUsers() {
   // Create User with optional initial ERP access grants
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!createEmail.trim() || !createDisplayName.trim()) return;
+    const cleanPhone = createPhone.trim();
+    if (!createEmail.trim() || !createDisplayName.trim() || !cleanPhone) {
+      if (!cleanPhone) {
+        toast("Mobile / Phone Number is required.", "error");
+      }
+      return;
+    }
     setCreating(true);
     let createdUser: GlobalUser | null = null;
     try {
       const res = await apiPost<GlobalUser>("/global/users", {
         primary_email: createEmail.trim().toLowerCase(),
+        phone: cleanPhone,
         display_name: createDisplayName.trim(),
         external_identity_id: null,
       });
@@ -645,7 +651,7 @@ export function GlobalUsers() {
         try {
           await apiPatch(`/global/users/${createdUser.id}`, {
             metadata: {
-              ...(createPassword.trim() ? { default_password: createPassword.trim() } : {}),
+              ...(createPassword.trim() ? { password: createPassword.trim() } : {}),
               role: createRole,
             },
           });
@@ -681,6 +687,7 @@ export function GlobalUsers() {
     setCreateModalOpen(false);
     setCreateDisplayName("");
     setCreateEmail("");
+    setCreatePhone("");
     setCreatePassword("");
     setShowCreatePassword(false);
     setCreateRole("");
@@ -694,9 +701,10 @@ export function GlobalUsers() {
     setEditingUser(user);
     setEditDisplayName(user.display_name || "");
     setEditEmail(user.primary_email || user.email || "");
+    setEditPhone(user.phone || "");
     const userMeta = (user as any).metadata || (user as any).metadata_json || {};
     const isAdmin = isRowUserAdmin(user);
-    setEditPassword(userMeta.default_password || userMeta.password || (isAdmin ? "ChangeMe!12345" : ""));
+    setEditPassword("");
     setShowEditPassword(false);
     const rawRole = userMeta.role;
     const resolvedRole = isAdmin ? "PLATFORM_SUPER_ADMIN" : (rawRole || "");
@@ -722,15 +730,19 @@ export function GlobalUsers() {
     setSavingEdit(true);
     try {
       const existingMeta = (editingUser as any).metadata || (editingUser as any).metadata_json || {};
-      const updatedMeta = {
+      const updatedMeta: Record<string, unknown> = {
         ...existingMeta,
-        default_password: editPassword.trim(),
         role: editRole,
       };
+      if (editPassword.trim()) {
+        updatedMeta.password = editPassword.trim();
+      }
 
+      const cleanEditPhone = editPhone.trim();
       await apiPatch(`/global/users/${editingUser.id}`, {
         display_name: editDisplayName.trim() || undefined,
         primary_email: !isRowUserAdmin(editingUser) ? (editEmail.trim().toLowerCase() || undefined) : undefined,
+        phone: cleanEditPhone || undefined,
         metadata: updatedMeta,
       });
 
@@ -835,6 +847,7 @@ export function GlobalUsers() {
           ...prev,
           display_name: nextDisplayName,
           primary_email: nextEmail || prev.primary_email,
+          phone: cleanEditPhone || prev.phone,
           metadata: updatedMeta,
           metadata_json: updatedMeta,
         } : null));
@@ -938,7 +951,7 @@ export function GlobalUsers() {
                 type="text"
                 id="input-search-users"
                 autoComplete="off"
-                placeholder="Search by name, email or ID..."
+                placeholder="Search by name, email, phone or ID..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 style={{
@@ -1170,6 +1183,11 @@ export function GlobalUsers() {
                             <ICONS.copy width={12} height={12} />
                           </button>
                         </div>
+                        {u.phone && (
+                          <div style={{ fontFamily: "monospace", fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+                            {u.phone}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: "12px 16px" }}>
                         {renderUserErpAccessCell(u)}
@@ -1303,6 +1321,27 @@ export function GlobalUsers() {
               />
               <span className="form-helper">
                 Global human identity identifier. Email is normalized and deduplicated across the ecosystem.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="create-phone">
+                Mobile / Phone Number <span style={{ color: "var(--color-danger, #ef4444)" }}>*</span>
+              </label>
+              <input
+                type="tel"
+                id="create-phone"
+                autoComplete="off"
+                required
+                minLength={6}
+                maxLength={30}
+                className="form-control"
+                placeholder="e.g. +91 9876543210"
+                value={createPhone}
+                onChange={(e) => setCreatePhone(e.target.value)}
+              />
+              <span className="form-helper">
+                Compulsory mobile number used for login across ERP_Main and automatically synced when granting ERP access.
               </span>
             </div>
 
@@ -1522,6 +1561,26 @@ export function GlobalUsers() {
                   </span>
                 </>
               )}
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="edit-phone">
+                Mobile / Phone Number
+              </label>
+              <input
+                type="tel"
+                id="edit-phone"
+                autoComplete="off"
+                minLength={6}
+                maxLength={30}
+                className="form-control"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                placeholder="e.g. +91 9876543210"
+              />
+              <span className="form-helper">
+                Used for phone + password login and synced automatically to active ERP accounts.
+              </span>
             </div>
 
             <div className="form-group">
@@ -1788,6 +1847,34 @@ export function GlobalUsers() {
                           <ICONS.copy width={12} height={12} />
                         </button>
                       </div>
+                      {detailUser.phone && (
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "2px" }}>
+                          <span style={{ fontSize: "13px", color: "#475569", fontWeight: 500, fontFamily: "monospace" }}>
+                            {detailUser.phone}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (detailUser.phone) {
+                                navigator.clipboard.writeText(detailUser.phone);
+                                toast("Phone number copied to clipboard.", "info");
+                              }
+                            }}
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "#94a3b8",
+                              cursor: "pointer",
+                              padding: "2px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                            }}
+                            title="Copy phone number to clipboard"
+                          >
+                            <ICONS.copy width={12} height={12} />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1840,54 +1927,8 @@ export function GlobalUsers() {
                       <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.02em" }}>
                         Password
                       </span>
-                      <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#1e293b", fontWeight: 500, display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span style={{ fontFamily: "monospace", fontSize: "13px", letterSpacing: showDrawerPassword ? "0.02em" : "0.15em", color: "#334155" }}>
-                          {showDrawerPassword
-                            ? ((detailUser as any)?.metadata?.default_password || (isRowUserAdmin(detailUser) ? "ChangeMe!12345" : "—"))
-                            : "••••••••••••"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowDrawerPassword(!showDrawerPassword)}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "#64748b",
-                            cursor: "pointer",
-                            padding: "2px 4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            borderRadius: "4px",
-                          }}
-                          title={showDrawerPassword ? "Hide password" : "Show password"}
-                        >
-                          {showDrawerPassword ? <ICONS.eyeOff width={13} height={13} /> : <ICONS.eye width={13} height={13} />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const pwd = (detailUser as any)?.metadata?.default_password || (isRowUserAdmin(detailUser) ? "ChangeMe!12345" : "");
-                            if (pwd) {
-                              navigator.clipboard.writeText(pwd);
-                              toast("Password copied to clipboard.", "info");
-                            } else {
-                              toast("No password configured for this user.", "warning");
-                            }
-                          }}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "#64748b",
-                            cursor: "pointer",
-                            padding: "2px 4px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            borderRadius: "4px",
-                          }}
-                          title="Copy password"
-                        >
-                          <ICONS.copy width={12} height={12} />
-                        </button>
+                      <div style={{ marginTop: "4px", fontSize: "12.5px", color: "#475569", fontWeight: 500 }}>
+                        Managed securely (hashed)
                       </div>
                     </div>
 

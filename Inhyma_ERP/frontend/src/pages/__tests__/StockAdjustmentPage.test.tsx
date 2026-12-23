@@ -13,6 +13,33 @@ vi.mock("@/components/AppShell", () => ({
   ),
 }));
 
+const authState = vi.hoisted(() => ({
+  perms: [
+    "stock_adjustment.view",
+    "stock_adjustment.create",
+    "stock_adjustment.export",
+    "stock_adjustment.delete",
+    "stock_adjustment.download",
+    "stock_adjustment.manage",
+  ] as string[],
+}));
+
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hooks")>();
+  return {
+    ...actual,
+    useAuth: () => ({
+      profile: { id: "u-1", username: "testuser", display_name: "Test User" },
+      isSuperAdmin: false,
+      hasPermission: (code?: string | null) =>
+        !code ||
+        authState.perms.includes("*") ||
+        authState.perms.includes(code) ||
+        (code.endsWith(".view") && authState.perms.includes(code.replace(/\.view$/, ".manage"))),
+    }),
+  };
+});
+
 const mockGeneratePdf = vi.fn();
 vi.mock("@/lib/stockAdjustmentPdf", () => ({
   generateStockAdjustmentPdf: (...args: any[]) => mockGeneratePdf(...args),
@@ -25,6 +52,14 @@ describe("StockAdjustmentPage", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    authState.perms = [
+      "stock_adjustment.view",
+      "stock_adjustment.create",
+      "stock_adjustment.export",
+      "stock_adjustment.delete",
+      "stock_adjustment.download",
+      "stock_adjustment.manage",
+    ];
   });
 
   it("renders page header and action buttons", () => {
@@ -187,55 +222,61 @@ describe("StockAdjustmentPage", () => {
   });
 
   it("opens DateRangePicker popover on clicking date input and allows preset selection", async () => {
-    render(
-      <BrowserRouter>
-        <StockAdjustmentPage />
-      </BrowserRouter>
-    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 8, 19, 12, 0, 0));
+    try {
+      render(
+        <BrowserRouter>
+          <StockAdjustmentPage />
+        </BrowserRouter>
+      );
 
-    // Open filter panel
-    fireEvent.click(screen.getByTitle("Filter stock adjustments"));
+      // Open filter panel
+      fireEvent.click(screen.getByTitle("Filter stock adjustments"));
 
-    // Date range input starts empty (no hidden default range that would hide current records)
-    const dateInput = screen.getByTestId("date-range-input") as HTMLInputElement;
-    expect(dateInput.value).toBe("");
+      // Date range input starts empty (no hidden default range that would hide current records)
+      const dateInput = screen.getByTestId("date-range-input-filter-adjustment-date") as HTMLInputElement;
+      expect(dateInput.value).toBe("");
 
-    // Popover is not open initially
-    expect(screen.queryByTestId("date-range-popover")).toBeNull();
+      // Popover is not open initially
+      expect(screen.queryByTestId("date-range-popover")).toBeNull();
 
-    // Click date input to open popover
-    fireEvent.click(dateInput);
+      // Click date input to open popover
+      fireEvent.click(dateInput);
 
-    // Popover should now appear
-    expect(screen.getByTestId("date-range-popover")).toBeTruthy();
+      // Popover should now appear
+      expect(screen.getByTestId("date-range-popover")).toBeTruthy();
 
-    // Verify all 7 presets are rendered
-    expect(screen.getByRole("button", { name: "Today" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Yesterday" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Last 7 Days" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Last 30 Days" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "This Month" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Last Month" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Custom Range" })).toBeTruthy();
+      // Verify all 7 presets are rendered
+      expect(screen.getByRole("button", { name: "Today" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Yesterday" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Last 7 Days" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Last 30 Days" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "This Month" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Last Month" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Custom Range" })).toBeTruthy();
 
-    // Check footer Clear and Apply buttons
-    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Apply" })).toBeTruthy();
+      // Check footer Clear and Apply buttons
+      expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Apply" })).toBeTruthy();
 
-    // Click Today preset
-    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+      // Click Today preset
+      fireEvent.click(screen.getByRole("button", { name: "Today" }));
 
-    // Click Apply
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+      // Click Apply
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
 
-    // Popover should close and date input should be updated to Today
-    expect(screen.queryByTestId("date-range-popover")).toBeNull();
-    expect(dateInput.value).toBe("09/19/2026 - 09/19/2026");
+      // Popover should close and date input should be updated to Today
+      expect(screen.queryByTestId("date-range-popover")).toBeNull();
+      expect(dateInput.value).toBe("09/19/2026 - 09/19/2026");
 
-    // Only adjustments from today (19-09-2026) should remain
-    expect(screen.getByText("GARUDA ENGINEERS")).toBeTruthy();
-    // 18-09-2026 and 17-09-2026 items should be filtered out
-    expect(screen.queryByText("61,250.00")).toBeNull();
+      // Only adjustments from today (19-09-2026) should remain
+      expect(screen.getByText("GARUDA ENGINEERS")).toBeTruthy();
+      // 18-09-2026 and 17-09-2026 items should be filtered out
+      expect(screen.queryByText("61,250.00")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("clears date range filter on clicking Clear in the DateRangePicker popover", () => {
@@ -248,7 +289,7 @@ describe("StockAdjustmentPage", () => {
     // Open filter panel
     fireEvent.click(screen.getByTitle("Filter stock adjustments"));
 
-    const dateInput = screen.getByTestId("date-range-input") as HTMLInputElement;
+    const dateInput = screen.getByTestId("date-range-input-filter-adjustment-date") as HTMLInputElement;
     fireEvent.click(dateInput);
 
     // Click Clear
@@ -391,5 +432,54 @@ describe("StockAdjustmentPage", () => {
 
     const skeletonRows = screen.getAllByTestId("skeleton-row");
     expect(skeletonRows.length).toBe(8);
+  });
+
+  it("enforces granular stock_adjustment.* permissions on + Add New, Export, Action column, Delete, and Download", () => {
+    // 1. View only: hides + Add New, Export, and Action column
+    authState.perms = ["stock_adjustment.view"];
+    const { rerender } = render(
+      <BrowserRouter>
+        <StockAdjustmentPage />
+      </BrowserRouter>
+    );
+    expect(screen.queryByRole("button", { name: /Add New/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Export$/i })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: "Actions" }).length).toBe(0);
+
+    // 2. View + Create + Export: shows + Add New and Export, keeps Action column hidden
+    authState.perms = ["stock_adjustment.view", "stock_adjustment.create", "stock_adjustment.export"];
+    rerender(
+      <BrowserRouter>
+        <StockAdjustmentPage />
+      </BrowserRouter>
+    );
+    expect(screen.getByRole("button", { name: /Add New/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Export$/i })).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: "Actions" }).length).toBe(0);
+
+    // 3. View + Download only: Action menu shows Download, hides Delete
+    authState.perms = ["stock_adjustment.view", "stock_adjustment.download"];
+    rerender(
+      <BrowserRouter>
+        <StockAdjustmentPage />
+      </BrowserRouter>
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Actions" })[0]);
+    expect(screen.queryByRole("button", { name: /Delete/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Download/i })).toBeTruthy();
+
+    // 4. Manage All: shows + Add New, Export, Delete, and Download
+    cleanup();
+    authState.perms = ["stock_adjustment.manage"];
+    render(
+      <BrowserRouter>
+        <StockAdjustmentPage />
+      </BrowserRouter>
+    );
+    expect(screen.getByRole("button", { name: /Add New/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Export$/i })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Actions" })[0]);
+    expect(screen.getByRole("button", { name: /Delete/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Download/i })).toBeTruthy();
   });
 });

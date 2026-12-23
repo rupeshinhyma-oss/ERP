@@ -38,7 +38,10 @@ function formatNumber(amount: number | null | undefined): string {
 
 type TabType = "all" | "pending" | "completed";
 
-const TechnicalPaymentsSkeletonRows: React.FC<{ count?: number }> = ({ count = 8 }) => (
+const TechnicalPaymentsSkeletonRows: React.FC<{ count?: number; showActionColumn?: boolean }> = ({
+  count = 8,
+  showActionColumn = true,
+}) => (
   <>
     {Array.from({ length: count }).map((_, index) => (
       <tr key={`tech-payment-skeleton-${index}`} className="table-skeleton-row">
@@ -57,9 +60,11 @@ const TechnicalPaymentsSkeletonRows: React.FC<{ count?: number }> = ({ count = 8
         <td style={{ padding: "12px" }}><div className="skeleton-line" style={{ width: "60%" }} /></td>
         <td style={{ padding: "12px" }}><div className="skeleton-line" style={{ width: "55%" }} /></td>
         <td style={{ padding: "12px" }}><div className="skeleton-badge" style={{ width: 75 }} /></td>
-        <td style={{ width: 44, padding: "12px", textAlign: "center" }}>
-          <div className="skeleton-box" style={{ width: 26, height: 26, borderRadius: 4, margin: "0 auto" }} />
-        </td>
+        {showActionColumn && (
+          <td style={{ width: 44, padding: "12px", textAlign: "center" }}>
+            <div className="skeleton-box" style={{ width: 26, height: 26, borderRadius: 4, margin: "0 auto" }} />
+          </td>
+        )}
       </tr>
     ))}
   </>
@@ -67,13 +72,19 @@ const TechnicalPaymentsSkeletonRows: React.FC<{ count?: number }> = ({ count = 8
 
 export function PaymentsPage() {
   const { isSuperAdmin, hasPermission } = useAuth();
-  const canManageAll = isSuperAdmin || hasPermission("technicaltask.manage");
-  const canCreate = canManageAll || hasPermission("technicaltask.create");
-  const canUpdate = canManageAll || hasPermission("technicaltask.update");
-  const canDelete = canManageAll || hasPermission("technicaltask.delete");
+  const canManageAll = isSuperAdmin || hasPermission("payment.manage");
+  const canViewPendingTab = canManageAll || hasPermission("payment.pending.view");
+  const canViewCompletedTab = canManageAll || hasPermission("payment.completed.view");
+  const canCreate = canManageAll || hasPermission("payment.create");
+  const canDelete = canManageAll || hasPermission("payment.delete");
+  const canViewActionColumn = canManageAll || hasPermission("payment.action.view");
+  const canViewDetails = canManageAll || hasPermission("payment.details.view");
+  const canUpdate = canManageAll || hasPermission("payment.update");
 
   // Tabs & Summary
-  const [activeTab, setActiveTab] = useState<TabType>("pending");
+  const [activeTab, setActiveTab] = useState<TabType>(() =>
+    canViewPendingTab ? "pending" : canViewCompletedTab ? "completed" : "all"
+  );
   const [summary, setSummary] = useState<TechnicalTaskPaymentSummary>({
     total_payment: 0,
     paid: 0,
@@ -125,9 +136,12 @@ export function PaymentsPage() {
   const [paymentDate, setPaymentDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [referenceNo, setReferenceNo] = useState<string>("");
   const [paymentScreenshotUrl, setPaymentScreenshotUrl] = useState<string>("");
+  const [paymentScreenshotName, setPaymentScreenshotName] = useState<string>("");
   const [paymentRemarks, setPaymentRemarks] = useState<string>("");
   const [savingPayment, setSavingPayment] = useState(false);
   const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
+  const [isDraggingScreenshot, setIsDraggingScreenshot] = useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Add New Payment Task Form State
   const [newCompanyName, setNewCompanyName] = useState("");
@@ -166,8 +180,20 @@ export function PaymentsPage() {
     }
   }, []);
 
+  // Keep activeTab aligned with permitted tabs
+  useEffect(() => {
+    if (activeTab === "pending" && !canViewPendingTab) {
+      setActiveTab(canViewCompletedTab ? "completed" : "all");
+    } else if (activeTab === "completed" && !canViewCompletedTab) {
+      setActiveTab(canViewPendingTab ? "pending" : "all");
+    }
+  }, [activeTab, canViewPendingTab, canViewCompletedTab]);
+
   // Fetch Tasks for the active tab and filters
   const loadTasks = useCallback(async () => {
+    if ((activeTab === "pending" && !canViewPendingTab) || (activeTab === "completed" && !canViewCompletedTab)) {
+      return;
+    }
     setLoading(true);
     try {
       const params: TechnicalTaskListParams = {
@@ -201,6 +227,8 @@ export function PaymentsPage() {
     }
   }, [
     activeTab,
+    canViewPendingTab,
+    canViewCompletedTab,
     page,
     pageSize,
     searchQuery,
@@ -251,24 +279,73 @@ export function PaymentsPage() {
     setPaymentMode(task.payment_mode || "Company Acc");
     setPaymentDate(new Date().toISOString().slice(0, 10));
     setReferenceNo("");
-    setPaymentScreenshotUrl(task.payment_screenshot || "");
+    if (task.payment_screenshot) {
+      setPaymentScreenshotUrl(task.payment_screenshot);
+      const urlFileName = task.payment_screenshot.split("/").pop()?.split("?")[0] || "Payment Receipt";
+      setPaymentScreenshotName(decodeURIComponent(urlFileName));
+    } else {
+      setPaymentScreenshotUrl("");
+      setPaymentScreenshotName("");
+    }
     setPaymentRemarks("");
     setOpenActionMenuId(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  // Process Screenshot File Upload
+  const processScreenshotUpload = async (file: File) => {
+    const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (!isImage && !isPdf) {
+      setBanner({ type: "error", message: "Please upload an image (JPG, PNG, WEBP) or PDF file." });
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setBanner({ type: "error", message: "File size exceeds 10MB limit." });
+      return;
+    }
+
+    setUploadingScreenshot(true);
+    setPaymentScreenshotName(file.name);
+    try {
+      const res = await uploadPaymentScreenshot(file);
+      setPaymentScreenshotUrl(res.file_url);
+      if (res.file_name) {
+        setPaymentScreenshotName(res.file_name);
+      }
+      setBanner({ type: "success", message: "Screenshot uploaded successfully." });
+    } catch (err) {
+      setBanner({ type: "error", message: errorMessage(err) });
+    } finally {
+      setUploadingScreenshot(false);
+    }
   };
 
   // Handle Screenshot File Upload
   const handleScreenshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setUploadingScreenshot(true);
-    try {
-      const res = await uploadPaymentScreenshot(file);
-      setPaymentScreenshotUrl(res.file_url);
-      setBanner({ type: "success", message: "Screenshot uploaded successfully." });
-    } catch (err) {
-      setBanner({ type: "error", message: errorMessage(err) });
-    } finally {
-      setUploadingScreenshot(false);
+    await processScreenshotUpload(file);
+  };
+
+  const handleDropScreenshot = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingScreenshot(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processScreenshotUpload(file);
+    }
+  };
+
+  const handleRemoveScreenshot = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setPaymentScreenshotUrl("");
+    setPaymentScreenshotName("");
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
   };
 
@@ -551,8 +628,8 @@ export function PaymentsPage() {
                   style={{
                     height: "36px",
                     padding: "0 16px",
-                    background: selectedIds.size > 0 ? "#dc2626" : "#cbd5e1",
-                    color: "#ffffff",
+                    background: selectedIds.size > 0 ? "#dc2626" : "#e2e8f0",
+                    color: selectedIds.size > 0 ? "#ffffff" : "#64748b",
                     fontWeight: 600,
                     fontSize: "13px",
                     border: "none",
@@ -766,40 +843,44 @@ export function PaymentsPage() {
               >
                 All ({allCount})
               </button>
-              <button
-                type="button"
-                style={{
-                  background: "none",
-                  border: "none",
-                  borderBottom: activeTab === "pending" ? "2.5px solid #0061f2" : "2.5px solid transparent",
-                  color: activeTab === "pending" ? "#0061f2" : "#64748b",
-                  fontWeight: 700,
-                  fontSize: "13.5px",
-                  paddingBottom: "8px",
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-                onClick={() => handleTabChange("pending")}
-              >
-                Pending ({summary.pending_count})
-              </button>
-              <button
-                type="button"
-                style={{
-                  background: "none",
-                  border: "none",
-                  borderBottom: activeTab === "completed" ? "2.5px solid #0061f2" : "2.5px solid transparent",
-                  color: activeTab === "completed" ? "#0061f2" : "#64748b",
-                  fontWeight: 700,
-                  fontSize: "13.5px",
-                  paddingBottom: "8px",
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-                onClick={() => handleTabChange("completed")}
-              >
-                Completed ({summary.completed_count})
-              </button>
+              {canViewPendingTab && (
+                <button
+                  type="button"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    borderBottom: activeTab === "pending" ? "2.5px solid #0061f2" : "2.5px solid transparent",
+                    color: activeTab === "pending" ? "#0061f2" : "#64748b",
+                    fontWeight: 700,
+                    fontSize: "13.5px",
+                    paddingBottom: "8px",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                  onClick={() => handleTabChange("pending")}
+                >
+                  Pending ({summary.pending_count})
+                </button>
+              )}
+              {canViewCompletedTab && (
+                <button
+                  type="button"
+                  style={{
+                    background: "none",
+                    border: "none",
+                    borderBottom: activeTab === "completed" ? "2.5px solid #0061f2" : "2.5px solid transparent",
+                    color: activeTab === "completed" ? "#0061f2" : "#64748b",
+                    fontWeight: 700,
+                    fontSize: "13.5px",
+                    paddingBottom: "8px",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                  onClick={() => handleTabChange("completed")}
+                >
+                  Completed ({summary.completed_count})
+                </button>
+              )}
             </div>
 
             {/* Sub-toolbar inside Card */}
@@ -898,15 +979,18 @@ export function PaymentsPage() {
                     <th>Total Amount</th>
                     <th>Paid/Due</th>
                     <th>Task Status</th>
-                    <th style={{ width: 50, textAlign: "center" }}>Action</th>
+                    {canViewActionColumn && <th style={{ width: 50, textAlign: "center" }}>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
-                    <TechnicalPaymentsSkeletonRows count={pageSize > 10 ? 8 : pageSize} />
+                    <TechnicalPaymentsSkeletonRows
+                      count={pageSize > 10 ? 8 : pageSize}
+                      showActionColumn={canViewActionColumn}
+                    />
                   ) : tasks.length === 0 ? (
                     <tr>
-                      <td colSpan={14} style={{ textAlign: "center", padding: "60px 20px" }}>
+                      <td colSpan={canViewActionColumn ? 14 : 13} style={{ textAlign: "center", padding: "60px 20px" }}>
                         <div
                           style={{
                             width: "48px",
@@ -972,16 +1056,20 @@ export function PaymentsPage() {
                             />
                           </td>
                           <td>
-                            <a
-                              href="#details"
-                              className="payment-company-link"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                setDetailTask(task);
-                              }}
-                            >
-                              {task.company_name}
-                            </a>
+                            {canViewDetails ? (
+                              <a
+                                href="#details"
+                                className="payment-company-link"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  setDetailTask(task);
+                                }}
+                              >
+                                {task.company_name}
+                              </a>
+                            ) : (
+                              <span>{task.company_name}</span>
+                            )}
                           </td>
                           <td>
                             <span className={`badge-task-type ${taskTypeBadge}`}>
@@ -1037,56 +1125,66 @@ export function PaymentsPage() {
                               {task.status || "Pending"}
                             </span>
                           </td>
-                          <td style={{ textAlign: "center" }}>
-                            <div className="payment-action-menu-wrapper" style={{ zIndex: openActionMenuId === task.id ? 50 : 1 }}>
-                              <button
-                                type="button"
-                                className="btn-payment-action"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenActionMenuId(openActionMenuId === task.id ? null : task.id);
-                                }}
-                              >
-                                &#8942;
-                              </button>
+                          {canViewActionColumn && (
+                            <td style={{ textAlign: "center" }}>
+                              <div className="payment-action-menu-wrapper" style={{ zIndex: openActionMenuId === task.id ? 50 : 1 }}>
+                                <button
+                                  type="button"
+                                  className="btn-payment-action"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenActionMenuId(openActionMenuId === task.id ? null : task.id);
+                                  }}
+                                >
+                                  &#8942;
+                                </button>
 
-                              {openActionMenuId === task.id && (() => {
-                                const openUpward = tasks.length >= 3 && idx >= tasks.length - (tasks.length >= 4 ? 2 : 1);
-                                return (
-                                <div className={`payment-action-dropdown ${openUpward ? "open-upward" : ""}`}>
-                                  {canUpdate && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openRecordPayment(task)}
-                                    >
-                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                        <path d="M6 3h12" />
-                                        <path d="M6 8h12" />
-                                        <path d="m6 13 8.5 8" />
-                                        <path d="M6 13h3" />
-                                        <path d="M9 13c6.667 0 6.667-10 0-10" />
-                                      </svg>
-                                      Record Payment
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setDetailTask(task);
-                                      setOpenActionMenuId(null);
-                                    }}
-                                  >
-                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                                      <circle cx="12" cy="12" r="3" />
-                                    </svg>
-                                    View Details
-                                  </button>
-                                </div>
-                                );
-                              })()}
-                            </div>
-                          </td>
+                                {openActionMenuId === task.id && (() => {
+                                  const openUpward = tasks.length >= 3 && idx >= tasks.length - (tasks.length >= 4 ? 2 : 1);
+                                  const hasAnyAction = canUpdate || canViewDetails;
+                                  return (
+                                  <div className={`payment-action-dropdown ${openUpward ? "open-upward" : ""}`}>
+                                    {canUpdate && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openRecordPayment(task)}
+                                      >
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                          <path d="M6 3h12" />
+                                          <path d="M6 8h12" />
+                                          <path d="m6 13 8.5 8" />
+                                          <path d="M6 13h3" />
+                                          <path d="M9 13c6.667 0 6.667-10 0-10" />
+                                        </svg>
+                                        Record Payment
+                                      </button>
+                                    )}
+                                    {canViewDetails && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDetailTask(task);
+                                          setOpenActionMenuId(null);
+                                        }}
+                                      >
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                          <circle cx="12" cy="12" r="3" />
+                                        </svg>
+                                        View Details
+                                      </button>
+                                    )}
+                                    {!hasAnyAction && (
+                                      <div style={{ padding: "10px 12px", fontSize: "12px", color: "#64748b", fontStyle: "italic" }}>
+                                        No actions permitted
+                                      </div>
+                                    )}
+                                  </div>
+                                  );
+                                })()}
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       );
                     })
@@ -1095,33 +1193,14 @@ export function PaymentsPage() {
               </table>
             </div>
 
-            {/* Pagination Controls inside Card matching Companies */}
+            {/* Pagination Controls inside Card */}
             <div
               style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                padding: "12px 16px",
                 borderTop: "1px solid #e2e8f0",
                 background: "#ffffff",
-                flexWrap: "wrap",
-                gap: "10px",
+                padding: "4px 16px",
               }}
             >
-              <div style={{ fontSize: "13px", color: "#64748b" }}>
-                Showing{" "}
-                <strong style={{ color: "#1e293b" }}>
-                  {totalRecords === 0 ? 0 : (page - 1) * pageSize + 1}
-                </strong>
-                {" "}–{" "}
-                <strong style={{ color: "#1e293b" }}>
-                  {Math.min(page * pageSize, totalRecords)}
-                </strong>
-                {" "}of{" "}
-                <strong style={{ color: "#1e293b" }}>{totalRecords}</strong>
-                {" "}total (Page {page} of {Math.max(1, Math.ceil(totalRecords / pageSize))})
-              </div>
-
               <Pagination
                 pagination={paginationMeta}
                 pageSize={pageSize}
@@ -1143,108 +1222,216 @@ export function PaymentsPage() {
               onClose={() => setRecordPaymentTask(null)}
             >
               <form onSubmit={handleSavePayment} className="payment-modal-form">
-                <div className="payment-summary-box">
-                  <div>
-                    <div className="payment-summary-stat-label">Total Amount</div>
-                    <div className="payment-summary-stat-val" style={{ color: "#0f172a" }}>
-                      ₹{formatNumber(recordPaymentTask.service_charge || 0)}
+                <div className="payment-modal-body">
+                  <div className="payment-summary-box">
+                    <div>
+                      <div className="payment-summary-stat-label">Total Amount</div>
+                      <div className="payment-summary-stat-val" style={{ color: "#0f172a" }}>
+                        ₹{formatNumber(recordPaymentTask.service_charge || 0)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="payment-summary-stat-label">Already Paid</div>
+                      <div className="payment-summary-stat-val" style={{ color: "#16a34a" }}>
+                        ₹{formatNumber(recordPaymentTask.collected_amount || 0)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="payment-summary-stat-label">Balance Due</div>
+                      <div className="payment-summary-stat-val" style={{ color: "#dc2626" }}>
+                        ₹{formatNumber(Math.max(0, Number(recordPaymentTask.service_charge || 0) - Number(recordPaymentTask.collected_amount || 0)))}
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <div className="payment-summary-stat-label">Already Paid</div>
-                    <div className="payment-summary-stat-val" style={{ color: "#16a34a" }}>
-                      ₹{formatNumber(recordPaymentTask.collected_amount || 0)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="payment-summary-stat-label">Balance Due</div>
-                    <div className="payment-summary-stat-val" style={{ color: "#dc2626" }}>
-                      ₹{formatNumber(Math.max(0, Number(recordPaymentTask.service_charge || 0) - Number(recordPaymentTask.collected_amount || 0)))}
-                    </div>
-                  </div>
-                </div>
 
-                <div className="payment-form-grid">
-                  <div className="payment-form-group">
-                    <label>Amount to Collect (₹) *</label>
-                    <input
-                      type="number"
-                      step="any"
-                      required
-                      placeholder="Enter amount"
-                      value={collectAmount}
-                      onChange={(e) => setCollectAmount(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="payment-form-group">
-                    <label>Payment Mode *</label>
-                    <select
-                      value={paymentMode}
-                      onChange={(e) => setPaymentMode(e.target.value)}
-                    >
-                      <option value="Company Acc">Company Acc</option>
-                      <option value="Self collect">Self collect</option>
-                      <option value="UPI / QR">UPI / QR</option>
-                      <option value="Cheque">Cheque</option>
-                      <option value="Cash">Cash</option>
-                      <option value="Bank Transfer (NEFT/RTGS)">Bank Transfer</option>
-                    </select>
-                  </div>
-
-                  <div className="payment-form-group">
-                    <label>Payment Date</label>
-                    <input
-                      type="date"
-                      value={paymentDate}
-                      onChange={(e) => setPaymentDate(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="payment-form-group">
-                    <label>Reference / UTR / Cheque No</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. UTR12345678"
-                      value={referenceNo}
-                      onChange={(e) => setReferenceNo(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="payment-form-group full-width">
-                    <label>Payment Screenshot / Receipt</label>
-                    <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                  <div className="payment-form-grid">
+                    <div className="payment-form-group">
+                      <label>Amount to Collect (₹) *</label>
                       <input
+                        type="number"
+                        step="any"
+                        required
+                        placeholder="Enter amount"
+                        value={collectAmount}
+                        onChange={(e) => setCollectAmount(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="payment-form-group">
+                      <label>Payment Mode *</label>
+                      <select
+                        value={paymentMode}
+                        onChange={(e) => setPaymentMode(e.target.value)}
+                      >
+                        <option value="Company Acc">Company Acc</option>
+                        <option value="Self collect">Self collect</option>
+                        <option value="UPI / QR">UPI / QR</option>
+                        <option value="Cheque">Cheque</option>
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer (NEFT/RTGS)">Bank Transfer</option>
+                      </select>
+                    </div>
+
+                    <div className="payment-form-group">
+                      <label>Payment Date</label>
+                      <input
+                        type="date"
+                        value={paymentDate}
+                        onChange={(e) => setPaymentDate(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="payment-form-group">
+                      <label>Reference / UTR / Cheque No</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. UTR12345678"
+                        value={referenceNo}
+                        onChange={(e) => setReferenceNo(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="payment-form-group full-width">
+                      <label>Payment Screenshot / Receipt</label>
+                      <input
+                        ref={fileInputRef}
                         type="file"
                         accept="image/*,.pdf"
+                        style={{ display: "none" }}
                         onChange={handleScreenshotUpload}
                         disabled={uploadingScreenshot}
+                        data-testid="payment-screenshot-input"
                       />
-                      {uploadingScreenshot && <span style={{ fontSize: "12px", color: "#007bff" }}>Uploading...</span>}
-                      {paymentScreenshotUrl && (
-                        <a
-                          href={paymentScreenshotUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ fontSize: "12px", color: "#007bff", textDecoration: "underline" }}
+
+                      {paymentScreenshotUrl ? (
+                        <div className="payment-receipt-card">
+                          <div className="payment-receipt-left">
+                            {/\.pdf($|\?)/i.test(paymentScreenshotUrl) ? (
+                              <div className="payment-receipt-badge" title="PDF Document">
+                                PDF
+                              </div>
+                            ) : (
+                              <img
+                                src={paymentScreenshotUrl}
+                                alt="Receipt Thumbnail"
+                                className="payment-receipt-thumb"
+                                onError={(e) => {
+                                  (e.target as HTMLElement).style.display = "none";
+                                }}
+                              />
+                            )}
+                            <div className="payment-receipt-info">
+                              <span className="payment-receipt-name" title={paymentScreenshotName || "Payment Receipt"}>
+                                {paymentScreenshotName || "Payment Receipt"}
+                              </span>
+                              <span className="payment-receipt-status">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                  <polyline points="20 6 9 17 4 12" />
+                                </svg>
+                                Receipt attached
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="payment-receipt-actions">
+                            <a
+                              href={paymentScreenshotUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="payment-receipt-btn"
+                              title="View receipt in a new tab"
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                <circle cx="12" cy="12" r="3" />
+                              </svg>
+                              View
+                            </a>
+                            <button
+                              type="button"
+                              className="payment-receipt-btn"
+                              onClick={() => fileInputRef.current?.click()}
+                              disabled={uploadingScreenshot}
+                              title="Upload a different receipt"
+                            >
+                              Change
+                            </button>
+                            <button
+                              type="button"
+                              className="payment-receipt-btn danger"
+                              onClick={handleRemoveScreenshot}
+                              title="Remove receipt"
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <polyline points="3 6 5 6 21 6" />
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                              </svg>
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className={`payment-upload-dropzone ${isDraggingScreenshot ? "dragging" : ""} ${
+                            uploadingScreenshot ? "uploading" : ""
+                          }`}
+                          onClick={() => !uploadingScreenshot && fileInputRef.current?.click()}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDraggingScreenshot(true);
+                          }}
+                          onDragLeave={() => setIsDraggingScreenshot(false)}
+                          onDrop={handleDropScreenshot}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              fileInputRef.current?.click();
+                            }
+                          }}
                         >
-                          View Uploaded
-                        </a>
+                          <div className="payment-upload-icon-box">
+                            {uploadingScreenshot ? (
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="payment-spin">
+                                <circle cx="12" cy="12" r="10" strokeDasharray="32" strokeDashoffset="12" />
+                              </svg>
+                            ) : (
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                <polyline points="17 8 12 3 7 8" />
+                                <line x1="12" y1="3" x2="12" y2="15" />
+                              </svg>
+                            )}
+                          </div>
+                          <div className="payment-upload-text-wrap">
+                            <span className="payment-upload-title">
+                              {uploadingScreenshot ? (
+                                "Uploading receipt..."
+                              ) : (
+                                <>
+                                  <span className="payment-upload-highlight">Choose file</span> or drag & drop receipt here
+                                </>
+                              )}
+                            </span>
+                            <span className="payment-upload-hint">Supports PNG, JPG, JPEG, WEBP or PDF (max 10MB)</span>
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
 
-                  <div className="payment-form-group full-width">
-                    <label>Remarks / Notes</label>
-                    <textarea
-                      placeholder="Enter payment remarks or collection notes..."
-                      value={paymentRemarks}
-                      onChange={(e) => setPaymentRemarks(e.target.value)}
-                    />
+                    <div className="payment-form-group full-width">
+                      <label>Remarks / Notes</label>
+                      <textarea
+                        placeholder="Enter payment remarks or collection notes..."
+                        value={paymentRemarks}
+                        onChange={(e) => setPaymentRemarks(e.target.value)}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="payment-modal-footer">
+                <div className="modal-footer payment-modal-footer">
                   <button
                     type="button"
                     className="btn-secondary"
@@ -1274,147 +1461,149 @@ export function PaymentsPage() {
               onClose={() => setAddNewOpen(false)}
             >
               <form onSubmit={handleCreateNewPayment} className="payment-modal-form">
-                <div className="payment-form-grid">
-                  <div className="payment-form-group full-width">
-                    <label>Company Name *</label>
-                    <ClientNameAutocomplete
-                      value={newCompanyName}
-                      onChange={setNewCompanyName}
-                      onSelectCompany={(item: CompanyAutocompleteItem) => {
-                        setNewCompanyName(item.company_name);
-                        setNewCompanyId(item.id || null);
-                        if (item.city_name) setNewCity(item.city_name);
-                        if (item.contact_full_name) setNewContactPerson(item.contact_full_name);
-                        if (item.contact_calling_number) setNewContactPhone(item.contact_calling_number);
-                      }}
-                      placeholder="Search or enter company..."
-                      required
-                    />
-                  </div>
+                <div className="payment-modal-body">
+                  <div className="payment-form-grid">
+                    <div className="payment-form-group full-width">
+                      <label>Company Name *</label>
+                      <ClientNameAutocomplete
+                        value={newCompanyName}
+                        onChange={setNewCompanyName}
+                        onSelectCompany={(item: CompanyAutocompleteItem) => {
+                          setNewCompanyName(item.company_name);
+                          setNewCompanyId(item.id || null);
+                          if (item.city_name) setNewCity(item.city_name);
+                          if (item.contact_full_name) setNewContactPerson(item.contact_full_name);
+                          if (item.contact_calling_number) setNewContactPhone(item.contact_calling_number);
+                        }}
+                        placeholder="Search or enter company..."
+                        required
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>City *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="City"
-                      value={newCity}
-                      onChange={(e) => setNewCity(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group">
+                      <label>City *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="City"
+                        value={newCity}
+                        onChange={(e) => setNewCity(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Task Type</label>
-                    <select
-                      value={newTaskType}
-                      onChange={(e) => setNewTaskType(e.target.value)}
-                    >
-                      <option value="In-House">In-House</option>
-                      <option value="Telecall">Telecall</option>
-                      <option value="Onsite Visit - Client Location">Onsite Visit - Client Location</option>
-                      <option value="Onsite Visit - Third-Party Location">Onsite Visit - Third-Party Location</option>
-                    </select>
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Task Type</label>
+                      <select
+                        value={newTaskType}
+                        onChange={(e) => setNewTaskType(e.target.value)}
+                      >
+                        <option value="In-House">In-House</option>
+                        <option value="Telecall">Telecall</option>
+                        <option value="Onsite Visit - Client Location">Onsite Visit - Client Location</option>
+                        <option value="Onsite Visit - Third-Party Location">Onsite Visit - Third-Party Location</option>
+                      </select>
+                    </div>
 
-                  <div className="payment-form-group full-width">
-                    <label>Machine & Model *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. GF5000F Granular Filler FFS"
-                      value={newMachineModel}
-                      onChange={(e) => setNewMachineModel(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group full-width">
+                      <label>Machine & Model *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g. GF5000F Granular Filler FFS"
+                        value={newMachineModel}
+                        onChange={(e) => setNewMachineModel(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Contact Person</label>
-                    <input
-                      type="text"
-                      placeholder="Contact name"
-                      value={newContactPerson}
-                      onChange={(e) => setNewContactPerson(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Contact Person</label>
+                      <input
+                        type="text"
+                        placeholder="Contact name"
+                        value={newContactPerson}
+                        onChange={(e) => setNewContactPerson(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Contact Phone *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Phone number"
-                      value={newContactPhone}
-                      onChange={(e) => setNewContactPhone(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Contact Phone *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Phone number"
+                        value={newContactPhone}
+                        onChange={(e) => setNewContactPhone(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Total Chargeable Amount (₹) *</label>
-                    <input
-                      type="number"
-                      step="any"
-                      required
-                      value={newServiceCharge}
-                      onChange={(e) => setNewServiceCharge(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Total Chargeable Amount (₹) *</label>
+                      <input
+                        type="number"
+                        step="any"
+                        required
+                        value={newServiceCharge}
+                        onChange={(e) => setNewServiceCharge(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Collected Amount (₹)</label>
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Amount collected now"
-                      value={newCollectedAmount}
-                      onChange={(e) => setNewCollectedAmount(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Collected Amount (₹)</label>
+                      <input
+                        type="number"
+                        step="any"
+                        placeholder="Amount collected now"
+                        value={newCollectedAmount}
+                        onChange={(e) => setNewCollectedAmount(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Payment Mode</label>
-                    <select
-                      value={newPaymentMode}
-                      onChange={(e) => setNewPaymentMode(e.target.value)}
-                    >
-                      <option value="Company Acc">Company Acc</option>
-                      <option value="Self collect">Self collect</option>
-                      <option value="UPI / QR">UPI / QR</option>
-                      <option value="Cheque">Cheque</option>
-                      <option value="Cash">Cash</option>
-                      <option value="Bank Transfer">Bank Transfer</option>
-                    </select>
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Payment Mode</label>
+                      <select
+                        value={newPaymentMode}
+                        onChange={(e) => setNewPaymentMode(e.target.value)}
+                      >
+                        <option value="Company Acc">Company Acc</option>
+                        <option value="Self collect">Self collect</option>
+                        <option value="UPI / QR">UPI / QR</option>
+                        <option value="Cheque">Cheque</option>
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                      </select>
+                    </div>
 
-                  <div className="payment-form-group">
-                    <label>Payment Date</label>
-                    <input
-                      type="date"
-                      value={newPaymentDate}
-                      onChange={(e) => setNewPaymentDate(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group">
+                      <label>Payment Date</label>
+                      <input
+                        type="date"
+                        value={newPaymentDate}
+                        onChange={(e) => setNewPaymentDate(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group full-width">
-                    <label>Reference No</label>
-                    <input
-                      type="text"
-                      placeholder="Transaction / Reference ID"
-                      value={newRefNo}
-                      onChange={(e) => setNewRefNo(e.target.value)}
-                    />
-                  </div>
+                    <div className="payment-form-group full-width">
+                      <label>Reference No</label>
+                      <input
+                        type="text"
+                        placeholder="Transaction / Reference ID"
+                        value={newRefNo}
+                        onChange={(e) => setNewRefNo(e.target.value)}
+                      />
+                    </div>
 
-                  <div className="payment-form-group full-width">
-                    <label>Remarks</label>
-                    <textarea
-                      placeholder="Additional remarks..."
-                      value={newRemarks}
-                      onChange={(e) => setNewRemarks(e.target.value)}
-                    />
+                    <div className="payment-form-group full-width">
+                      <label>Remarks</label>
+                      <textarea
+                        placeholder="Additional remarks..."
+                        value={newRemarks}
+                        onChange={(e) => setNewRemarks(e.target.value)}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="payment-modal-footer">
+                <div className="modal-footer payment-modal-footer">
                   <button
                     type="button"
                     className="btn-secondary"
@@ -1436,63 +1625,89 @@ export function PaymentsPage() {
           )}
 
           {/* Details Modal */}
-          {detailTask && (
+          {detailTask && canViewDetails && (
             <Modal
               open={Boolean(detailTask)}
               variant="center"
               title={`Payment Details — ${detailTask.company_name}`}
               onClose={() => setDetailTask(null)}
             >
-              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <div className="payment-summary-box">
-                  <div>
-                    <div className="payment-summary-stat-label">Total Amount</div>
-                    <div className="payment-summary-stat-val">₹{formatNumber(detailTask.service_charge || 0)}</div>
-                  </div>
-                  <div>
-                    <div className="payment-summary-stat-label">Collected</div>
-                    <div className="payment-summary-stat-val" style={{ color: "#16a34a" }}>
-                      ₹{formatNumber(detailTask.collected_amount || 0)}
+              <div className="payment-modal-container">
+                <div className="payment-modal-body">
+                  <div className="payment-summary-box">
+                    <div>
+                      <div className="payment-summary-stat-label">Total Amount</div>
+                      <div className="payment-summary-stat-val">₹{formatNumber(detailTask.service_charge || 0)}</div>
+                    </div>
+                    <div>
+                      <div className="payment-summary-stat-label">Collected</div>
+                      <div className="payment-summary-stat-val" style={{ color: "#16a34a" }}>
+                        ₹{formatNumber(detailTask.collected_amount || 0)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="payment-summary-stat-label">Balance Due</div>
+                      <div className="payment-summary-stat-val" style={{ color: "#dc2626" }}>
+                        ₹{formatNumber(Math.max(0, Number(detailTask.service_charge || 0) - Number(detailTask.collected_amount || 0)))}
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <div className="payment-summary-stat-label">Balance Due</div>
-                    <div className="payment-summary-stat-val" style={{ color: "#dc2626" }}>
-                      ₹{formatNumber(Math.max(0, Number(detailTask.service_charge || 0) - Number(detailTask.collected_amount || 0)))}
-                    </div>
+
+                  <div className="payment-detail-grid">
+                    <div className="payment-detail-item"><strong>Company:</strong> {detailTask.company_name}</div>
+                    <div className="payment-detail-item"><strong>City:</strong> {detailTask.city || "-"}</div>
+                    <div className="payment-detail-item"><strong>Machine & Model:</strong> {detailTask.machine_model || "-"}</div>
+                    <div className="payment-detail-item"><strong>Task Type:</strong> {detailTask.task_type || "-"}</div>
+                    <div className="payment-detail-item"><strong>Contact Person:</strong> {detailTask.contact_person_name || "-"} ({detailTask.contact_phone || "-"})</div>
+                    <div className="payment-detail-item"><strong>Task Date:</strong> {detailTask.task_created_date || "-"}</div>
+                    <div className="payment-detail-item"><strong>Approved By:</strong> {detailTask.task_approved_by || "-"}</div>
+                    <div className="payment-detail-item"><strong>Allotted To:</strong> {detailTask.task_allotted_to || "-"}</div>
+                    <div className="payment-detail-item"><strong>Payment Status:</strong> {detailTask.payment_status || "Pending"}</div>
+                    <div className="payment-detail-item"><strong>Payment Mode:</strong> {detailTask.payment_mode || "-"}</div>
+                    <div className="payment-detail-item"><strong>Task Status:</strong> {detailTask.status}</div>
                   </div>
+
+                  {detailTask.payment_screenshot && (
+                    <div style={{ marginTop: 12 }}>
+                      <strong style={{ fontSize: "12px", color: "#334155" }}>Payment Screenshot / Receipt:</strong>
+                      <div style={{ marginTop: 6 }}>
+                        {/\.pdf($|\?)/i.test(detailTask.payment_screenshot) ? (
+                          <div className="payment-receipt-card" style={{ maxWidth: 360 }}>
+                            <div className="payment-receipt-left">
+                              <div className="payment-receipt-badge" title="PDF Document">
+                                PDF
+                              </div>
+                              <div className="payment-receipt-info">
+                                <span className="payment-receipt-name">Payment Receipt (PDF)</span>
+                                <span className="payment-receipt-status">Ready to view</span>
+                              </div>
+                            </div>
+                            <div className="payment-receipt-actions">
+                              <a
+                                href={detailTask.payment_screenshot}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="payment-receipt-btn"
+                              >
+                                View PDF
+                              </a>
+                            </div>
+                          </div>
+                        ) : (
+                          <a href={detailTask.payment_screenshot} target="_blank" rel="noreferrer" style={{ display: "inline-block" }}>
+                            <img
+                              src={detailTask.payment_screenshot}
+                              alt="Payment Screenshot"
+                              style={{ maxWidth: "100%", maxHeight: 200, borderRadius: 6, border: "1px solid #e2e8f0", objectFit: "contain", background: "#f8fafc" }}
+                            />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px 20px", fontSize: "13px" }}>
-                  <div><strong>Company:</strong> {detailTask.company_name}</div>
-                  <div><strong>City:</strong> {detailTask.city || "-"}</div>
-                  <div><strong>Machine & Model:</strong> {detailTask.machine_model || "-"}</div>
-                  <div><strong>Task Type:</strong> {detailTask.task_type || "-"}</div>
-                  <div><strong>Contact Person:</strong> {detailTask.contact_person_name || "-"} ({detailTask.contact_phone || "-"})</div>
-                  <div><strong>Task Date:</strong> {detailTask.task_created_date || "-"}</div>
-                  <div><strong>Approved By:</strong> {detailTask.task_approved_by || "-"}</div>
-                  <div><strong>Allotted To:</strong> {detailTask.task_allotted_to || "-"}</div>
-                  <div><strong>Payment Status:</strong> {detailTask.payment_status || "Pending"}</div>
-                  <div><strong>Payment Mode:</strong> {detailTask.payment_mode || "-"}</div>
-                  <div><strong>Task Status:</strong> {detailTask.status}</div>
-                </div>
-
-                {detailTask.payment_screenshot && (
-                  <div>
-                    <strong style={{ fontSize: "12px" }}>Payment Screenshot / Receipt:</strong>
-                    <div style={{ marginTop: 6 }}>
-                      <a href={detailTask.payment_screenshot} target="_blank" rel="noreferrer">
-                        <img
-                          src={detailTask.payment_screenshot}
-                          alt="Payment Screenshot"
-                          style={{ maxWidth: "100%", maxHeight: 200, borderRadius: 4, border: "1px solid #e2e8f0" }}
-                        />
-                      </a>
-                    </div>
-                  </div>
-                )}
-
-                <div className="payment-modal-footer">
+                <div className="modal-footer payment-modal-footer">
                   <button
                     type="button"
                     className="btn-secondary"
@@ -1525,12 +1740,15 @@ export function PaymentsPage() {
               variant="center"
               title="Confirm Delete"
               onClose={() => setDeleteConfirmOpen(false)}
+              cardStyle={{ maxWidth: "460px" }}
             >
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                <p style={{ margin: 0, fontSize: "14px", color: "#334155" }}>
-                  Are you sure you want to delete the <strong>{selectedIds.size}</strong> selected payment record(s)?
-                </p>
-                <div className="payment-modal-footer">
+              <div className="payment-modal-container">
+                <div className="payment-modal-body">
+                  <p style={{ margin: 0, fontSize: "14px", color: "#334155", lineHeight: 1.5 }}>
+                    Are you sure you want to delete the <strong>{selectedIds.size}</strong> selected payment record(s)?
+                  </p>
+                </div>
+                <div className="modal-footer payment-modal-footer">
                   <button
                     type="button"
                     className="btn-secondary"

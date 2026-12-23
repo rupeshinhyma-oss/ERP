@@ -100,7 +100,11 @@ class Settings(BaseSettings):
     # to JSON-decode `list[str]` fields sourced from the environment,
     # which rejects plain comma-separated values -- so we keep the raw
     # field a `str` and do the splitting ourselves.
-    CORS_ALLOWED_ORIGINS: str = "*"
+    CORS_ALLOWED_ORIGINS: str = (
+        "http://localhost:5174,http://127.0.0.1:5174,"
+        "http://localhost:5170,http://127.0.0.1:5170,"
+        "http://localhost:5173,http://127.0.0.1:5173"
+    )
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOWED_METHODS: str = "*"
     CORS_ALLOWED_HEADERS: str = "*"
@@ -216,8 +220,23 @@ class Settings(BaseSettings):
         "previously-encrypted member password unrecoverable.",
     )
     JWT_ISSUER: str = "erp-backend"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 5256000
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 3650
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 365  # 1 year; access tokens stay short and renew through it
+
+    @field_validator("ACCESS_TOKEN_EXPIRE_MINUTES", mode="after")
+    @classmethod
+    def _cap_access_token_ttl(cls, v: int) -> int:
+        # BUG-012: Never mint multi-year access tokens even if legacy .env had 5256000.
+        if v <= 0 or v > 120:
+            return 30
+        return v
+
+    @field_validator("REFRESH_TOKEN_EXPIRE_DAYS", mode="after")
+    @classmethod
+    def _cap_refresh_token_ttl(cls, v: int) -> int:
+        if v <= 0 or v > 365:
+            return 365
+        return v
 
     # -------------------------------------------------------------------
     # Password policy
@@ -259,14 +278,14 @@ class Settings(BaseSettings):
     DEFAULT_SORT_ORDER: str = "asc"
 
     # -------------------------------------------------------------------
-    # SMTP / Automated Email Dispatch
+    # SMTP / Automated Email Dispatch (BUG-002: env-only, never hardcode)
     # -------------------------------------------------------------------
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
-    SMTP_USER: str = "om1inhyma@gmail.com"
-    SMTP_PASSWORD: str = "wmwdaqjhmqutizvr"
-    SMTP_FROM_EMAIL: str = "om1inhyma@gmail.com"
-    SMTP_FROM_NAME: str = "Yinglima Procurement Team"
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "Inhyma Procurement Team"
     SMTP_USE_TLS: bool = True
 
     # -------------------------------------------------------------------
@@ -290,6 +309,23 @@ class Settings(BaseSettings):
     # docs/INHYMA_AUDIT.md for the full disambiguation.
     ERP_KEY: str = "inhyma"
     ERP_DISPLAY_NAME: str = "Inhyma ERP"
+
+    # -------------------------------------------------------------------
+    # Mobile App (Flutter) -- see app/mobile and doc/SYSTEM_DOCUMENTATION.md
+    # -------------------------------------------------------------------
+    # Versions the mobile app compares itself against on start-up
+    # (GET /mobile/bootstrap): below MIN -> forced update, below LATEST ->
+    # optional update prompt.  Plain configuration, read from .env locally
+    # and from environment variables on Render.
+    MOBILE_MIN_APP_VERSION: str = "1.0.0"
+    MOBILE_LATEST_APP_VERSION: str = "1.0.0"
+    # Push notifications through Firebase Cloud Messaging (HTTP v1).  Off by
+    # default: with MOBILE_PUSH_ENABLED=false (or no service account) nothing
+    # is sent and nothing else changes.  FCM_SERVICE_ACCOUNT_JSON accepts the
+    # service-account JSON itself or the same JSON base64-encoded.
+    MOBILE_PUSH_ENABLED: bool = False
+    FCM_PROJECT_ID: str = ""
+    FCM_SERVICE_ACCOUNT_JSON: str = ""
 
     # Phase 4 feature flag (Section 59): when true, every call to
     # EventDispatcher.publish_lifecycle_event also writes a durable event
@@ -364,8 +400,8 @@ class Settings(BaseSettings):
     )
 
     PEER_SERVICE_CREDENTIALS: str = Field(
-        default="axm17A55zQKJ.SJ8WsEwGiqk29pQoAZo1KIDpADcI5_B6Sh_VId2UTUk,hpL74aOCR2Sg.cwvX7VO_csHQi2fsNYfP2rezeUWVuYZbT8wYPqiNE2k,JfttWqhjzTjyiB6Ut6lLMPp1pV1TYAO/YPibZeM7a++a09aa/QcwOenvv397Q6Ph",
-        description="Comma-separated accepted service credentials from peer ERPs and ERP_Main.",
+        default="",
+        description="Comma-separated accepted service credentials from peer ERPs and ERP_Main. Must be supplied via environment.",
     )
 
     def get_expected_erp_main_credentials(self) -> list[str]:
@@ -375,14 +411,47 @@ class Settings(BaseSettings):
             creds.append(self.ERP_MAIN_SERVICE_CREDENTIAL)
         if self.ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS and "CHANGE-ME" not in self.ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS:
             creds.append(self.ERP_MAIN_SERVICE_CREDENTIAL_PREVIOUS)
-        # Fallback to FEDERATION_SERVICE_CREDENTIAL if ERP_MAIN_SERVICE_CREDENTIAL not set
-        if not creds and self.FEDERATION_SERVICE_CREDENTIAL and "CHANGE-ME" not in self.FEDERATION_SERVICE_CREDENTIAL:
+        if (
+            self.FEDERATION_SERVICE_CREDENTIAL
+            and "CHANGE-ME" not in self.FEDERATION_SERVICE_CREDENTIAL
+            and self.FEDERATION_SERVICE_CREDENTIAL not in creds
+        ):
             creds.append(self.FEDERATION_SERVICE_CREDENTIAL)
         for p in self.PEER_SERVICE_CREDENTIALS.split(","):
             p_clean = p.strip()
             if p_clean and "CHANGE-ME" not in p_clean and p_clean not in creds:
                 creds.append(p_clean)
         return creds
+
+    def get_outbound_service_credential(self) -> str:
+        """Resolve the active non-placeholder service credential matching peer/ERP_Main auth priority."""
+        if self.ERP_MAIN_SERVICE_CREDENTIAL and "CHANGE-ME" not in self.ERP_MAIN_SERVICE_CREDENTIAL:
+            return self.ERP_MAIN_SERVICE_CREDENTIAL
+        if self.FEDERATION_SERVICE_CREDENTIAL and "CHANGE-ME" not in self.FEDERATION_SERVICE_CREDENTIAL:
+            return self.FEDERATION_SERVICE_CREDENTIAL
+        expected = self.get_expected_erp_main_credentials()
+        if expected:
+            return expected[0]
+        return self.FEDERATION_SERVICE_CREDENTIAL
+
+    INTEGRATION_DELIVERY_TIMEOUT_SECONDS: float = Field(
+        default=20.0,
+        description="Read timeout in seconds for outbound cross-ERP event deliveries.",
+    )
+
+    # Inbound Quotation Webhook Security (BUG-008)
+    INBOUND_WEBHOOK_SECRET: str = Field(
+        default="",
+        description="Environment-configured HMAC-SHA256 secret for POST /api/v1/inquiries/inbound-webhook.",
+    )
+    INBOUND_WEBHOOK_REQUIRE_SIGNATURE: bool = Field(
+        default=True,
+        description="Enforce HMAC signature verification on inbound quotation webhooks. Set False only temporarily during sender migration.",
+    )
+    INBOUND_WEBHOOK_MAX_SKEW_SECONDS: int = Field(
+        default=300,
+        description="Maximum allowed timestamp age/skew in seconds for inbound webhook replay protection.",
+    )
 
     ERP_MAIN_URL: str = Field(
         default="",

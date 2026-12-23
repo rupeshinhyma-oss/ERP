@@ -1,6 +1,8 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { Breadcrumb } from "@/components/Breadcrumb";
+import { ConfirmModal } from "@/components/ui";
 import {
   IconCalendar,
   IconCheckSquare,
@@ -217,6 +219,8 @@ function LeaveApprovalsSkeletonRows({ rowCount = 5 }: { rowCount?: number }) {
 }
 
 export function LeavePage() {
+  const [searchParams] = useSearchParams();
+  const handledRequestLinkRef = useRef<string | null>(null);
   const [activeTab, setActiveTab] = useState<LeaveTab>("my-leaves");
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const toast = useToast();
@@ -249,6 +253,13 @@ export function LeavePage() {
 
   // Request Details Modal
   const [selectedDetailRequest, setSelectedDetailRequest] = useState<LeaveRequest | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   // Attachment Upload State
   const [uploadingAttachment, setUploadingAttachment] = useState<boolean>(false);
@@ -259,6 +270,16 @@ export function LeavePage() {
 
   // RBAC / User Permissions
   const { profile, isSuperAdmin, hasPermission } = useAuth();
+  const explicitPerms = Array.isArray(profile?.permissions) ? profile.permissions.map((p: any) => String(p)) : [];
+  const isLeaveApproveDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.leave.approve") ||
+      explicitPerms.includes("block:hrms.leave.approve") ||
+      explicitPerms.includes("deny:hrms.approve") ||
+      explicitPerms.includes("block:hrms.approve") ||
+      explicitPerms.includes("deny:hrms.leave") ||
+      explicitPerms.includes("block:hrms.leave"))
+  );
   const isAdmin = Boolean(
     profile && (
       isSuperAdmin ||
@@ -272,34 +293,51 @@ export function LeavePage() {
   );
 
   const isManager = Boolean(
+    profile?.hrms_is_manager ||
     profile?.role === "MANAGER" ||
-    profile?.role === "HR" ||
-    hasPermission?.("hrms.approve") ||
-    hasPermission?.("hrms:approval")
+    profile?.role === "DEPARTMENT_MANAGER" ||
+    (Array.isArray(profile?.roles) && profile.roles.some((r: any) => String(r?.name || r).toLowerCase() === "department_manager"))
   );
 
   const canApprove = Boolean(
-    isAdmin ||
-    isManager ||
-    hasPermission?.("hrms.approve") ||
-    hasPermission?.("hrms:approval")
+    !isLeaveApproveDenied && (
+      isAdmin ||
+      isManager ||
+      hasPermission?.("hrms.leave.approve") ||
+      hasPermission?.("hrms.approve") ||
+      hasPermission?.("hrms:approval")
+    )
+  );
+
+  const isLeaveConfigDenied = Boolean(
+    !isSuperAdmin &&
+    (explicitPerms.includes("deny:hrms.leave.configure") ||
+      explicitPerms.includes("block:hrms.leave.configure") ||
+      explicitPerms.includes("deny:hrms.leave"))
+  );
+
+  const hasLeaveConfig = Boolean(
+    !isLeaveConfigDenied && (
+      isAdmin ||
+      hasPermission?.("hrms.manage") ||
+      hasPermission?.("hrms.leave.configure") ||
+      hasPermission?.("hrms.setup.manage") ||
+      hasPermission?.("hrms.setup")
+    )
   );
 
   const canManageHolidays = Boolean(
-    isAdmin ||
-    hasPermission?.("hrms.manage") ||
+    hasLeaveConfig ||
     hasPermission?.("hrms.leave.manage_holidays")
   );
 
   const canAdjustBalances = Boolean(
-    isAdmin ||
-    hasPermission?.("hrms.manage") ||
+    hasLeaveConfig ||
     hasPermission?.("hrms.leave.adjust_balance")
   );
 
   const canManageLeaveTypes = Boolean(
-    isAdmin ||
-    hasPermission?.("hrms.manage") ||
+    hasLeaveConfig ||
     hasPermission?.("hrms.leave.manage_types")
   );
 
@@ -333,6 +371,8 @@ export function LeavePage() {
   const [applyLeaveTypeId, setApplyLeaveTypeId] = useState<string>("");
   const [applyFromDate, setApplyFromDate] = useState<string>("");
   const [applyToDate, setApplyToDate] = useState<string>("");
+  const [applyIsHalfDay, setApplyIsHalfDay] = useState<boolean>(false);
+  const [applyHalfDaySession, setApplyHalfDaySession] = useState<"FIRST_HALF" | "SECOND_HALF">("FIRST_HALF");
   const [applyCalculatedDays, setApplyCalculatedDays] = useState<number>(0);
   const [applyReason, setApplyReason] = useState<string>("");
   const [applyAttachment, setApplyAttachment] = useState<string>("");
@@ -503,10 +543,25 @@ export function LeavePage() {
     }
   };
 
+  const canFetchOrgDirectories = Boolean(
+    canManageLeaveTypes || canAdjustBalances || canManageHolidays || isAdmin
+  );
+
+  const canReadRbacRoles = Boolean(
+    isSuperAdmin ||
+    profile?.role === "ADMIN" ||
+    profile?.role === "super_admin" ||
+    hasPermission?.("*") ||
+    hasPermission?.("rbac.view") ||
+    hasPermission?.("rbac.manage") ||
+    hasPermission?.("roles.view")
+  );
+
   const fetchOrgDepartmentsAndBranches = async () => {
+    if (!canFetchOrgDirectories) return;
     try {
       const [rolesRes, locsRes] = await Promise.allSettled([
-        apiGet<any>("/rbac/roles"),
+        canReadRbacRoles ? apiGet<any>("/rbac/roles") : Promise.resolve({ data: [] }),
         apiGet<any>("/hrms/setup/locations?active_only=true"),
       ]);
       if (rolesRes.status === "fulfilled") {
@@ -534,8 +589,45 @@ export function LeavePage() {
   // Initial load
   useEffect(() => {
     fetchLeaveTypes();
-    fetchOrgDepartmentsAndBranches();
   }, []);
+
+  // Deep-link support for /hrms/leave?request_id=<uuid> from notification bell
+  useEffect(() => {
+    const targetReqId = searchParams.get("request_id")?.trim();
+    if (!targetReqId) {
+      handledRequestLinkRef.current = null;
+      return;
+    }
+    if (handledRequestLinkRef.current === targetReqId) {
+      return;
+    }
+    const mine = myRequests.find((r) => r.id === targetReqId);
+    if (mine) {
+      handledRequestLinkRef.current = targetReqId;
+      setActiveTab("my-leaves");
+      setSelectedDetailRequest(mine);
+      setActiveModal("detail");
+      return;
+    }
+    const appr = approvals.find((r) => r.id === targetReqId);
+    if (appr) {
+      handledRequestLinkRef.current = targetReqId;
+      setActiveTab("approvals");
+      setSelectedDetailRequest(appr);
+      setActiveModal("detail");
+      return;
+    }
+    if (canApprove && activeTab !== "approvals") {
+      setActiveTab("approvals");
+    }
+  }, [searchParams, myRequests, approvals, canApprove, activeTab]);
+
+  // Load admin/HR org directory lists only for users with leave management rights (W3-10)
+  useEffect(() => {
+    if (canFetchOrgDirectories) {
+      fetchOrgDepartmentsAndBranches();
+    }
+  }, [canFetchOrgDirectories]);
 
   // Tab driven fetching
   useEffect(() => {
@@ -559,6 +651,16 @@ export function LeavePage() {
   // Automatic Working Days Calculation (Via Backend /hrms/leave/calculate-days)
   // -------------------------------------------------------------------------
 
+  // Auto-reset half-day toggle when range spans multiple days or selected leave type disallows half-day (W3-02)
+  useEffect(() => {
+    const selectedLt = applicableLeaveTypes.find((t) => t.id === applyLeaveTypeId) ||
+      leaveTypes.find((t) => t.id === applyLeaveTypeId);
+    const isSingleDay = Boolean(applyFromDate && applyToDate && applyFromDate === applyToDate);
+    if (applyIsHalfDay && (!isSingleDay || selectedLt?.allow_half_day === false)) {
+      setApplyIsHalfDay(false);
+    }
+  }, [applyFromDate, applyToDate, applyLeaveTypeId, applyIsHalfDay, applicableLeaveTypes, leaveTypes]);
+
   useEffect(() => {
     if (!applyFromDate || !applyToDate) {
       setApplyCalculatedDays(0);
@@ -574,6 +676,8 @@ export function LeavePage() {
     }
     setCalcError(null);
 
+    const effectiveHalfDay = Boolean(applyIsHalfDay && applyFromDate === applyToDate);
+
     let isMounted = true;
     const fetchCalc = async () => {
       try {
@@ -583,6 +687,7 @@ export function LeavePage() {
           to_date: applyToDate,
         });
         if (applyLeaveTypeId) params.append("leave_type_id", applyLeaveTypeId);
+        if (effectiveHalfDay) params.append("is_half_day", "true");
         const res = await apiGet<any>(`/hrms/leave/calculate-days?${params.toString()}`);
         if (isMounted) {
           const days = res.data?.number_of_days ?? res.data?.total_calendar_days ?? 0;
@@ -593,7 +698,7 @@ export function LeavePage() {
           // Calendar-day fallback
           const diffTime = Math.abs(to.getTime() - from.getTime());
           const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
-          setApplyCalculatedDays(diffDays);
+          setApplyCalculatedDays(effectiveHalfDay && diffDays === 1 ? 0.5 : diffDays);
         }
       } finally {
         if (isMounted) setCalculatingDays(false);
@@ -603,7 +708,7 @@ export function LeavePage() {
     return () => {
       isMounted = false;
     };
-  }, [applyFromDate, applyToDate, applyLeaveTypeId]);
+  }, [applyFromDate, applyToDate, applyLeaveTypeId, applyIsHalfDay]);
 
   // -------------------------------------------------------------------------
   // Action Handlers
@@ -680,16 +785,28 @@ export function LeavePage() {
 
     try {
       setLoading(true);
-      const payload = {
+      const effectiveHalfDay = Boolean(
+        applyIsHalfDay &&
+        applyFromDate === applyToDate &&
+        selectedLt.allow_half_day !== false
+      );
+      const payload: Record<string, any> = {
         leave_type_id: applyLeaveTypeId,
         from_date: applyFromDate,
         to_date: applyToDate,
         reason: applyReason.trim(),
         attachment: applyAttachment || null,
       };
+      if (effectiveHalfDay) {
+        payload.is_half_day = true;
+        payload.half_day_session = applyHalfDaySession;
+        payload.number_of_days = 0.5;
+      }
       await apiPost<LeaveRequest>("/hrms/leave/requests", payload);
       setSuccessMsg("Leave application submitted successfully.");
       setActiveModal(null);
+      setApplyIsHalfDay(false);
+      setApplyHalfDaySession("FIRST_HALF");
       setApplyReason("");
       setApplyAttachment("");
       setAttachmentFileName("");
@@ -702,19 +819,26 @@ export function LeavePage() {
     }
   };
 
-  const handleCancelRequest = async (reqId: string) => {
-    if (!window.confirm("Are you sure you want to cancel this leave application?")) return;
-    try {
-      setLoading(true);
-      await apiPatch<LeaveRequest>(`/hrms/leave/requests/${reqId}/cancel`, {});
-      setSuccessMsg("Leave request cancelled successfully.");
-      fetchMyRequests();
-      fetchMyBalances();
-    } catch (err: any) {
-      setErrorMsg(err.message || "Failed to cancel request.");
-    } finally {
-      setLoading(false);
-    }
+  const handleCancelRequest = (reqId: string) => {
+    setConfirmDialog({
+      title: "Cancel Leave Application",
+      message: "Are you sure you want to cancel this leave application?",
+      confirmLabel: "Cancel Request",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          setLoading(true);
+          await apiPatch<LeaveRequest>(`/hrms/leave/requests/${reqId}/cancel`, {});
+          setSuccessMsg("Leave request cancelled successfully.");
+          fetchMyRequests();
+          fetchMyBalances();
+        } catch (err: any) {
+          setErrorMsg(err.message || "Failed to cancel request.");
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   };
 
   const handleOpenAdjustment = (row: MatrixRow) => {
@@ -907,18 +1031,25 @@ export function LeavePage() {
     }
   };
 
-  const handleDeleteType = async (lt: LeaveType) => {
-    if (!window.confirm(`Are you sure you want to delete leave type "${lt.name}"?`)) return;
-    try {
-      setLoading(true);
-      await apiDelete(`/hrms/leave/types/${lt.id}`);
-      setSuccessMsg(`Leave Type "${lt.name}" deleted successfully.`);
-      fetchLeaveTypes();
-    } catch (err: any) {
-      setErrorMsg(err.message || "Failed to delete leave type.");
-    } finally {
-      setLoading(false);
-    }
+  const handleDeleteType = (lt: LeaveType) => {
+    setConfirmDialog({
+      title: "Delete Leave Type",
+      message: `Are you sure you want to delete leave type "${lt.name}"?`,
+      confirmLabel: "Delete",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          setLoading(true);
+          await apiDelete(`/hrms/leave/types/${lt.id}`);
+          setSuccessMsg(`Leave Type "${lt.name}" deleted successfully.`);
+          fetchLeaveTypes();
+        } catch (err: any) {
+          setErrorMsg(err.message || "Failed to delete leave type.");
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   };
 
   const handleSaveType = async (e: React.FormEvent) => {
@@ -2182,6 +2313,64 @@ export function LeavePage() {
                       </div>
                     </div>
 
+                    {/* Half-Day Leave Option (W3-02: Single-day + allow_half_day enabled) */}
+                    {applyFromDate && applyToDate && applyFromDate === applyToDate && (
+                      selectedLtInModal?.allow_half_day !== false ? (
+                        <div
+                          className="form-group"
+                          style={{
+                            marginBottom: 0,
+                            padding: "10px 12px",
+                            borderRadius: 6,
+                            background: "var(--color-bg-secondary, #f8fafc)",
+                            border: "1px solid var(--color-border, #e2e8f0)",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 8,
+                          }}
+                        >
+                          <label
+                            htmlFor="apply-half-day-toggle"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 8,
+                              cursor: "pointer",
+                              fontSize: 13,
+                              fontWeight: 600,
+                              margin: 0,
+                            }}
+                          >
+                            <input
+                              id="apply-half-day-toggle"
+                              data-testid="apply-half-day-toggle"
+                              type="checkbox"
+                              checked={applyIsHalfDay}
+                              onChange={(e) => setApplyIsHalfDay(e.target.checked)}
+                            />
+                            <span>Apply as Half-Day Leave (0.5 Day)</span>
+                          </label>
+                          {applyIsHalfDay && (
+                            <select
+                              aria-label="Half-Day Session"
+                              data-testid="apply-half-day-session"
+                              className="form-control"
+                              style={{ width: "100%" }}
+                              value={applyHalfDaySession}
+                              onChange={(e) => setApplyHalfDaySession(e.target.value as "FIRST_HALF" | "SECOND_HALF")}
+                            >
+                              <option value="FIRST_HALF">First Half (Morning)</option>
+                              <option value="SECOND_HALF">Second Half (Afternoon)</option>
+                            </select>
+                          )}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: 12, color: "var(--color-muted, #64748b)" }}>
+                          Half-day leave is not enabled for {selectedLtInModal.name}.
+                        </div>
+                      )
+                    )}
+
                     {/* Number of Days (Calculated, read-only) */}
                     <div className="form-group" style={{ marginBottom: 0 }}>
                       <label className="form-label" style={{ fontWeight: 600 }}>Number of Days</label>
@@ -3324,6 +3513,20 @@ export function LeavePage() {
             </div>
           </div>
         )}
+
+        <ConfirmModal
+          open={Boolean(confirmDialog)}
+          title={confirmDialog?.title}
+          message={confirmDialog?.message ?? ""}
+          confirmLabel={confirmDialog?.confirmLabel}
+          danger={confirmDialog?.danger}
+          onCancel={() => setConfirmDialog(null)}
+          onConfirm={() => {
+            const action = confirmDialog?.onConfirm;
+            setConfirmDialog(null);
+            if (action) void action();
+          }}
+        />
       </main>
     </AppShell>
   );
