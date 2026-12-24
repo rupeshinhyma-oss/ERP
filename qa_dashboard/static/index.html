@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>INHYMA QA // Four-Module Mission Control</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-grid"></div>
+  <div class="bg-glow glow-cyan"></div>
+  <div class="bg-glow glow-violet"></div>
+
+  <div class="shell">
+    <!-- Top Dapper Hero Command Header -->
+    <header class="hero">
+      <div class="hero-brand">
+        <div class="pulse-ring" id="liveBeacon">
+          <span class="pulse-core"></span>
+        </div>
+        <div>
+          <div class="eyebrow">INHYMA ERP &middot; AUTONOMOUS QUALITY COMMAND</div>
+          <h1>Four-Module Production Observatory</h1>
+          <div class="hero-sub">
+            <span class="chip chip-iso" id="isoBadge">ISOLATED SQLITE SANDBOX</span>
+            <span class="chip chip-phase" id="phaseBadge">BOOTING</span>
+            <span class="chip chip-eps"><strong id="epsVal">0.0</strong> evt/s</span>
+            <span class="chip chip-clock" id="msClock">--:--:--.--- IST</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Innovative Orbital Horizon Mission Arc (NOT a plain countdown timer) -->
+      <div class="orbital-chrono" title="Mission execution horizon from start to 18:45 IST">
+        <svg viewBox="0 0 260 128" class="arc-svg">
+          <defs>
+            <linearGradient id="arcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#22d3ee" />
+              <stop offset="55%" stop-color="#8b5cf6" />
+              <stop offset="100%" stop-color="#10b981" />
+            </linearGradient>
+            <filter id="glow">
+              <feGaussianBlur stdDeviation="3" result="coloredBlur" />
+              <feMerge>
+                <feMergeNode in="coloredBlur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <!-- Outer decorative tick arc -->
+          <g id="arcTicks"></g>
+          <!-- Background track -->
+          <path d="M 28 110 A 102 102 0 0 1 232 110" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="8" stroke-linecap="round" />
+          <!-- Progress sweep -->
+          <path id="arcProgress" d="M 28 110 A 102 102 0 0 1 232 110" fill="none" stroke="url(#arcGrad)" stroke-width="8" stroke-linecap="round" stroke-dasharray="320.44" stroke-dashoffset="320.44" filter="url(#glow)" />
+          <!-- Comet head -->
+          <circle id="arcHead" cx="28" cy="110" r="5.5" fill="#22d3ee" filter="url(#glow)" />
+          <!-- Center readout -->
+          <text x="130" y="72" text-anchor="middle" class="arc-label">HORIZON TO <tspan id="deadlineLbl">18:45 IST</tspan></text>
+          <text x="130" y="96" text-anchor="middle" class="arc-pct" id="arcPct">0.0%</text>
+          <text x="130" y="113" text-anchor="middle" class="arc-epoch">SOAK EPOCH <tspan id="soakEpoch">#0</tspan> &middot; <tspan id="horizonEta">calculating</tspan></text>
+        </svg>
+      </div>
+
+      <div class="hero-actions">
+        <button class="btn btn-ghost" id="btnPause" data-action="pause">Pause</button>
+        <button class="btn btn-ghost" id="btnStress" data-action="stress_ramp">Stress Ramp</button>
+        <button class="btn btn-ghost" id="btnSweep" data-action="full_sweep">Full Sweep</button>
+        <a class="btn btn-primary" href="/api/report/download" id="btnDownload">Export Master Doc</a>
+      </div>
+    </header>
+
+    <!-- Constellation Phase Pipeline -->
+    <section class="pipeline" id="phasePipeline"></section>
+
+    <!-- Telemetry KPI Ribbon -->
+    <section class="kpi-ribbon">
+      <div class="kpi-card accent-emerald">
+        <div class="kpi-label">Composite Readiness</div>
+        <div class="kpi-row">
+          <div class="kpi-val" id="kpiScore">—</div>
+          <span class="kpi-grade" id="kpiGrade">—</span>
+        </div>
+        <div class="kpi-sub">Weighted across 4 modules &amp; 5 pillars</div>
+      </div>
+      <div class="kpi-card accent-cyan">
+        <div class="kpi-label">Automated Tests</div>
+        <div class="kpi-row">
+          <div class="kpi-val" id="kpiTests">0</div>
+          <span class="kpi-pill pill-ok" id="kpiTestsPass">0 pass</span>
+        </div>
+        <div class="kpi-sub"><span id="kpiTestsFail">0</span> fail &middot; <span id="kpiTestsSkip">0</span> skip &middot; tsc: <span id="kpiTsc">…</span></div>
+      </div>
+      <div class="kpi-card accent-coral">
+        <div class="kpi-label">Active Findings</div>
+        <div class="kpi-row">
+          <div class="kpi-val" id="kpiFindings">0</div>
+          <span class="kpi-pill pill-bad" id="kpiP0">0 P0</span>
+        </div>
+        <div class="kpi-sub" id="kpiSevBreak">P1:0 &middot; P2:0 &middot; P3:0 &middot; P4:0</div>
+      </div>
+      <div class="kpi-card accent-violet">
+        <div class="kpi-label">Throughput &amp; p95</div>
+        <div class="kpi-row">
+          <div class="kpi-val" id="kpiRps">0.0</div>
+          <span class="kpi-unit">RPS</span>
+        </div>
+        <div class="kpi-sub">p95: <span id="kpiP95">0.0</span> ms &middot; <span id="kpiReqs">0</span> total probes</div>
+      </div>
+      <div class="kpi-card accent-amber">
+        <div class="kpi-label">Heap &amp; Stream</div>
+        <div class="kpi-row">
+          <div class="kpi-val" id="kpiHeap">0.0</div>
+          <span class="kpi-unit">MB</span>
+        </div>
+        <div class="kpi-sub">peak <span id="kpiPeak">0.0</span> MB &middot; <span id="kpiEvents">0</span> logs</div>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" id="navTabs">
+      <button class="tab active" data-tab="overview">Command Deck</button>
+      <button class="tab" data-tab="api">API &amp; Security <span class="tab-cnt" id="cntRoutes">0</span></button>
+      <button class="tab" data-tab="quality">Code Quality &amp; DB <span class="tab-cnt" id="cntTables">0</span></button>
+      <button class="tab" data-tab="stress">Stress &amp; Load Lab</button>
+      <button class="tab" data-tab="findings">Defects &amp; Fixes <span class="tab-cnt" id="cntFindings">0</span></button>
+      <button class="tab" data-tab="report">Master Report</button>
+    </nav>
+
+    <!-- TAB 1: COMMAND DECK -->
+    <main class="tab-panel active" id="tab-overview">
+      <div class="module-grid" id="moduleGrid"></div>
+
+      <div class="deck-bottom">
+        <section class="panel oscilloscope-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live Telemetry Oscilloscope</h2>
+              <p>Real-time throughput (RPS), p95 latency (ms) &amp; Python heap (MB)</p>
+            </div>
+            <div class="legend">
+              <span class="leg"><i style="background:#22d3ee"></i>RPS</span>
+              <span class="leg"><i style="background:#f59e0b"></i>p95 ms</span>
+              <span class="leg"><i style="background:#8b5cf6"></i>Heap MB</span>
+            </div>
+          </div>
+          <canvas id="oscCanvas" width="760" height="220"></canvas>
+          <div class="mini-radar-row">
+            <div class="radar-wrap">
+              <svg id="radarSvg" viewBox="0 0 320 260"></svg>
+            </div>
+            <div class="verdict-stack" id="verdictStack"></div>
+          </div>
+        </section>
+
+        <section class="panel console-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live Millisecond Event Stream <span class="stream-dot"></span></h2>
+              <p>Genuine execution logs stamped at <code>HH:MM:SS.mmm IST</code> &middot; persisted to <code>qa_live.jsonl</code></p>
+            </div>
+            <div class="console-controls">
+              <select id="logFilterMod" class="ctrl-sel">
+                <option value="all">All Modules</option>
+                <option value="hrms">HRMS</option>
+                <option value="crm">CRM</option>
+                <option value="feed">Feed</option>
+                <option value="tasks">Tasks</option>
+                <option value="system">System</option>
+              </select>
+              <select id="logFilterLvl" class="ctrl-sel">
+                <option value="all">All Levels</option>
+                <option value="PASS">PASS</option>
+                <option value="INFO">INFO</option>
+                <option value="PERF">PERF</option>
+                <option value="WARN">WARN</option>
+                <option value="FAIL">FAIL</option>
+              </select>
+              <input id="logSearch" class="ctrl-inp" placeholder="Filter text..." />
+              <button class="ctrl-btn" id="btnAutoScroll" title="Toggle auto-scroll">Lock</button>
+              <button class="ctrl-btn" id="btnClearLog" title="Clear visible console">Clear</button>
+            </div>
+          </div>
+          <div class="console-body" id="consoleBody"></div>
+          <div class="console-foot">
+            <span id="consoleCount">0 visible events</span>
+            <span>Ring buffer: 2,500 lines &middot; Zero synthetic filler</span>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- TAB 2: API & SECURITY MATRIX -->
+    <main class="tab-panel" id="tab-api">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Endpoint Security &amp; Negative Probe Matrix</h2>
+            <p>Every discovered FastAPI route probed anonymously (401/403), unprivileged (RBAC), and malformed ID (no 5xx)</p>
+          </div>
+          <div class="console-controls">
+            <select id="apiFilterMod" class="ctrl-sel">
+              <option value="all">All Modules</option>
+              <option value="hrms">HRMS</option>
+              <option value="crm">CRM</option>
+              <option value="feed">Feed</option>
+              <option value="tasks">Tasks</option>
+            </select>
+            <input id="apiSearch" class="ctrl-inp" placeholder="Search path..." />
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Module</th><th>Method</th><th>Route</th><th>Anon</th><th>Unpriv RBAC</th><th>Bad ID</th><th>Latency</th><th>Status</th></tr>
+            </thead>
+            <tbody id="apiTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 3: CODE QUALITY & DB -->
+    <main class="tab-panel" id="tab-quality">
+      <div class="split-2">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>AST &amp; TypeScript Complexity Hotspots</h2>
+              <p>Cyclomatic complexity, oversized files, and maintainability signals</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Module</th><th>Sev</th><th>Metric</th><th>Value</th><th>File</th></tr></thead>
+              <tbody id="hotspotsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>EXPLAIN QUERY PLAN Check</h2>
+              <p>Hot SQL queries checked on isolated SQLite for full-table scans</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Module</th><th>Scan</th><th>Query</th><th>Plan</th></tr></thead>
+              <tbody id="eqpBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head">
+          <div>
+            <h2>SQLAlchemy Schema &amp; Financial Precision Audit</h2>
+            <p>Missing FK indexes, floating-point money columns, soft-delete &amp; optimistic locking flags</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Module</th><th>Table</th><th>Cols</th><th>FKs</th><th>Idx</th><th>Missing FK Idx</th><th>Float Money</th><th>Soft Del</th><th>Version</th></tr></thead>
+            <tbody id="dbTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 4: STRESS & LOAD LAB -->
+    <main class="tab-panel" id="tab-stress">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Concurrency Ramp Curve (C=1 &rarr; C=50)</h2>
+            <p>Isolated ASGI + SQLite benchmark — measures FastAPI/ORM overhead, NOT live PG18 pool contention</p>
+          </div>
+        </div>
+        <canvas id="rampCanvas" width="1100" height="260"></canvas>
+        <div class="table-wrap" style="margin-top:14px">
+          <table class="data-table">
+            <thead><tr><th>Stage</th><th>Concurrency</th><th>Requests</th><th>RPS</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th><th>Max ms</th><th>Err %</th><th>Heap MB</th></tr></thead>
+            <tbody id="rampBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head">
+          <div>
+            <h2>Continuous Endurance Soak Log</h2>
+            <p>Repeated bursts rotating concurrency through 18:45 IST to detect latency &amp; heap drift</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Time</th><th>Epoch</th><th>C</th><th>RPS</th><th>p50</th><th>p95</th><th>p99</th><th>Err %</th><th>Heap MB</th></tr></thead>
+            <tbody id="soakBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 5: DEFECTS & REMEDIATION -->
+    <main class="tab-panel" id="tab-findings">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Bugs, Security Risks &amp; Remediation Register</h2>
+            <p>Actionable P0–P4 defects discovered by static AST, DB schema, API probes, Pytest &amp; Vitest</p>
+          </div>
+          <div class="console-controls">
+            <select id="findFilterMod" class="ctrl-sel">
+              <option value="all">All Modules</option>
+              <option value="hrms">HRMS</option>
+              <option value="crm">CRM</option>
+              <option value="feed">Feed</option>
+              <option value="tasks">Tasks</option>
+            </select>
+            <select id="findFilterSev" class="ctrl-sel">
+              <option value="all">All Severities</option>
+              <option value="P0">P0 Critical</option>
+              <option value="P1">P1 High</option>
+              <option value="P2">P2 Medium</option>
+              <option value="P3">P3 Low</option>
+              <option value="P4">P4 Info</option>
+            </select>
+            <input id="findSearch" class="ctrl-inp" placeholder="Search title/file..." />
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>ID</th><th>Sev</th><th>Module</th><th>Category</th><th>Title</th><th>Location</th><th>Remediation</th></tr></thead>
+            <tbody id="findingsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 6: SINGLE MASTER REPORT -->
+    <main class="tab-panel" id="tab-report">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Single Consolidated Master Report</h2>
+            <p>Auto-generated live document: <code>INHYMA_FOUR_MODULE_MASTER_QA_REPORT.md</code></p>
+          </div>
+          <div class="console-controls">
+            <button class="ctrl-btn" id="btnRefreshReport">Refresh Preview</button>
+            <a class="btn btn-primary" href="/api/report/download">Download .md</a>
+          </div>
+        </div>
+        <pre class="report-pre" id="reportPre">Loading master report...</pre>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-over Module Inspector Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="moduleDrawer">
+    <div class="drawer-head">
+      <div>
+        <div class="eyebrow" id="drawerEyebrow">MODULE INSPECTOR</div>
+        <h2 id="drawerTitle">—</h2>
+      </div>
+      <button class="ctrl-btn" id="btnCloseDrawer">Close</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
