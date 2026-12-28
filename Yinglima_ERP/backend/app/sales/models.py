@@ -88,6 +88,11 @@ class SaleOrder(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
 
     remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    sales_person_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    sales_person_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         GUID(), ForeignKey("users.id"), nullable=True
     )

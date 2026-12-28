@@ -17,7 +17,7 @@ import { apiDelete, apiGet, apiPatch, downloadExport, errorMessage } from "@/lib
 import { useLookup } from "@/lib/lookups";
 import { useToast } from "@/lib/toast";
 import { useConfirm } from "@/lib/confirm";
-import type { PlanningConsignmentColumn, SaleOrder, SaleSummaryMetrics } from "@/types/saleProcess";
+import type { PlanningConsignmentColumn, SaleOrder, SaleSummaryMetrics, SalesPersonOption } from "@/types/saleProcess";
 import {
   getSaleOrdersListCache,
   setSaleOrdersListCache,
@@ -43,6 +43,7 @@ export function SaleProcessListPage() {
   const [activeTab, setActiveTab] = useState<string>("all");
   const [filterOpen, setFilterOpen] = useState(false);
   const [selectedBuyerId, setSelectedBuyerId] = useState("");
+  const [selectedSalesPersonId, setSelectedSalesPersonId] = useState("");
   const [selectedConsignment, setSelectedConsignment] = useState("");
   const [selectedCurrency, setSelectedCurrency] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -63,21 +64,23 @@ export function SaleProcessListPage() {
       search: debouncedSearch.trim(),
       activeTab,
       selectedBuyerId,
+      selectedSalesPersonId,
       selectedConsignment,
       selectedCurrency,
       dateFrom,
       dateTo,
     });
-  }, [page, pageSize, debouncedSearch, activeTab, selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo]);
+  }, [page, pageSize, debouncedSearch, activeTab, selectedBuyerId, selectedSalesPersonId, selectedConsignment, selectedCurrency, dateFrom, dateTo]);
 
   const metricsCacheKey = useMemo(() => {
     return JSON.stringify({
       selectedBuyerId,
+      selectedSalesPersonId,
       selectedCurrency,
       dateFrom,
       dateTo,
     });
-  }, [selectedBuyerId, selectedCurrency, dateFrom, dateTo]);
+  }, [selectedBuyerId, selectedSalesPersonId, selectedCurrency, dateFrom, dateTo]);
 
   const initialListCache = useMemo(() => getSaleOrdersListCache(listCacheKey), [listCacheKey]);
   const initialMetricsCache = useMemo(() => getSaleMetricsCache(metricsCacheKey), [metricsCacheKey]);
@@ -149,6 +152,23 @@ export function SaleProcessListPage() {
     500
   );
   const [planningConsignments, setPlanningConsignments] = useState<PlanningConsignmentColumn[]>([]);
+  const [salesPersons, setSalesPersons] = useState<SalesPersonOption[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    apiGet<SalesPersonOption[]>("/sales/sales-persons")
+      .then((res) => {
+        if (active && Array.isArray(res.data)) {
+          setSalesPersons(res.data);
+        }
+      })
+      .catch(() => {
+        // Fallback quietly
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -187,6 +207,7 @@ export function SaleProcessListPage() {
     try {
       const params = new URLSearchParams();
       if (selectedBuyerId) params.set("buyer_id", selectedBuyerId);
+      if (selectedSalesPersonId) params.set("sales_person_id", selectedSalesPersonId);
       if (selectedCurrency) params.set("currency", selectedCurrency);
       if (dateFrom) params.set("date_from", dateFrom);
       if (dateTo) params.set("date_to", dateTo);
@@ -199,12 +220,16 @@ export function SaleProcessListPage() {
     } catch {
       // Non-critical, fallback quietly
     }
-  }, [metricsCacheKey, selectedBuyerId, selectedCurrency, dateFrom, dateTo]);
+  }, [metricsCacheKey, selectedBuyerId, selectedSalesPersonId, selectedCurrency, dateFrom, dateTo]);
 
   // Fetch Sale Orders
   const fetchOrders = useCallback(async () => {
     const cached = getSaleOrdersListCache(listCacheKey);
-    if (!cached) {
+    if (cached) {
+      setOrders(cached.items);
+      setTotal(cached.total);
+      setLoading(false);
+    } else {
       setLoading(true);
     }
     try {
@@ -215,6 +240,7 @@ export function SaleProcessListPage() {
       if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       if (activeTab && activeTab !== "all") params.set("status", activeTab);
       if (selectedBuyerId) params.set("buyer_id", selectedBuyerId);
+      if (selectedSalesPersonId) params.set("sales_person_id", selectedSalesPersonId);
       if (selectedConsignment) params.set("consignment_code", selectedConsignment);
       if (selectedCurrency) params.set("currency", selectedCurrency);
       if (dateFrom) params.set("date_from", dateFrom);
@@ -240,7 +266,7 @@ export function SaleProcessListPage() {
     } finally {
       setLoading(false);
     }
-  }, [listCacheKey, page, pageSize, debouncedSearch, activeTab, selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo, toast]);
+  }, [listCacheKey, page, pageSize, debouncedSearch, activeTab, selectedBuyerId, selectedSalesPersonId, selectedConsignment, selectedCurrency, dateFrom, dateTo, toast]);
 
   useEffect(() => {
     fetchOrders();
@@ -283,6 +309,7 @@ export function SaleProcessListPage() {
       if (search.trim()) params.set("search", search.trim());
       if (activeTab && activeTab !== "all") params.set("status", activeTab);
       if (selectedBuyerId) params.set("buyer_id", selectedBuyerId);
+      if (selectedSalesPersonId) params.set("sales_person_id", selectedSalesPersonId);
       if (selectedConsignment) params.set("consignment_code", selectedConsignment);
       if (selectedCurrency) params.set("currency", selectedCurrency);
       if (dateFrom) params.set("date_from", dateFrom);
@@ -411,12 +438,13 @@ export function SaleProcessListPage() {
   const activeFiltersCount = useMemo(() => {
     let cnt = 0;
     if (selectedBuyerId) cnt++;
+    if (selectedSalesPersonId) cnt++;
     if (selectedConsignment) cnt++;
     if (selectedCurrency) cnt++;
     if (dateFrom) cnt++;
     if (dateTo) cnt++;
     return cnt;
-  }, [selectedBuyerId, selectedConsignment, selectedCurrency, dateFrom, dateTo]);
+  }, [selectedBuyerId, selectedSalesPersonId, selectedConsignment, selectedCurrency, dateFrom, dateTo]);
 
   // Tab definitions
   const tabs = [
@@ -680,6 +708,7 @@ export function SaleProcessListPage() {
                 }}
                 onClick={() => {
                   setSelectedBuyerId("");
+                  setSelectedSalesPersonId("");
                   setSelectedConsignment("");
                   setSelectedCurrency("");
                   setDateFrom("");
@@ -725,6 +754,36 @@ export function SaleProcessListPage() {
                   {buyerLookup.items?.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.company_name || b.name}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+
+              {/* Sales Person Filter */}
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                  Sales Person
+                </label>
+                <SelectField
+                  value={selectedSalesPersonId}
+                  onChange={(val) => {
+                    setSelectedSalesPersonId(val);
+                    setPage(1);
+                  }}
+                  triggerStyle={{
+                    height: "38px",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "13px",
+                    background: "#ffffff",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <option value="">All Sales Persons</option>
+                  {salesPersons.map((sp) => (
+                    <option key={sp.id} value={sp.id}>
+                      {sp.full_name}
                     </option>
                   ))}
                 </SelectField>
@@ -1042,6 +1101,20 @@ export function SaleProcessListPage() {
                       zIndex: 10,
                       background: "#f8fafc",
                       padding: "10px 12px",
+                      whiteSpace: "nowrap",
+                      borderBottom: "2px solid #cbd5e1",
+                      boxShadow: "0 2px 3px rgba(0,0,0,0.06)",
+                    }}
+                  >
+                    Sales Person
+                  </th>
+                  <th
+                    style={{
+                      position: "sticky",
+                      top: 0,
+                      zIndex: 10,
+                      background: "#f8fafc",
+                      padding: "10px 12px",
                       textAlign: "right",
                       whiteSpace: "nowrap",
                       borderBottom: "2px solid #cbd5e1",
@@ -1113,10 +1186,10 @@ export function SaleProcessListPage() {
               </thead>
               <tbody>
                 {loading ? (
-                  <TableSkeletonRows colCount={10} rowCount={8} cellPadding="10px 12px" />
+                  <TableSkeletonRows colCount={11} rowCount={8} cellPadding="10px 12px" />
                 ) : orders.length === 0 ? (
                   <tr>
-                    <td colSpan={10} style={{ textAlign: "center", padding: "50px", color: "#94a3b8" }}>
+                    <td colSpan={11} style={{ textAlign: "center", padding: "50px", color: "#94a3b8" }}>
                       <div style={{ fontSize: "28px", marginBottom: "8px" }}>📦</div>
                       <div style={{ fontWeight: 600, fontSize: "14px", color: "#475569" }}>No sale process orders found</div>
                       <div style={{ fontSize: "12px", marginTop: "4px" }}>
@@ -1193,6 +1266,11 @@ export function SaleProcessListPage() {
                           </div>
                         )}
                       </td>
+                      <td style={{ padding: "10px 12px", whiteSpace: "nowrap", borderBottom: "1px solid #f1f5f9" }}>
+                        <span style={{ fontWeight: 600, color: "#334155", fontSize: "12.5px" }}>
+                          {order.sales_person_name || order.created_by_name || "Admin"}
+                        </span>
+                      </td>
                       <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap", borderBottom: "1px solid #f1f5f9" }}>
                         <span style={{ fontWeight: 600, color: "#0f172a" }}>
                           {Number(order.total_quantity).toLocaleString()} pcs
@@ -1237,7 +1315,7 @@ export function SaleProcessListPage() {
                             </a>
                           </div>
                         ) : (order.status === "confirmed" || order.status === "sales_confirmed" || order.status === "admin_approved") ? (
-                          <Can permission="sale_process.update">
+                          <Can permission="sale_process.approve">
                             <div style={{ marginTop: "4px" }}>
                               <button
                                 type="button"

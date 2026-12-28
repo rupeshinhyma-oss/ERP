@@ -93,11 +93,21 @@ export interface SaleOrder {
   stock_movement_id?: string | null;
   stock_movement_number?: string | null;
 
+  sales_person_id?: string | null;
+  sales_person_name?: string | null;
+
   created_by_name?: string | null;
   created_at: string;
   updated_at: string;
 
   items?: SaleOrderItem[];
+}
+
+export interface SalesPersonOption {
+  id: string;
+  full_name: string;
+  username?: string | null;
+  email?: string | null;
 }
 
 export interface MetricItem {

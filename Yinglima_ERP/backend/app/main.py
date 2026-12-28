@@ -104,6 +104,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await _schema_conn.execute(
                     text("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_data TEXT;")
                 )
+                await _schema_conn.execute(
+                    text(
+                        "ALTER TABLE sales_orders "
+                        "ADD COLUMN IF NOT EXISTS sales_person_id UUID REFERENCES users(id) ON DELETE SET NULL;"
+                    )
+                )
+                await _schema_conn.execute(
+                    text("ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS sales_person_name VARCHAR(150);")
+                )
+                await _schema_conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_sales_orders_sales_person_id "
+                        "ON sales_orders (sales_person_id);"
+                    )
+                )
         except Exception:
             logger.warning("Startup logo_data column check skipped or deferred.", exc_info=True)
 
@@ -136,6 +151,39 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             from scripts.seed import seed_with_session as _run_bootstrap_seed
 
             await _run_bootstrap_seed(_bootstrap_session)
+            # Backfill legacy Sale Process orders with no sales_person to Admin
+            try:
+                from sqlalchemy import text as _sa_text
+
+                admin_row = (
+                    await _bootstrap_session.execute(
+                        _sa_text(
+                            "SELECT id, COALESCE(NULLIF(TRIM(display_name), ''), NULLIF(TRIM(username), ''), 'Admin') "
+                            "FROM users "
+                            "WHERE deleted_at IS NULL AND (LOWER(username) = 'admin' OR LOWER(display_name) = 'admin') "
+                            "ORDER BY created_at ASC LIMIT 1"
+                        )
+                    )
+                ).first()
+                if admin_row:
+                    await _bootstrap_session.execute(
+                        _sa_text(
+                            "UPDATE sales_orders "
+                            "SET sales_person_id = :aid, sales_person_name = :aname "
+                            "WHERE sales_person_id IS NULL OR sales_person_name IS NULL OR TRIM(sales_person_name) = ''"
+                        ),
+                        {"aid": admin_row[0], "aname": admin_row[1]},
+                    )
+                else:
+                    await _bootstrap_session.execute(
+                        _sa_text(
+                            "UPDATE sales_orders "
+                            "SET sales_person_name = 'Admin' "
+                            "WHERE sales_person_name IS NULL OR TRIM(sales_person_name) = ''"
+                        )
+                    )
+            except Exception:
+                logger.warning("Sales orders sales_person Admin backfill skipped.", exc_info=True)
             await _bootstrap_session.commit()
     except Exception:
         # Fail-open on purpose: if this check itself can't run for any

@@ -13,8 +13,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
+import { SelectField } from "@/components/fields";
 import { DetailSkeleton, InlineTextSkeleton } from "@/components/Skeleton";
 import { apiGet, apiPatch, apiPost, errorMessage } from "@/lib/api";
+import { useAuth } from "@/lib/hooks";
 import { useLookup } from "@/lib/lookups";
 import { useToast } from "@/lib/toast";
 import type {
@@ -24,6 +26,7 @@ import type {
   ProductCostingInfo,
   SaleOrder,
   SaleOrderItem,
+  SalesPersonOption,
 } from "@/types/saleProcess";
 import type { PlanningSheet } from "@/types/planning";
 import {
@@ -38,6 +41,7 @@ import { getCachedBrandName } from "@/lib/brand";
 export function SaleProcessFormPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { profile } = useAuth();
   const { id } = useParams<{ id: string }>();
   const isEdit = Boolean(id);
 
@@ -80,6 +84,14 @@ export function SaleProcessFormPage() {
   const [deliveryDate, setDeliveryDate] = useState("");
   const [currency, setCurrency] = useState("RMB");
   const [status, setStatus] = useState("pending");
+
+  // Sales Person (Active Yinglima employees; defaults to logged-in user on Create)
+  const [salesPersons, setSalesPersons] = useState<SalesPersonOption[]>([]);
+  const [salesPersonId, setSalesPersonId] = useState<string>(() => (!isEdit && profile?.id ? profile.id : ""));
+  const [salesPersonName, setSalesPersonName] = useState<string>(() =>
+    !isEdit && profile ? (profile.full_name || profile.username || "") : ""
+  );
+  const userTouchedSalesPersonRef = useRef(false);
 
   // Logistics
   const [containerNo, setContainerNo] = useState("");
@@ -213,6 +225,8 @@ export function SaleProcessFormPage() {
     setDeliveryDate(o.delivery_date || "");
     setCurrency(o.currency || "RMB");
     setStatus(o.status || "pending");
+    setSalesPersonId(o.sales_person_id || "");
+    setSalesPersonName(o.sales_person_name || o.created_by_name || "Admin");
     setContainerNo(o.container_no || "");
     setBlNo(o.bl_no || "");
     setLrNo(o.lr_no || "");
@@ -271,6 +285,32 @@ export function SaleProcessFormPage() {
       mounted = false;
     };
   }, [id, isEdit, toast]);
+
+  // Fetch active Yinglima employees for Sales Person dropdown
+  useEffect(() => {
+    let mounted = true;
+    apiGet<SalesPersonOption[]>("/sales/sales-persons")
+      .then((res) => {
+        if (mounted && Array.isArray(res.data)) {
+          setSalesPersons(res.data);
+        }
+      })
+      .catch(() => {
+        // Fallback quietly
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Default Sales Person to logged-in user on Create if not yet chosen
+  useEffect(() => {
+    if (isEdit || userTouchedSalesPersonRef.current) return;
+    if (!salesPersonId && profile?.id) {
+      setSalesPersonId(profile.id);
+      setSalesPersonName(profile.full_name || profile.username || "Admin");
+    }
+  }, [isEdit, profile, salesPersonId]);
 
   // Fetch ALL planning sheets across the ERP
   useEffect(() => {
@@ -608,7 +648,7 @@ export function SaleProcessFormPage() {
 
         const mappedItems: SaleOrderItem[] = (data.items || []).map((it: ExtractedConsignmentItem) => {
           const qty = Number(it.quantity) || 0;
-          const taxPct = Number(it.vat_rate) || 13.0;
+          const taxPct = it.vat_rate != null ? Number(it.vat_rate) : 0.0;
           const cfrUsd = Number(it.cfr_price_usd) || 0;
           const rmbWithVat = Number(it.unit_price_rmb_with_vat) || 0;
           const rmbExVat =
@@ -871,7 +911,7 @@ export function SaleProcessFormPage() {
 
       return prev.map((it) => {
         const qty = Number(it.quantity) || 0;
-        const vatPct = Number(it.tax_percent) || 13.0;
+        const vatPct = it.tax_percent != null ? Number(it.tax_percent) : 0.0;
         const rmbWithVat = Number(it.unit_price_rmb_with_vat) || 0;
         const rmbExVat =
           rmbWithVat > 0
@@ -932,7 +972,16 @@ export function SaleProcessFormPage() {
         const fobUsd = usdExchangeRate > 0 ? Math.round((priceWithProfit / usdExchangeRate) * 10000) / 10000 : 0;
 
         let lineCbm = Number(target.total_cbm) || 0;
-        if (field !== "total_cbm") {
+        if (field === "quantity") {
+          const prevQty = Number(next[index].quantity) || 0;
+          const prevCbm = Number(next[index].total_cbm) || 0;
+          const cbmUnit = Number(target.cbm_per_unit) || 0;
+          if (prevQty > 0 && prevCbm > 0) {
+            lineCbm = Math.round(((prevCbm / prevQty) * qty) * 10000) / 10000;
+          } else {
+            lineCbm = Math.round(cbmUnit * qty * 10000) / 10000;
+          }
+        } else if (field !== "total_cbm") {
           const cbmUnit = Number(target.cbm_per_unit) || 0;
           lineCbm = target.total_cbm && target.total_cbm > 0 ? target.total_cbm : Math.round(cbmUnit * qty * 10000) / 10000;
         } else {
@@ -1083,6 +1132,10 @@ export function SaleProcessFormPage() {
       toast("Please select an Entity (Buyer or Organization).", "error");
       return;
     }
+    if (!salesPersonId && !salesPersonName.trim()) {
+      toast("Please select a Sales Person.", "error");
+      return;
+    }
     if (items.length === 0) {
       toast("Please add at least one line item or load a consignment.", "error");
       return;
@@ -1145,6 +1198,8 @@ export function SaleProcessFormPage() {
         etd_origin_date: etdOriginDate || null,
         eta_port_date: etaPortDate || null,
         remarks: remarks || null,
+        sales_person_id: salesPersonId || null,
+        sales_person_name: salesPersonName || null,
         ocean_freight_usd: oceanFreightUsd,
         local_charges_coc_usd: localChargesCocUsd,
         usd_exchange_rate: usdExchangeRate,
@@ -2052,6 +2107,44 @@ export function SaleProcessFormPage() {
                   <option value="RMB">RMB (¥ - Chinese Yuan)</option>
                   <option value="USD">USD ($ - US Dollar)</option>
                 </select>
+      </div>
+
+              {/* Sales Person (Required, defaults to logged-in employee) */}
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  Sales Person <span style={{ color: "#ef4444" }}>*</span>
+                </label>
+                <SelectField
+                  value={salesPersonId}
+                  onChange={(val) => {
+                    userTouchedSalesPersonRef.current = true;
+                    setSalesPersonId(val);
+                    const matched = salesPersons.find((sp) => sp.id === val);
+                    setSalesPersonName(matched ? matched.full_name : "");
+                  }}
+                  triggerStyle={{
+                    height: "36px",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "13px",
+                    background: "#ffffff",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <option value="">Select Sales Person</option>
+                  {salesPersonId &&
+                    !salesPersons.some((sp) => sp.id === salesPersonId) && (
+                      <option value={salesPersonId}>
+                        {salesPersonName || "Admin"}
+                      </option>
+                    )}
+                  {salesPersons.map((sp) => (
+                    <option key={sp.id} value={sp.id}>
+                      {sp.full_name}
+                    </option>
+                  ))}
+                </SelectField>
       </div>
             </div>
           </div>

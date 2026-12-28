@@ -58,6 +58,7 @@ async def get_sales_metrics(
     request: Request,
     organization_id: uuid.UUID | None = Query(default=None),
     buyer_id: uuid.UUID | None = Query(default=None),
+    sales_person_id: uuid.UUID | None = Query(default=None),
     currency: str | None = Query(default=None),
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
@@ -68,11 +69,23 @@ async def get_sales_metrics(
     metrics = await service.repo.get_metrics(
         organization_id=organization_id,
         buyer_id=buyer_id,
+        sales_person_id=sales_person_id,
         currency=currency,
         date_from=date_from,
         date_to=date_to,
     )
     return build_success_response(data=metrics.model_dump(), request_id=req_id)
+
+
+@router.get("/sales-persons", summary="List active Yinglima employees for Sales Person selector")
+async def list_sales_persons(
+    request: Request,
+    service: SaleService = Depends(get_sale_service),
+    current_user: CurrentUser = Depends(require_permission("sale_process.view")),
+) -> dict:
+    req_id = getattr(request.state, "request_id", "-")
+    data = await service.list_sales_persons()
+    return build_success_response(data=data, request_id=req_id)
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +146,7 @@ async def list_sale_orders(
     organization_id: uuid.UUID | None = Query(default=None),
     buyer_id: uuid.UUID | None = Query(default=None),
     buyer_branch_id: str | None = Query(default=None),
+    sales_person_id: uuid.UUID | None = Query(default=None),
     consignment_code: str | None = Query(default=None),
     status: str | None = Query(default=None),
     currency: str | None = Query(default=None),
@@ -148,6 +162,7 @@ async def list_sale_orders(
         organization_id=organization_id,
         buyer_id=buyer_id,
         buyer_branch_id=buyer_branch_id,
+        sales_person_id=sales_person_id,
         consignment_code=consignment_code,
         status=status,
         currency=currency,
@@ -183,11 +198,18 @@ async def get_product_costing_info(
     product_id: uuid.UUID,
     request: Request,
     quantity: float = Query(default=1.0, ge=0.01),
+    usd_rate: float = Query(default=6.70, gt=0),
+    profit_percent: float = Query(default=3.0, ge=0),
     service: SaleService = Depends(get_sale_service),
     current_user: CurrentUser = Depends(require_permission("sale_process.view")),
 ) -> dict:
     req_id = getattr(request.state, "request_id", "-") if request else "-"
-    data = await service.get_product_costing_info(product_id, quantity)
+    data = await service.get_product_costing_info(
+        product_id,
+        quantity,
+        usd_rate=usd_rate,
+        profit_percent=profit_percent,
+    )
     return build_success_response(data=data, request_id=req_id)
 
 
@@ -324,6 +346,7 @@ async def export_sale_orders(
     organization_id: uuid.UUID | None = Query(default=None),
     buyer_id: uuid.UUID | None = Query(default=None),
     buyer_branch_id: str | None = Query(default=None),
+    sales_person_id: uuid.UUID | None = Query(default=None),
     consignment_code: str | None = Query(default=None),
     status: str | None = Query(default=None),
     currency: str | None = Query(default=None),
@@ -337,6 +360,7 @@ async def export_sale_orders(
         organization_id=organization_id,
         buyer_id=buyer_id,
         buyer_branch_id=buyer_branch_id,
+        sales_person_id=sales_person_id,
         consignment_code=consignment_code,
         status=status,
         currency=currency,

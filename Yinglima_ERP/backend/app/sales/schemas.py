@@ -117,6 +117,9 @@ class SaleOrderCreate(BaseModel):
 
     remarks: str | None = None
 
+    sales_person_id: uuid.UUID | None = None
+    sales_person_name: str | None = None
+
     items: list[SaleOrderItemCreate] = Field(..., min_length=1)
 
 
@@ -145,15 +148,18 @@ class SaleOrderUpdate(BaseModel):
     eta_port_date: date | None = None
 
     # Costing, Freight & Currency Engine
-    ocean_freight_usd: float | None = None
-    local_charges_coc_usd: float | None = None
-    usd_exchange_rate: float | None = None
-    profit_percent: float | None = None
-    total_container_cbm: float | None = None
+    ocean_freight_usd: float | None = Field(default=None, ge=0)
+    local_charges_coc_usd: float | None = Field(default=None, ge=0)
+    usd_exchange_rate: float | None = Field(default=None, gt=0)
+    profit_percent: float | None = Field(default=None, ge=0)
+    total_container_cbm: float | None = Field(default=None, ge=0)
 
     remarks: str | None = None
 
-    items: list[SaleOrderItemCreate] | None = None
+    sales_person_id: uuid.UUID | None = None
+    sales_person_name: str | None = None
+
+    items: list[SaleOrderItemCreate] | None = Field(default=None, min_length=1)
 
 
 class SaleOrderStatusUpdate(BaseModel):
@@ -213,6 +219,9 @@ class SaleOrderResponse(BaseModel):
     stock_movement_id: uuid.UUID | None = None
     stock_movement_number: str | None = None
 
+    sales_person_id: uuid.UUID | None = None
+    sales_person_name: str | None = None
+
     created_by_name: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -235,6 +244,7 @@ class SaleOrderDispatchItem(BaseModel):
     product_name: str
     product_code: str | None = None
     quantity: float = Field(..., gt=0)
+    unit_rate: float = Field(default=0.0, ge=0)
     remarks: str | None = None
 
 
