@@ -280,7 +280,11 @@ async def test_effective_permissions_role_and_user_overrides():
         ("task.assign", False),
     ]
 
-    mock_session.execute.side_effect = [res_admin, res_roles, res_overrides]
+    # 4. Active role names (queried by RoleRepository.get_permission_codes_for_user to check read-only roles)
+    res_role_names = MagicMock()
+    res_role_names.scalars.return_value.all.return_value = ["employee"]
+
+    mock_session.execute.side_effect = [res_admin, res_roles, res_overrides, res_role_names]
     effective = await repo.get_permission_codes_for_user(user_id)
 
     assert "task.view" in effective

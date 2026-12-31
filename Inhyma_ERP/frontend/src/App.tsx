@@ -90,6 +90,7 @@ import { ExpensesPage } from "@/pages/hrms/ExpensesPage";
 import { SiteVisitPage } from "@/pages/hrms/SiteVisitPage";
 import { PayrollPage } from "@/pages/hrms/PayrollPage";
 import { SetupPage } from "@/pages/hrms/SetupPage";
+import { BiometricSimulatorPage } from "@/pages/hrms/BiometricSimulatorPage";
 import { AssetPage } from "@/pages/hrms/AssetPage";
 import { PipelineSetupPage } from "@/pages/crm/PipelineSetupPage";
 import { SalespersonDistributionPage } from "@/pages/crm/SalespersonDistributionPage";
@@ -414,6 +415,7 @@ export function App() {
           <Route path="/hrms/site-visits" element={<Navigate to="/hrms/site-visit" replace />} />
           <Route path="/hrms/payroll" element={<HrmsRouteGuard permission="hrms.payroll"><PayrollPage /></HrmsRouteGuard>} />
           <Route path="/hrms/setup" element={<HrmsRouteGuard permission="hrms.setup"><SetupPage /></HrmsRouteGuard>} />
+          <Route path="/hrms/biometric-simulator" element={<HrmsRouteGuard anyPermissions={["hrms.setup", "hrms.setup.manage", "hrms.attendance.configure", "hrms.manage"]}><BiometricSimulatorPage /></HrmsRouteGuard>} />
 
           <Route path="/masters/company-list" element={<HrmsRouteGuard anyPermissions={["organizationlist.view", "organizationlist.manage"]}><CompanyListPage /></HrmsRouteGuard>} />
           <Route path="/masters/countries" element={<HrmsRouteGuard anyPermissions={["country.view", "country.manage"]}><CountriesPage /></HrmsRouteGuard>} />

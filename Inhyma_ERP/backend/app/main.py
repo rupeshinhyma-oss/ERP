@@ -148,6 +148,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             HrmsSiteVisit,
             HrmsLiveTrackingSession,
             HrmsTrackingPoint,
+            HrmsBiometricDevice,
+            HrmsEmployeeBiometricEnrollment,
+            HrmsAttendancePunchLog,
+            HrmsAttendanceExemption,
         )
         from app.users.models import User
         from app.sales.models import DiscountPayment
@@ -184,6 +188,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             ("hrms_expenses", "reimbursed_by", "ALTER TABLE hrms_expenses ADD COLUMN IF NOT EXISTS reimbursed_by UUID REFERENCES users(id) ON DELETE SET NULL;"),
             ("hrms_expenses", "reimbursement_notes", "ALTER TABLE hrms_expenses ADD COLUMN IF NOT EXISTS reimbursement_notes TEXT;"),
             ("hrms_expenses", "receipt_filename", "ALTER TABLE hrms_expenses ADD COLUMN IF NOT EXISTS receipt_filename VARCHAR(255);"),
+            ("hrms_attendance_policies", "attendance_mode", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS attendance_mode VARCHAR(50) DEFAULT 'BIOMETRIC_OR_GEOFENCE';"),
+            ("hrms_attendance_policies", "allow_mobile_biometric_punch", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS allow_mobile_biometric_punch BOOLEAN DEFAULT false;"),
+            ("hrms_attendance_policies", "door_debounce_seconds", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS door_debounce_seconds INTEGER DEFAULT 60;"),
+            ("hrms_attendance_policies", "pairing_rule", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS pairing_rule VARCHAR(50) DEFAULT 'FIRST_IN_LAST_OUT';"),
+            ("hrms_attendance_policies", "enable_overtime", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS enable_overtime BOOLEAN DEFAULT false;"),
+            ("hrms_attendance_policies", "overtime_after_minutes", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS overtime_after_minutes INTEGER DEFAULT 30;"),
+            ("hrms_attendance_policies", "overtime_multiplier", "ALTER TABLE hrms_attendance_policies ADD COLUMN IF NOT EXISTS overtime_multiplier FLOAT DEFAULT 1.5;"),
+            ("hrms_attendance", "overtime_minutes", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS overtime_minutes INTEGER DEFAULT 0;"),
+            ("hrms_attendance", "punch_in_source", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS punch_in_source VARCHAR(50);"),
+            ("hrms_attendance", "punch_out_source", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS punch_out_source VARCHAR(50);"),
+            ("hrms_attendance", "punch_in_device_id", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS punch_in_device_id UUID REFERENCES hrms_biometric_devices(id) ON DELETE SET NULL;"),
+            ("hrms_attendance", "punch_out_device_id", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS punch_out_device_id UUID REFERENCES hrms_biometric_devices(id) ON DELETE SET NULL;"),
+            ("hrms_attendance", "total_inside_minutes", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS total_inside_minutes INTEGER DEFAULT 0;"),
+            ("hrms_attendance", "total_outside_minutes", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS total_outside_minutes INTEGER DEFAULT 0;"),
+            ("hrms_attendance", "punch_count", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS punch_count INTEGER DEFAULT 0;"),
+            ("hrms_attendance", "has_unpaired_punch", "ALTER TABLE hrms_attendance ADD COLUMN IF NOT EXISTS has_unpaired_punch BOOLEAN DEFAULT false;"),
             ("users", "has_login", "ALTER TABLE users ADD COLUMN IF NOT EXISTS has_login BOOLEAN DEFAULT false;"),
             ("technical_tasks", "task_number", "ALTER TABLE technical_tasks ADD COLUMN IF NOT EXISTS task_number INTEGER;"),
         ]
@@ -205,6 +225,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             HrmsSiteVisit.__table__,
             HrmsLiveTrackingSession.__table__,
             HrmsTrackingPoint.__table__,
+            HrmsBiometricDevice.__table__,
+            HrmsEmployeeBiometricEnrollment.__table__,
+            HrmsAttendancePunchLog.__table__,
+            HrmsAttendanceExemption.__table__,
             DiscountPayment.__table__,
             Supplier.__table__,
             SupplierContact.__table__,
@@ -251,10 +275,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if pending_ddls or missing_tables:
             async with engine.begin() as conn:
                 await conn.execute(text("SET LOCAL lock_timeout = '5s';"))
-                for ddl in pending_ddls:
-                    await conn.execute(text(ddl))
                 if missing_tables:
                     await conn.run_sync(Base.metadata.create_all, tables=missing_tables)
+                for ddl in pending_ddls:
+                    await conn.execute(text(ddl))
 
     try:
         await asyncio.wait_for(_run_startup_schema(), timeout=8.0)

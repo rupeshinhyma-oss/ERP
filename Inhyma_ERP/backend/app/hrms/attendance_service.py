@@ -38,7 +38,9 @@ from app.hrms.notifications import (
 )
 from app.hrms.models import (
     HrmsAttendance,
+    HrmsAttendanceExemption,
     HrmsAttendancePolicy,
+    HrmsAttendancePunchLog,
     HrmsAttendanceRegularization,
     HrmsEmployeeLeaveBalance,
     HrmsEmployeeLocation,
@@ -51,6 +53,9 @@ from app.hrms.models import (
 )
 from app.hrms.schemas import (
     AssignedOfficeRead,
+    AttendanceExemptionCreate,
+    AttendanceExemptionRead,
+    AttendanceExemptionUpdate,
     AttendancePolicyRead,
     AttendancePolicyUpdate,
     AttendanceRecordRead,
@@ -74,6 +79,22 @@ try:
     IST = ZoneInfo("Asia/Kolkata")
 except Exception:
     IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _opt_str(val: object) -> str | None:
+    return val if isinstance(val, str) else None
+
+
+def _opt_int(val: object, default: int = 0) -> int:
+    return val if isinstance(val, int) and not isinstance(val, bool) else default
+
+
+def _opt_uuid(val: object) -> uuid.UUID | None:
+    return val if isinstance(val, uuid.UUID) else None
+
+
+def _opt_bool(val: object, default: bool = False) -> bool:
+    return val if isinstance(val, bool) else default
 
 
 def to_ist(dt: datetime | None) -> datetime | None:
@@ -371,10 +392,140 @@ class HrmsAttendanceService:
             policy.flexible_shift = payload.flexible_shift
         if payload.grace_extension is not None:
             policy.grace_extension = payload.grace_extension
+        if payload.attendance_mode is not None:
+            policy.attendance_mode = payload.attendance_mode
+        if payload.allow_mobile_biometric_punch is not None:
+            policy.allow_mobile_biometric_punch = payload.allow_mobile_biometric_punch
+        if payload.door_debounce_seconds is not None:
+            policy.door_debounce_seconds = payload.door_debounce_seconds
+        if payload.pairing_rule is not None:
+            policy.pairing_rule = payload.pairing_rule
+        if payload.enable_overtime is not None:
+            policy.enable_overtime = payload.enable_overtime
+        if payload.overtime_after_minutes is not None:
+            policy.overtime_after_minutes = payload.overtime_after_minutes
+        if payload.overtime_multiplier is not None:
+            policy.overtime_multiplier = payload.overtime_multiplier
 
         await self.db.commit()
         await self.db.refresh(policy)
         return policy
+
+    # -----------------------------------------------------------------------
+    # Attendance Exemption CRUD
+    # -----------------------------------------------------------------------
+    def _to_exemption_read(self, ex: HrmsAttendanceExemption) -> AttendanceExemptionRead:
+        emp = ex.employee
+        return AttendanceExemptionRead(
+            id=ex.id,
+            employee_id=ex.employee_id,
+            employee_name=emp.full_name if emp else "Employee",
+            employee_code=emp.employee_code if emp else None,
+            reason=ex.reason,
+            notes=ex.notes,
+            exempt_from=ex.exempt_from,
+            exempt_to=ex.exempt_to,
+            is_active=ex.is_active,
+            created_at=ex.created_at,
+            updated_at=ex.updated_at,
+        )
+
+    async def get_active_exemption(self, employee_id: uuid.UUID) -> HrmsAttendanceExemption | None:
+        if not isinstance(self.db, AsyncSession):
+            return None
+        try:
+            res = await self.db.execute(
+                select(HrmsAttendanceExemption).where(
+                    HrmsAttendanceExemption.employee_id == employee_id,
+                    HrmsAttendanceExemption.deleted_at.is_(None),
+                    HrmsAttendanceExemption.is_active.is_(True),
+                )
+            )
+            return res.scalar_one_or_none()
+        except Exception:
+            return None
+
+    async def list_exemptions(self) -> list[AttendanceExemptionRead]:
+        res = await self.db.execute(
+            select(HrmsAttendanceExemption)
+            .where(HrmsAttendanceExemption.deleted_at.is_(None))
+            .order_by(HrmsAttendanceExemption.created_at.desc())
+        )
+        return [self._to_exemption_read(r) for r in res.scalars().all()]
+
+    async def create_exemption(
+        self, payload: AttendanceExemptionCreate, created_by: uuid.UUID
+    ) -> AttendanceExemptionRead:
+        emp = await self.db.get(User, payload.employee_id)
+        if not emp or emp.deleted_at is not None:
+            raise NotFoundException("Employee not found.")
+        if payload.exempt_from and payload.exempt_to and payload.exempt_from > payload.exempt_to:
+            raise BadRequestException("exempt_from cannot be after exempt_to.")
+
+        existing = (
+            await self.db.execute(
+                select(HrmsAttendanceExemption).where(
+                    HrmsAttendanceExemption.employee_id == payload.employee_id,
+                    HrmsAttendanceExemption.deleted_at.is_(None),
+                )
+            )
+        ).scalars().first()
+        if existing is not None:
+            existing.reason = payload.reason.strip()
+            existing.notes = payload.notes
+            existing.exempt_from = payload.exempt_from
+            existing.exempt_to = payload.exempt_to
+            existing.is_active = True
+            existing.version = (existing.version or 1) + 1
+            await self.db.commit()
+            await self.db.refresh(existing)
+            return self._to_exemption_read(existing)
+
+        ex = HrmsAttendanceExemption(
+            employee_id=payload.employee_id,
+            reason=payload.reason.strip(),
+            notes=payload.notes,
+            exempt_from=payload.exempt_from,
+            exempt_to=payload.exempt_to,
+            is_active=True,
+            created_by=created_by,
+        )
+        self.db.add(ex)
+        await self.db.commit()
+        await self.db.refresh(ex)
+        return self._to_exemption_read(ex)
+
+    async def update_exemption(
+        self, exemption_id: uuid.UUID, payload: AttendanceExemptionUpdate
+    ) -> AttendanceExemptionRead:
+        ex = await self.db.get(HrmsAttendanceExemption, exemption_id)
+        if not ex or ex.deleted_at is not None:
+            raise NotFoundException("Attendance exemption not found.")
+        if payload.reason is not None:
+            ex.reason = payload.reason.strip()
+        if "notes" in payload.model_fields_set:
+            ex.notes = payload.notes
+        if "exempt_from" in payload.model_fields_set:
+            ex.exempt_from = payload.exempt_from
+        if "exempt_to" in payload.model_fields_set:
+            ex.exempt_to = payload.exempt_to
+        if ex.exempt_from and ex.exempt_to and ex.exempt_from > ex.exempt_to:
+            raise BadRequestException("exempt_from cannot be after exempt_to.")
+        if payload.is_active is not None:
+            ex.is_active = payload.is_active
+        ex.version = (ex.version or 1) + 1
+        await self.db.commit()
+        await self.db.refresh(ex)
+        return self._to_exemption_read(ex)
+
+    async def delete_exemption(self, exemption_id: uuid.UUID) -> None:
+        ex = await self.db.get(HrmsAttendanceExemption, exemption_id)
+        if not ex or ex.deleted_at is not None:
+            raise NotFoundException("Attendance exemption not found.")
+        ex.deleted_at = datetime.now(timezone.utc)
+        ex.is_active = False
+        ex.version = (ex.version or 1) + 1
+        await self.db.commit()
 
     # -----------------------------------------------------------------------
     # Assigned Office Resolution
@@ -552,6 +703,14 @@ class HrmsAttendanceService:
             punch_out_distance=rec.punch_out_distance,
             punch_in_accuracy_meters=rec.punch_in_accuracy_meters,
             punch_out_accuracy_meters=rec.punch_out_accuracy_meters,
+            punch_in_source=_opt_str(getattr(rec, "punch_in_source", None)),
+            punch_out_source=_opt_str(getattr(rec, "punch_out_source", None)),
+            punch_in_device_id=_opt_uuid(getattr(rec, "punch_in_device_id", None)),
+            punch_out_device_id=_opt_uuid(getattr(rec, "punch_out_device_id", None)),
+            total_inside_minutes=_opt_int(getattr(rec, "total_inside_minutes", 0)),
+            total_outside_minutes=_opt_int(getattr(rec, "total_outside_minutes", 0)),
+            punch_count=_opt_int(getattr(rec, "punch_count", 0)),
+            has_unpaired_punch=_opt_bool(getattr(rec, "has_unpaired_punch", False)),
             is_irregular=rec.is_irregular,
             regularization_status=rec.regularization_status,
             regularization_reason=rec.regularization_reason,
@@ -565,7 +724,9 @@ class HrmsAttendanceService:
             updated_at=rec.updated_at,
         )
 
-    async def get_today_session_state(self, user_id: uuid.UUID) -> TodayAttendanceRead:
+    async def get_today_session_state(
+        self, user_id: uuid.UUID, can_view_overtime: bool = False
+    ) -> TodayAttendanceRead:
         today = datetime.now(IST).date()
         primary_office, permitted_locations = await self.get_permitted_locations(user_id)
         office = primary_office
@@ -590,14 +751,49 @@ class HrmsAttendanceService:
         ]
 
         rec = await self.get_today_attendance(user_id, today)
+        att_mode = "BIOMETRIC_OR_GEOFENCE"
+        allow_mobile_fp = False
+        today_logs_data: list[dict] = []
+        today_sessions_data: list[dict] = []
+        try:
+            pol_res = await self.db.execute(select(HrmsAttendancePolicy).limit(1))
+            pol = pol_res.scalar_one_or_none()
+            if pol is not None:
+                att_mode = getattr(pol, "attendance_mode", "BIOMETRIC_OR_GEOFENCE") or "BIOMETRIC_OR_GEOFENCE"
+                allow_mobile_fp = bool(getattr(pol, "allow_mobile_biometric_punch", False))
+        except Exception:
+            pass
+
+        can_mobile_fp = bool(allow_mobile_fp and att_mode != "GEOFENCE_ONLY")
+        from app.hrms.biometric_service import is_date_exempt
+
+        exempt_row = await self.get_active_exemption(user_id)
+        is_exempt_today = is_date_exempt(exempt_row, today)
+        if isinstance(self.db, AsyncSession):
+            try:
+                from app.hrms.biometric_service import HrmsBiometricService
+
+                timeline = await HrmsBiometricService(self.db).get_employee_day_timeline(user_id, today)
+                today_logs_data = [l.model_dump(mode="json") for l in timeline.logs]
+                today_sessions_data = [s.model_dump(mode="json") for s in timeline.sessions]
+            except Exception:
+                today_logs_data = []
+                today_sessions_data = []
+
         if rec:
-            status = "IN_PROGRESS" if (rec.punch_in and not rec.punch_out) else rec.status
+            is_currently_in = (
+                bool(today_sessions_data[-1].get("is_open"))
+                if today_sessions_data
+                else bool(rec.punch_in and not rec.punch_out)
+            )
+            status = "IN_PROGRESS" if (is_currently_in or (rec.punch_in and not rec.punch_out)) else rec.status
             return TodayAttendanceRead(
                 id=rec.id,
                 employee_id=rec.employee_id,
                 attendance_date=rec.attendance_date,
                 punched_in=bool(rec.punch_in),
                 punched_out=bool(rec.punch_out),
+                is_currently_in=is_currently_in,
                 status=status,
                 punch_in=rec.punch_in,
                 punch_out=rec.punch_out,
@@ -609,6 +805,20 @@ class HrmsAttendanceService:
                 office_name=rec.office_name or office.name,
                 assigned_office=office_read,
                 permitted_offices=permitted_reads,
+                attendance_mode=att_mode,
+                allow_mobile_biometric_punch=allow_mobile_fp,
+                can_mobile_biometric_punch=can_mobile_fp,
+                punch_in_source=rec.punch_in_source,
+                punch_out_source=rec.punch_out_source,
+                total_inside_minutes=rec.total_inside_minutes or 0,
+                total_outside_minutes=rec.total_outside_minutes or 0,
+                punch_count=rec.punch_count or 0,
+                has_unpaired_punch=rec.has_unpaired_punch,
+                overtime_minutes=(_opt_int(getattr(rec, "overtime_minutes", 0)) if can_view_overtime else 0),
+                can_view_overtime=can_view_overtime,
+                is_exempt=is_exempt_today,
+                today_logs=today_logs_data,
+                today_sessions=today_sessions_data,
                 is_irregular=rec.is_irregular,
                 regularization_status=rec.regularization_status,
                 can_regularize=rec.can_regularize,
@@ -631,6 +841,13 @@ class HrmsAttendanceService:
             office_name=office.name,
             assigned_office=office_read,
             permitted_offices=permitted_reads,
+            attendance_mode=att_mode,
+            allow_mobile_biometric_punch=allow_mobile_fp,
+            can_mobile_biometric_punch=can_mobile_fp,
+            can_view_overtime=can_view_overtime,
+            is_exempt=is_exempt_today,
+            today_logs=today_logs_data,
+            today_sessions=today_sessions_data,
             is_irregular=False,
             regularization_status="NONE",
             can_regularize=False,
@@ -647,6 +864,10 @@ class HrmsAttendanceService:
         server_now: datetime | None = None,
     ) -> AttendanceRecordRead:
         policy = await self.get_policy()
+        if getattr(policy, "attendance_mode", "BIOMETRIC_OR_GEOFENCE") == "BIOMETRIC_ONLY":
+            raise BadRequestException(
+                "Geofence punch is disabled by attendance policy. Please punch in using a biometric machine."
+            )
         primary_office, permitted_offices = await self.get_permitted_locations(user_id)
 
         # 1. Authoritative server timestamp & local date (ignore untrusted client timestamp)
@@ -703,7 +924,7 @@ class HrmsAttendanceService:
             if bind is not None and bind.dialect.name == "postgresql":
                 await self.db.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"hrms_punch_in:{user_id}:{today.isoformat()}"},
+                    {"lock_key": f"hrms_punch:{user_id}:{today.isoformat()}"},
                 )
 
         # Duplicate punch check
@@ -775,6 +996,24 @@ class HrmsAttendanceService:
         record = res.scalar_one_or_none()
 
         acc_val = round(payload.accuracy, 2) if payload.accuracy is not None else None
+        punch_log = HrmsAttendancePunchLog(
+            employee_id=user_id,
+            attendance_date=today,
+            event_time=now_utc,
+            received_at=now_utc,
+            direction="IN",
+            resolved_direction="IN",
+            source="GEOFENCE",
+            verification_method="GPS",
+            access_result="GRANTED",
+            location_id=office.id,
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy_meters=acc_val,
+            distance_meters=round(distance, 1),
+        )
+        self.db.add(punch_log)
+
         if record:
             record.punch_in = local_dt
             record.status = status
@@ -786,6 +1025,8 @@ class HrmsAttendanceService:
             record.longitude = payload.longitude
             record.punch_in_distance = round(distance, 1)
             record.punch_in_accuracy_meters = acc_val
+            record.punch_in_source = "GEOFENCE"
+            record.punch_count = _opt_int(getattr(record, "punch_count", 0)) + 1
             record.is_irregular = is_irregular
         else:
             record = HrmsAttendance(
@@ -801,6 +1042,8 @@ class HrmsAttendanceService:
                 longitude=payload.longitude,
                 punch_in_distance=round(distance, 1),
                 punch_in_accuracy_meters=acc_val,
+                punch_in_source="GEOFENCE",
+                punch_count=1,
                 is_irregular=is_irregular,
                 regularization_status="NONE",
             )
@@ -840,6 +1083,8 @@ class HrmsAttendanceService:
             punch_out_distance=None,
             punch_in_accuracy_meters=record.punch_in_accuracy_meters,
             punch_out_accuracy_meters=None,
+            punch_in_source=_opt_str(getattr(record, "punch_in_source", "GEOFENCE")) or "GEOFENCE",
+            punch_count=_opt_int(getattr(record, "punch_count", 1), default=1),
             is_irregular=record.is_irregular,
             regularization_status="NONE",
             can_regularize=self._can_regularize_record(record),
@@ -861,6 +1106,10 @@ class HrmsAttendanceService:
         server_now: datetime | None = None,
     ) -> AttendanceRecordRead:
         policy = await self.get_policy()
+        if getattr(policy, "attendance_mode", "BIOMETRIC_OR_GEOFENCE") == "BIOMETRIC_ONLY":
+            raise BadRequestException(
+                "Geofence punch is disabled by attendance policy. Please punch in using a biometric machine."
+            )
         primary_office, permitted_offices = await self.get_permitted_locations(user_id)
 
         # 1. Authoritative server timestamp & local date (ignore untrusted client timestamp)
@@ -888,6 +1137,15 @@ class HrmsAttendanceService:
 
         # Validate GPS freshness
         validate_gps_freshness(payload.gps_timestamp, server_now_utc=now_utc)
+
+        # Serialize concurrent punch-out on PostgreSQL with the same lock as punch-in / biometric
+        if isinstance(self.db, AsyncSession):
+            bind = self.db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                await self.db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": f"hrms_punch:{user_id}:{today.isoformat()}"},
+                )
 
         # 1. Fetch active punch in
         res = await self.db.execute(
@@ -969,9 +1227,59 @@ class HrmsAttendanceService:
             record.early_exit_minutes = 0
 
         out_acc_val = round(payload.accuracy, 2) if payload.accuracy is not None else None
+        from app.hrms.biometric_service import calculate_overtime_minutes, is_date_exempt, parse_weekly_off_days
+
+        exempt_row = await self.get_active_exemption(user_id)
+        if is_date_exempt(exempt_row, today):
+            record.status = "PRESENT"
+            record.late_minutes = 0
+            record.early_exit_minutes = 0
+            record.is_irregular = False
+
+        weekly_off_days = parse_weekly_off_days(getattr(policy, "weekly_off", "Sunday"))
+        is_weekend_today = today.strftime("%A") in weekly_off_days
+        is_holiday_today = False
+        if isinstance(self.db, AsyncSession):
+            try:
+                hol_q = await self.db.execute(
+                    select(HrmsHoliday.id).where(
+                        HrmsHoliday.deleted_at.is_(None),
+                        HrmsHoliday.is_active.is_(True),
+                        HrmsHoliday.holiday_date == today,
+                    ).limit(1)
+                )
+                is_holiday_today = hol_q.scalar_one_or_none() is not None
+            except Exception:
+                is_holiday_today = False
+        record.overtime_minutes = calculate_overtime_minutes(
+            working_mins, policy, is_weekend=is_weekend_today, is_holiday=is_holiday_today
+        )
+
         record.punch_out = local_dt
         record.punch_out_distance = round(distance, 1)
         record.punch_out_accuracy_meters = out_acc_val
+        record.punch_out_source = "GEOFENCE"
+        record.total_inside_minutes = working_mins
+        record.punch_count = _opt_int(getattr(record, "punch_count", 1), default=1) + 1
+
+        self.db.add(
+            HrmsAttendancePunchLog(
+                employee_id=user_id,
+                attendance_date=today,
+                event_time=now_utc,
+                received_at=now_utc,
+                direction="OUT",
+                resolved_direction="OUT",
+                source="GEOFENCE",
+                verification_method="GPS",
+                access_result="GRANTED",
+                location_id=office.id,
+                latitude=payload.latitude,
+                longitude=payload.longitude,
+                accuracy_meters=out_acc_val,
+                distance_meters=round(distance, 1),
+            )
+        )
 
         await self.db.commit()
         await self.db.refresh(record)
@@ -1004,6 +1312,12 @@ class HrmsAttendanceService:
             punch_out_distance=record.punch_out_distance,
             punch_in_accuracy_meters=record.punch_in_accuracy_meters,
             punch_out_accuracy_meters=record.punch_out_accuracy_meters,
+            punch_in_source=_opt_str(getattr(record, "punch_in_source", None)),
+            punch_out_source=_opt_str(getattr(record, "punch_out_source", "GEOFENCE")) or "GEOFENCE",
+            total_inside_minutes=_opt_int(getattr(record, "total_inside_minutes", working_mins), default=working_mins),
+            total_outside_minutes=_opt_int(getattr(record, "total_outside_minutes", 0)),
+            punch_count=_opt_int(getattr(record, "punch_count", 2), default=2),
+            has_unpaired_punch=_opt_bool(getattr(record, "has_unpaired_punch", False)),
             is_irregular=record.is_irregular,
             regularization_status=record.regularization_status,
             regularization_reason=record.regularization_reason,
@@ -1021,7 +1335,7 @@ class HrmsAttendanceService:
     # Monthly Attendance Calendar Matrix
     # -----------------------------------------------------------------------
     async def get_calendar(
-        self, user_id: uuid.UUID, year: int, month: int
+        self, user_id: uuid.UUID, year: int, month: int, can_view_overtime: bool = False
     ) -> List[CalendarDayRead]:
         _, num_days = calendar.monthrange(year, month)
         today = datetime.now(IST).date()
@@ -1106,15 +1420,21 @@ class HrmsAttendanceService:
         days_list: List[CalendarDayRead] = []
         day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
-        # Policy-driven Weekly Off (Priority 2)
+        # Policy-driven Weekly Off & Overtime / Exemption rules
+        from app.hrms.biometric_service import (
+            calculate_overtime_minutes,
+            compute_shift_minutes,
+            is_date_exempt,
+            parse_weekly_off_days,
+        )
+
         policy = await self.get_policy()
-        weekly_off_raw = (policy.weekly_off or "Sunday").strip()
-        weekly_off_days = {d.strip().capitalize() for d in weekly_off_raw.split(",") if d.strip()}
-        if not weekly_off_days:
-            weekly_off_days = {"Sunday"}
+        weekly_off_days = parse_weekly_off_days(getattr(policy, "weekly_off", "Sunday"))
+        shift_mins = compute_shift_minutes(policy)
+        exemption_row = await self.get_active_exemption(user_id)
 
         # Strict priority evaluation:
-        # 1. Holiday -> 2. Weekly Off -> 3. Approved Leave -> 4. Present/Late/Half Day -> 5. Absent
+        # 1. Holiday -> 2. Approved Leave -> 3. Actual Punch -> 4. Exempt (Complete) -> 5. Weekly Off -> 6. Absent
         for d_num in range(1, num_days + 1):
             cur_date = date(year, month, d_num)
             weekday_idx = cur_date.weekday()
@@ -1124,6 +1444,15 @@ class HrmsAttendanceService:
 
             is_holiday = cur_date in holiday_map
             is_leave = cur_date in leave_map
+            day_exempt = is_date_exempt(exemption_row, cur_date)
+            raw_ot = 0
+            if rec:
+                stored_ot = _opt_int(getattr(rec, "overtime_minutes", 0))
+                wm_val = _opt_int(rec.working_minutes)
+                raw_ot = stored_ot if stored_ot > 0 else calculate_overtime_minutes(
+                    wm_val, policy, is_weekend=is_weekend, is_holiday=is_holiday
+                )
+            day_ot = raw_ot if can_view_overtime else 0
 
             # Priority 1: Holiday
             if is_holiday:
@@ -1144,6 +1473,9 @@ class HrmsAttendanceService:
                         regularization_status="NONE",
                         can_regularize=False,
                         attendance_id=rec.id if rec else None,
+                        overtime_minutes=day_ot,
+                        can_view_overtime=can_view_overtime,
+                        is_exempt=day_exempt,
                     )
                 )
             # Priority 2: Approved Leave
@@ -1168,15 +1500,18 @@ class HrmsAttendanceService:
                         regularization_status="NONE",
                         can_regularize=False,
                         attendance_id=rec.id if rec else None,
+                        overtime_minutes=day_ot,
+                        can_view_overtime=can_view_overtime,
+                        is_exempt=day_exempt,
                     )
                 )
             # Priority 3: Actual Punch / Attendance Activity (including worked weekends)
             elif rec and (rec.punch_in or rec.status in ("PRESENT", "LATE", "HALF_DAY", "IN_PROGRESS", "MISSING_PUNCH") or rec.regularization_status in ("PENDING", "APPROVED")):
-                status = rec.status
-                if cur_date == today and rec.punch_in and not rec.punch_out and rec.status == "PRESENT":
+                status = "PRESENT" if day_exempt else rec.status
+                if cur_date == today and rec.punch_in and not rec.punch_out and status == "PRESENT":
                     status = "IN_PROGRESS"
 
-                can_regularize = self._can_regularize_record(rec) if status != "IN_PROGRESS" else False
+                can_regularize = False if (day_exempt or status == "IN_PROGRESS") else self._can_regularize_record(rec)
 
                 days_list.append(
                     CalendarDayRead(
@@ -1186,13 +1521,16 @@ class HrmsAttendanceService:
                         status=status,
                         punch_in=format_time_ist(rec.punch_in),
                         punch_out=format_time_ist(rec.punch_out),
-                        working_minutes=rec.working_minutes,
-                        late_minutes=rec.late_minutes,
-                        early_exit_minutes=rec.early_exit_minutes,
-                        is_irregular=rec.is_irregular,
+                        working_minutes=(rec.working_minutes or (shift_mins if day_exempt else 0)),
+                        late_minutes=0 if day_exempt else rec.late_minutes,
+                        early_exit_minutes=0 if day_exempt else rec.early_exit_minutes,
+                        is_irregular=False if day_exempt else rec.is_irregular,
                         regularization_status=rec.regularization_status,
                         can_regularize=can_regularize,
                         attendance_id=rec.id,
+                        overtime_minutes=day_ot,
+                        can_view_overtime=can_view_overtime,
+                        is_exempt=day_exempt,
                     )
                 )
             # Priority 4: Weekly Off
@@ -1212,6 +1550,31 @@ class HrmsAttendanceService:
                         regularization_status="NONE",
                         can_regularize=False,
                         attendance_id=rec.id if rec else None,
+                        overtime_minutes=day_ot,
+                        can_view_overtime=can_view_overtime,
+                        is_exempt=day_exempt,
+                    )
+                )
+            # Priority 4b: Attendance Exempt (default Complete/PRESENT, never Absent/Late)
+            elif day_exempt and cur_date <= today:
+                days_list.append(
+                    CalendarDayRead(
+                        date=cur_date.isoformat(),
+                        day_number=d_num,
+                        day_name=day_names[weekday_idx],
+                        status="PRESENT",
+                        punch_in=None,
+                        punch_out=None,
+                        working_minutes=shift_mins,
+                        late_minutes=0,
+                        early_exit_minutes=0,
+                        is_irregular=False,
+                        regularization_status="NONE",
+                        can_regularize=False,
+                        attendance_id=rec.id if rec else None,
+                        overtime_minutes=0,
+                        can_view_overtime=can_view_overtime,
+                        is_exempt=True,
                     )
                 )
             # Priority 5: Other existing record
@@ -2224,6 +2587,36 @@ class HrmsAttendanceService:
         if gps_timestamp is not None:
             validate_gps_freshness(gps_timestamp, server_now_utc=now)
 
+        # Skip false geofence-exit violations for active biometric / mobile-fingerprint sessions
+        today_ist = now.astimezone(IST).date()
+        try:
+            att_res = await self.db.execute(
+                select(HrmsAttendance).where(
+                    HrmsAttendance.employee_id == employee_id,
+                    HrmsAttendance.attendance_date == today_ist,
+                )
+            )
+            today_att = att_res.scalar_one_or_none()
+            if (
+                today_att is not None
+                and today_att.punch_in is not None
+                and today_att.punch_out is None
+                and getattr(today_att, "punch_in_source", None) in ("BIOMETRIC_TERMINAL", "MOBILE_BIOMETRIC")
+            ):
+                return GeofenceCheckResponse(
+                    is_inside=True,
+                    status="BIOMETRIC_EXEMPT",
+                    distance_meters=0.0,
+                    boundary_radius_meters=0.0,
+                    office_name=None,
+                    active_exit=False,
+                    is_expired=False,
+                    remaining_seconds=None,
+                    is_unlimited=True,
+                )
+        except Exception:
+            pass
+
         from app.hrms.service import HrmsSetupService
         setup_svc = HrmsSetupService(self.db)
         settings = await setup_svc.get_effective_tracking_settings(employee_id)
@@ -2426,10 +2819,13 @@ class HrmsAttendanceService:
         allowed_employee_ids: Optional[set[uuid.UUID]] = None,
         is_admin: bool = False,
         calendar_month_name: Optional[str] = None,
+        include_biometric_details: bool = False,
+        include_overtime: bool = True,
     ) -> tuple[io.BytesIO, int, int]:
         """
         Export authoritative attendance records directly from PostgreSQL to a styled Excel (.xlsx) workbook.
-        Builds the Monthly Attendance Matrix, Monthly Summary, and Daily Punch Register.
+        When include_biometric_details=False (default), returns the strict 1-worksheet Attendance Matrix.
+        When True, appends Biometric & Working Summary, Daily Entry & Exit Sessions, and Raw Door & Punch Log.
         Returns (BytesIO buffer, total_employees_count, total_attendance_records_count).
         """
         from app.hrms.attendance_export_builder import build_monthly_attendance_excel
@@ -2441,6 +2837,28 @@ class HrmsAttendanceService:
             allowed_employee_ids=allowed_employee_ids,
             is_admin=is_admin,
             calendar_month_name=calendar_month_name,
+            include_biometric_details=include_biometric_details,
+            include_overtime=include_overtime,
+        )
+
+    async def get_attendance_report_summary(
+        self,
+        start_date: date,
+        end_date: date,
+        employee_id: Optional[uuid.UUID] = None,
+        allowed_employee_ids: Optional[set[uuid.UUID]] = None,
+        is_admin: bool = False,
+        include_overtime: bool = True,
+    ) -> dict:
+        from app.hrms.attendance_export_builder import build_attendance_report_summary
+        return await build_attendance_report_summary(
+            db=self.db,
+            start_date=start_date,
+            end_date=end_date,
+            employee_id=employee_id,
+            allowed_employee_ids=allowed_employee_ids,
+            is_admin=is_admin,
+            include_overtime=include_overtime,
         )
 
     # -----------------------------------------------------------------------
@@ -2457,6 +2875,7 @@ class HrmsAttendanceService:
         search: Optional[str] = None,
         page: Optional[int] = None,
         page_size: Optional[int] = None,
+        can_view_overtime: bool = False,
     ) -> dict:
         """
         Retrieves monthly attendance calendar matrix for all authorized employees.
@@ -2476,10 +2895,14 @@ class HrmsAttendanceService:
         shift_name = policy.shift_name or "General Shift"
         shift_start = policy.shift_start_time or "10:30"
         shift_end = policy.shift_end_time or "19:00"
-        weekly_off_raw = (policy.weekly_off or "Sunday").strip()
-        weekly_off_days = {d.strip().capitalize() for d in weekly_off_raw.split(",") if d.strip()}
-        if not weekly_off_days:
-            weekly_off_days = {"Sunday"}
+        from app.hrms.biometric_service import (
+            calculate_overtime_minutes,
+            compute_shift_minutes,
+            parse_weekly_off_days,
+        )
+
+        weekly_off_days = parse_weekly_off_days(getattr(policy, "weekly_off", "Sunday"))
+        shift_mins_policy = compute_shift_minutes(policy)
 
         # 2. Query authorized employees
         user_stmt = (
@@ -2630,7 +3053,32 @@ class HrmsAttendanceService:
                     a.regularization_reason,
                     a.regularization_note,
                     (a.status or "PRESENT").upper(),
+                    getattr(a, "punch_in_source", None),
+                    getattr(a, "punch_out_source", None),
+                    int(getattr(a, "total_inside_minutes", 0) or 0),
+                    int(getattr(a, "total_outside_minutes", 0) or 0),
+                    int(getattr(a, "punch_count", 0) or 0),
+                    bool(getattr(a, "has_unpaired_punch", False)),
+                    int(getattr(a, "overtime_minutes", 0) or 0),
                 )
+
+        # 6b. Batch load active attendance exemptions
+        exemption_by_uid: dict[uuid.UUID, tuple[date | None, date | None]] = {}
+        if filtered_uids:
+            try:
+                ex_rows = (
+                    await self.db.execute(
+                        select(HrmsAttendanceExemption).where(
+                            HrmsAttendanceExemption.employee_id.in_(filtered_uids),
+                            HrmsAttendanceExemption.deleted_at.is_(None),
+                            HrmsAttendanceExemption.is_active.is_(True),
+                        )
+                    )
+                ).scalars().all()
+                for ex in ex_rows:
+                    exemption_by_uid[ex.employee_id] = (ex.exempt_from, ex.exempt_to)
+            except Exception:
+                pass
 
         # 7. Snapshot lightweight plain-Python rows and build calendar matrix off the event loop
         user_snapshots = [
@@ -2675,7 +3123,8 @@ class HrmsAttendanceService:
 
                 leaves_for_emp = emp_leave_map.get(uid)
                 att_for_emp = emp_att_by_uid.get(uid)
-                has_records = bool(att_for_emp) or bool(leaves_for_emp)
+                ex_bounds = exemption_by_uid.get(uid)
+                has_records = bool(att_for_emp) or bool(leaves_for_emp) or bool(ex_bounds)
 
                 days: list[dict] = []
                 present_days = 0.0
@@ -2687,12 +3136,22 @@ class HrmsAttendanceService:
                 weekend_days = 0
                 working_days_count = 0
                 total_working_mins = 0
+                total_inside_mins = 0
+                total_outside_mins = 0
+                total_punches = 0
+                total_ot_mins = 0
 
                 for d, day_num, day_name, is_weekend, d_iso in date_meta:
                     h_match = emp_hol_map.get(d)
                     is_holiday = h_match is not None
                     leave_info = leaves_for_emp.get(d) if leaves_for_emp else None
                     att_rec = att_for_emp.get(d) if att_for_emp else None
+                    day_exempt = bool(
+                        ex_bounds is not None
+                        and (ex_bounds[0] is None or d >= ex_bounds[0])
+                        and (ex_bounds[1] is None or d <= ex_bounds[1])
+                    )
+                    day_ot = 0
 
                     if is_weekend:
                         weekend_days += 1
@@ -2716,6 +3175,12 @@ class HrmsAttendanceService:
                     l_name = None
                     is_lop = False
                     att_id = None
+                    punch_in_src = None
+                    punch_out_src = None
+                    inside_m = 0
+                    outside_m = 0
+                    p_count = 0
+                    unpaired_flag = False
 
                     if is_holiday:
                         status_code = "HOLIDAY"
@@ -2766,44 +3231,77 @@ class HrmsAttendanceService:
                             reg_reason,
                             reg_note,
                             raw_st,
+                            punch_in_src,
+                            punch_out_src,
+                            inside_m,
+                            outside_m,
+                            p_count,
+                            unpaired_flag,
+                            stored_ot,
                         ) = att_rec
+                        if day_exempt and wm <= 0 and not is_weekend and not is_holiday:
+                            wm = shift_mins_policy
                         total_working_mins += wm
+                        total_inside_mins += inside_m if inside_m > 0 else (wm if p_count == 0 else 0)
+                        total_outside_mins += outside_m
+                        total_punches += p_count
+                        raw_ot = stored_ot if stored_ot > 0 else calculate_overtime_minutes(
+                            wm, policy, is_weekend=is_weekend, is_holiday=is_holiday
+                        )
+                        day_ot = raw_ot if can_view_overtime else 0
+                        total_ot_mins += day_ot
                         punch_in_str = format_time_ist(raw_pin)
                         punch_out_str = format_time_ist(raw_pout)
 
-                        if d == today and raw_pin and not raw_pout and raw_st == "PRESENT":
-                            raw_st = "IN_PROGRESS"
-
-                        if raw_st in ("PRESENT", "LATE", "IN_PROGRESS") or reg_status == "APPROVED":
-                            status_code = "PRESENT" if raw_st != "LATE" else "LATE"
-                            status_label = "Present" if raw_st != "LATE" else "Late"
-                            if raw_st == "IN_PROGRESS":
-                                status_code = "IN_PROGRESS"
-                                status_label = "In Progress"
-                            present_days += 1.0
-                        elif raw_st == "HALF_DAY":
-                            status_code = "HALF_DAY"
-                            status_label = "Half Day"
-                            present_days += 0.5
-                            half_days += 1.0
-                            is_lop = True
-                        elif raw_st == "ABSENT":
-                            status_code = "ABSENT"
-                            status_label = "Absent"
-                            absent_days += 1.0
-                            is_lop = True
-                        elif raw_st in ("MISSING_PUNCH", "OUTSIDE_GEOFENCE"):
-                            status_code = raw_st
-                            status_label = raw_st.replace("_", " ").title()
+                        if day_exempt:
+                            late_m = 0
+                            early_m = 0
+                            is_irreg = False
+                            status_code = "PRESENT"
+                            status_label = "Exempt"
                             present_days += 1.0
                         else:
-                            status_code = raw_st
-                            status_label = raw_st.replace("_", " ").title()
-                            present_days += 1.0
+                            if d == today and raw_pin and not raw_pout and raw_st == "PRESENT":
+                                raw_st = "IN_PROGRESS"
+
+                            if raw_st in ("PRESENT", "LATE", "IN_PROGRESS") or reg_status == "APPROVED":
+                                status_code = "PRESENT" if raw_st != "LATE" else "LATE"
+                                status_label = "Present" if raw_st != "LATE" else "Late"
+                                if raw_st == "IN_PROGRESS":
+                                    status_code = "IN_PROGRESS"
+                                    status_label = "In Progress"
+                                present_days += 1.0
+                            elif raw_st == "HALF_DAY":
+                                status_code = "HALF_DAY"
+                                status_label = "Half Day"
+                                present_days += 0.5
+                                half_days += 1.0
+                                is_lop = True
+                            elif raw_st == "ABSENT":
+                                status_code = "ABSENT"
+                                status_label = "Absent"
+                                absent_days += 1.0
+                                is_lop = True
+                            elif raw_st in ("MISSING_PUNCH", "OUTSIDE_GEOFENCE"):
+                                status_code = raw_st
+                                status_label = raw_st.replace("_", " ").title()
+                                present_days += 1.0
+                            else:
+                                status_code = raw_st
+                                status_label = raw_st.replace("_", " ").title()
+                                present_days += 1.0
 
                     elif is_weekend:
                         status_code = "WEEKEND"
                         status_label = "Weekend"
+
+                    elif day_exempt and d <= today:
+                        status_code = "PRESENT"
+                        status_label = "Exempt"
+                        wm = shift_mins_policy
+                        total_working_mins += wm
+                        total_inside_mins += wm
+                        present_days += 1.0
 
                     else:
                         if doj and d < doj:
@@ -2850,6 +3348,18 @@ class HrmsAttendanceService:
                         "attendance_id": att_id,
                         "shift_name": shift_name,
                         "shift_hours": shift_hours_str,
+                        "punch_in_source": punch_in_src,
+                        "punch_out_source": punch_out_src,
+                        "total_inside_minutes": inside_m,
+                        "total_outside_minutes": outside_m,
+                        "inside_hours": f"{inside_m // 60}h {inside_m % 60:02d}m" if inside_m > 0 else "0h 00m",
+                        "outside_hours": f"{outside_m // 60}h {outside_m % 60:02d}m" if outside_m > 0 else "0h 00m",
+                        "punch_count": p_count,
+                        "has_unpaired_punch": unpaired_flag,
+                        "overtime_minutes": day_ot,
+                        "overtime_hours": f"{day_ot // 60}h {day_ot % 60:02d}m" if day_ot > 0 else "0h 00m",
+                        "can_view_overtime": can_view_overtime,
+                        "is_exempt": day_exempt,
                     })
 
                 summary = {
@@ -2872,6 +3382,14 @@ class HrmsAttendanceService:
                     "paid_days": present_days + paid_leave_days + holiday_days + weekend_days,
                     "total_working_minutes": total_working_mins,
                     "total_working_hours": f"{total_working_mins // 60}h {total_working_mins % 60:02d}m",
+                    "total_inside_minutes": total_inside_mins,
+                    "total_inside_hours": f"{total_inside_mins // 60}h {total_inside_mins % 60:02d}m",
+                    "total_outside_minutes": total_outside_mins,
+                    "total_outside_hours": f"{total_outside_mins // 60}h {total_outside_mins % 60:02d}m",
+                    "total_punches": total_punches,
+                    "total_overtime_minutes": total_ot_mins if can_view_overtime else 0,
+                    "total_overtime_hours": (f"{total_ot_mins // 60}h {total_ot_mins % 60:02d}m" if can_view_overtime else "—"),
+                    "is_exempt": bool(ex_bounds is not None),
                 }
 
                 result_employees.append({
@@ -2880,6 +3398,7 @@ class HrmsAttendanceService:
                     "employee_code": emp_code,
                     "department": emp_dept,
                     "branch": emp_branch,
+                    "is_exempt": bool(ex_bounds is not None),
                     "days": days,
                     "summary": summary,
                 })
@@ -2892,6 +3411,7 @@ class HrmsAttendanceService:
             "month": month,
             "month_name": month_name,
             "total_days": num_days,
+            "can_view_overtime": can_view_overtime,
             "departments": all_departments,
             "branches": all_branches,
             "employees": employees_data,

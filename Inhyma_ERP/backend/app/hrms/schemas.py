@@ -445,6 +445,17 @@ class AttendancePolicyRead(BaseModel):
     flexible_shift: bool = Field(default=False)
     grace_extension: bool = Field(default=False)
 
+    # Hybrid Biometric + Geofence & IN/OUT Pairing Rules
+    attendance_mode: str = Field(default="BIOMETRIC_OR_GEOFENCE")
+    allow_mobile_biometric_punch: bool = Field(default=False)
+    door_debounce_seconds: int = Field(default=60)
+    pairing_rule: str = Field(default="FIRST_IN_LAST_OUT")
+
+    # Overtime Calculation Rules
+    enable_overtime: bool = Field(default=False)
+    overtime_after_minutes: int = Field(default=30)
+    overtime_multiplier: float = Field(default=1.5)
+
     created_at: datetime
     updated_at: datetime
 
@@ -496,6 +507,17 @@ class AttendancePolicyUpdate(BaseModel):
     weekend_overtime: bool | None = None
     flexible_shift: bool | None = None
     grace_extension: bool | None = None
+
+    # Hybrid Biometric + Geofence & IN/OUT Pairing Rules
+    attendance_mode: str | None = Field(default=None, pattern=r"^(BIOMETRIC_OR_GEOFENCE|GEOFENCE_ONLY|BIOMETRIC_ONLY)$")
+    allow_mobile_biometric_punch: bool | None = None
+    door_debounce_seconds: int | None = Field(default=None, ge=0, le=600)
+    pairing_rule: str | None = Field(default=None, pattern=r"^(FIRST_IN_LAST_OUT)$")
+
+    # Overtime Calculation Rules
+    enable_overtime: bool | None = None
+    overtime_after_minutes: int | None = Field(default=None, ge=0, le=480)
+    overtime_multiplier: float | None = Field(default=None, ge=1.0, le=5.0)
 
 
 class PunchInRequest(BaseModel):
@@ -558,6 +580,15 @@ class AttendanceRecordRead(BaseModel):
     punch_out_distance: float | None = None
     punch_in_accuracy_meters: float | None = None
     punch_out_accuracy_meters: float | None = None
+    punch_in_source: str | None = None
+    punch_out_source: str | None = None
+    punch_in_device_id: uuid.UUID | None = None
+    punch_out_device_id: uuid.UUID | None = None
+    total_inside_minutes: int | None = 0
+    total_outside_minutes: int | None = 0
+    punch_count: int = 0
+    has_unpaired_punch: bool = False
+    overtime_minutes: int = 0
     is_irregular: bool = False
     regularization_status: str = "NONE"
     regularization_reason: str | None = None
@@ -579,6 +610,7 @@ class TodayAttendanceRead(BaseModel):
     attendance_date: str
     punched_in: bool = False
     punched_out: bool = False
+    is_currently_in: bool = False
     status: str = "NOT_PUNCHED"
     punch_in: datetime | None = None
     punch_out: datetime | None = None
@@ -591,6 +623,20 @@ class TodayAttendanceRead(BaseModel):
     has_assigned_location: bool = True
     assigned_office: AssignedOfficeRead | None = None
     permitted_offices: list[AssignedOfficeRead] = Field(default_factory=list)
+    attendance_mode: str = "BIOMETRIC_OR_GEOFENCE"
+    allow_mobile_biometric_punch: bool = False
+    can_mobile_biometric_punch: bool = False
+    punch_in_source: str | None = None
+    punch_out_source: str | None = None
+    total_inside_minutes: int = 0
+    total_outside_minutes: int = 0
+    punch_count: int = 0
+    has_unpaired_punch: bool = False
+    overtime_minutes: int = 0
+    can_view_overtime: bool = False
+    is_exempt: bool = False
+    today_logs: list[dict[str, Any]] = Field(default_factory=list)
+    today_sessions: list[dict[str, Any]] = Field(default_factory=list)
     is_irregular: bool = False
     regularization_status: str = "NONE"
     can_regularize: bool = False
@@ -615,6 +661,47 @@ class CalendarDayRead(BaseModel):
     regularization_status: str = "NONE"
     can_regularize: bool = False
     attendance_id: uuid.UUID | None = None
+    punch_in_source: str | None = None
+    punch_out_source: str | None = None
+    total_inside_minutes: int = 0
+    total_outside_minutes: int = 0
+    punch_count: int = 0
+    has_unpaired_punch: bool = False
+    overtime_minutes: int = 0
+    can_view_overtime: bool = False
+    is_exempt: bool = False
+
+
+class AttendanceExemptionCreate(BaseModel):
+    employee_id: uuid.UUID
+    reason: str = Field(default="Executive / Field Exemption", min_length=1, max_length=255)
+    notes: str | None = Field(default=None, max_length=1000)
+    exempt_from: date | None = None
+    exempt_to: date | None = None
+
+
+class AttendanceExemptionUpdate(BaseModel):
+    reason: str | None = Field(default=None, min_length=1, max_length=255)
+    notes: str | None = Field(default=None, max_length=1000)
+    exempt_from: date | None = None
+    exempt_to: date | None = None
+    is_active: bool | None = None
+
+
+class AttendanceExemptionRead(BaseModel):
+    id: uuid.UUID
+    employee_id: uuid.UUID
+    employee_name: str
+    employee_code: str | None = None
+    reason: str
+    notes: str | None = None
+    exempt_from: date | None = None
+    exempt_to: date | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RegularizationRequest(BaseModel):

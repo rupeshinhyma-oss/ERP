@@ -5,6 +5,9 @@ import { Breadcrumb } from "@/components/Breadcrumb";
 import { IconClock, IconCalendar, IconCheckSquare, IconSettings } from "@/components/icons";
 import { apiGet, apiPost, apiPatch, apiPut } from "@/lib/api";
 import { useAuth } from "@/lib/hooks";
+import { PunchLogDrawer, formatPunchSourceLabel } from "@/components/PunchLogDrawer";
+import { AttendanceExemptionPanel } from "@/components/AttendanceExemptionPanel";
+import { OvertimeSettingsPanel } from "@/components/OvertimeSettingsPanel";
 import "./hrms.css";
 
 // ---------------------------------------------------------------------------
@@ -50,6 +53,12 @@ interface AttendancePolicy {
   weekend_overtime: boolean;
   flexible_shift: boolean;
   grace_extension: boolean;
+  attendance_mode?: string;
+  allow_mobile_biometric_punch?: boolean;
+  door_debounce_seconds?: number;
+  enable_overtime?: boolean;
+  overtime_after_minutes?: number;
+  overtime_multiplier?: number;
 }
 
 interface AssignedOffice {
@@ -67,6 +76,7 @@ interface AttendanceRecord {
   attendance_date: string;
   punch_in: string | null;
   punch_out: string | null;
+  is_currently_in?: boolean;
   status: string;
   working_minutes: number;
   late_minutes: number;
@@ -79,6 +89,15 @@ interface AttendanceRecord {
   punch_out_distance: number | null;
   punch_in_accuracy_meters?: number | null;
   punch_out_accuracy_meters?: number | null;
+  punch_in_source?: string | null;
+  punch_out_source?: string | null;
+  total_inside_minutes?: number | null;
+  total_outside_minutes?: number | null;
+  punch_count?: number;
+  has_unpaired_punch?: boolean;
+  overtime_minutes?: number;
+  can_view_overtime?: boolean;
+  is_exempt?: boolean;
   is_irregular: boolean;
   regularization_status: string;
   regularization_reason?: string | null;
@@ -92,6 +111,7 @@ interface TodayAttendanceResponse {
   attendance_date: string;
   punched_in: boolean;
   punched_out: boolean;
+  is_currently_in?: boolean;
   status: string;
   punch_in: string | null;
   punch_out: string | null;
@@ -103,6 +123,18 @@ interface TodayAttendanceResponse {
   office_name?: string | null;
   assigned_office?: AssignedOffice | null;
   permitted_offices?: AssignedOffice[];
+  attendance_mode?: string;
+  allow_mobile_biometric_punch?: boolean;
+  can_mobile_biometric_punch?: boolean;
+  punch_in_source?: string | null;
+  punch_out_source?: string | null;
+  total_inside_minutes?: number;
+  total_outside_minutes?: number;
+  punch_count?: number;
+  has_unpaired_punch?: boolean;
+  overtime_minutes?: number;
+  can_view_overtime?: boolean;
+  is_exempt?: boolean;
   is_irregular: boolean;
   regularization_status: string;
   can_regularize: boolean;
@@ -211,6 +243,9 @@ interface CalendarDay {
   attendance_id: string | null;
   holiday_name?: string | null;
   leave_type_name?: string | null;
+  overtime_minutes?: number;
+  can_view_overtime?: boolean;
+  is_exempt?: boolean;
 }
 
 interface RegularizationItem {
@@ -666,6 +701,9 @@ export function AttendancePage() {
     weekend_overtime: false,
     flexible_shift: false,
     grace_extension: false,
+    enable_overtime: false,
+    overtime_after_minutes: 30,
+    overtime_multiplier: 1.5,
   });
   const [policySaving, setPolicySaving] = useState<boolean>(false);
   const [advancedExpanded, setAdvancedExpanded] = useState<boolean>(false);
@@ -685,7 +723,7 @@ export function AttendancePage() {
 
   // Memoized weekly off set (e.g. {"sunday", "saturday"})
   const weeklyOffDays = useMemo(() => {
-    const raw = policy?.weekly_off || "Sunday";
+    const raw = (policy?.weekly_off || "Sunday").replace(/&/g, ",").replace(/\//g, ",");
     return new Set(
       raw
         .split(",")
@@ -809,6 +847,9 @@ export function AttendancePage() {
 
   // One-Day Regularization Drawer State
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [punchLogDrawerDate, setPunchLogDrawerDate] = useState<string | null>(null);
+  const [punchLogDrawerEmpId, setPunchLogDrawerEmpId] = useState<string | null>(null);
+  const [todayLogCount, setTodayLogCount] = useState<number>(0);
   const [selectedDayForReg, setSelectedDayForReg] = useState<CalendarDay | null>(null);
   const [regRequestType, setRegRequestType] = useState<string>("LATE_PUNCH");
   const [regReason, setRegReason] = useState<string>("Traffic Delay");
@@ -893,6 +934,8 @@ export function AttendancePage() {
             setHasAssignedLocation(true);
           }
         }
+        const rawLogCount = Array.isArray(raw.today_logs) ? raw.today_logs.length : Number(raw.punch_count || 0);
+        setTodayLogCount(rawLogCount);
         if (raw.punch_in || raw.punched_in) {
           setTodayRecord({
             id: raw.id || raw.attendance_record?.id || "today",
@@ -900,6 +943,7 @@ export function AttendancePage() {
             attendance_date: raw.attendance_date,
             punch_in: raw.punch_in,
             punch_out: raw.punch_out,
+            is_currently_in: raw.is_currently_in ?? Boolean(raw.punch_in && !raw.punch_out),
             status: raw.status,
             working_minutes: raw.working_minutes || 0,
             late_minutes: raw.late_minutes || 0,
@@ -910,6 +954,15 @@ export function AttendancePage() {
             longitude: raw.longitude ?? raw.attendance_record?.longitude ?? null,
             punch_in_distance: raw.punch_in_distance ?? raw.attendance_record?.punch_in_distance ?? null,
             punch_out_distance: raw.punch_out_distance ?? raw.attendance_record?.punch_out_distance ?? null,
+            punch_in_source: raw.punch_in_source ?? raw.attendance_record?.punch_in_source ?? null,
+            punch_out_source: raw.punch_out_source ?? raw.attendance_record?.punch_out_source ?? null,
+            total_inside_minutes: raw.total_inside_minutes ?? raw.attendance_record?.total_inside_minutes ?? 0,
+            total_outside_minutes: raw.total_outside_minutes ?? raw.attendance_record?.total_outside_minutes ?? 0,
+            punch_count: raw.punch_count ?? raw.attendance_record?.punch_count ?? 0,
+            has_unpaired_punch: raw.has_unpaired_punch ?? raw.attendance_record?.has_unpaired_punch ?? false,
+            overtime_minutes: raw.overtime_minutes ?? 0,
+            can_view_overtime: raw.can_view_overtime ?? false,
+            is_exempt: raw.is_exempt ?? false,
             is_irregular: raw.is_irregular ?? false,
             regularization_status: raw.regularization_status ?? "NONE",
             can_regularize: raw.can_regularize ?? false,
@@ -947,6 +1000,9 @@ export function AttendancePage() {
           shift_start_time: convertTo24h(policyRes.data.shift_start_time || "10:30"),
           shift_end_time: convertTo24h(policyRes.data.shift_end_time || "19:00"),
           direct_half_day_time: convertTo24h(policyRes.data.direct_half_day_time || "11:31"),
+          enable_overtime: Boolean(policyRes.data.enable_overtime),
+          overtime_after_minutes: Number(policyRes.data.overtime_after_minutes ?? 30),
+          overtime_multiplier: Number(policyRes.data.overtime_multiplier ?? 1.5),
         });
       }
       if (officeRes?.data) {
@@ -1098,6 +1154,16 @@ export function AttendancePage() {
       });
     }
   }, [acquireFreshGps]);
+
+  // Auto-acquire GPS once on mount when browser supports geolocation (so PC users aren't stuck on "Acquiring GPS...")
+  useEffect(() => {
+    if (isViewingOtherEmployee) return;
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      acquireFreshGps().catch(() => {
+        // Non-fatal: GPS status banner already shows denial/timeout state
+      });
+    }
+  }, [isViewingOtherEmployee, acquireFreshGps]);
 
   // Simulator Presets
   const applySimulator = (mode: "inside" | "edge" | "outside") => { void applySimulator;
@@ -1683,6 +1749,9 @@ export function AttendancePage() {
         grace_period_minutes: Number(policyForm.grace_period_minutes) || 15,
         early_exit_buffer_minutes: Number(policyForm.early_exit_buffer_minutes) || 15,
         monthly_late_limit: Number(policyForm.monthly_late_limit) || 3,
+        enable_overtime: Boolean(policyForm.enable_overtime),
+        overtime_after_minutes: Math.max(0, Number(policyForm.overtime_after_minutes ?? 30)),
+        overtime_multiplier: Math.max(1, Number(policyForm.overtime_multiplier ?? 1.5)),
       };
       const res = await apiPut<AttendancePolicy>("/hrms/attendance/policy", payload);
       if (res?.data) {
@@ -1692,6 +1761,9 @@ export function AttendancePage() {
           shift_start_time: convertTo24h(res.data.shift_start_time || "10:30"),
           shift_end_time: convertTo24h(res.data.shift_end_time || "19:00"),
           direct_half_day_time: convertTo24h(res.data.direct_half_day_time || "11:31"),
+          enable_overtime: Boolean(res.data.enable_overtime),
+          overtime_after_minutes: Number(res.data.overtime_after_minutes ?? 30),
+          overtime_multiplier: Number(res.data.overtime_multiplier ?? 1.5),
         });
         setAlert({
           type: "success",
@@ -1937,6 +2009,10 @@ export function AttendancePage() {
                           ? "Verify your office geofence and punch in to begin your daily shift."
                           : !todayRecord?.punch_out
                           ? `Session started at ${formatDateTimeIST(todayRecord.punch_in)}`
+                          : todayRecord.punch_in_source === "BIOMETRIC_TERMINAL" ||
+                            todayRecord.punch_out_source === "BIOMETRIC_TERMINAL" ||
+                            todayRecord.punch_in_source === "MOBILE_BIOMETRIC"
+                          ? `Last door OUT at ${formatDateTimeIST(todayRecord.punch_out)} — swipe IN anytime to resume`
                           : `Punched out at ${formatDateTimeIST(todayRecord.punch_out)}`}
                       </div>
                     </div>
@@ -1975,7 +2051,7 @@ export function AttendancePage() {
                           Return to My Attendance
                         </button>
                       </div>
-                    ) : !hasAssignedLocation ? (
+                    ) : !hasAssignedLocation && !todayRecord?.punch_in ? (
                       <div
                         data-testid="no-location-assigned-banner"
                         style={{
@@ -2063,7 +2139,10 @@ export function AttendancePage() {
                         <div className="hrms-punch-distance-chip">
                           <span style={{ color: "#0f172a" }}>
                             Punched in at {formatDateTimeIST(todayRecord.punch_in)} (
-                            {todayRecord.punch_in_distance ?? currentDistance}m from office)
+                            {todayRecord.punch_in_source === "BIOMETRIC_TERMINAL" || todayRecord.punch_in_source === "MOBILE_BIOMETRIC"
+                              ? formatPunchSourceLabel(todayRecord.punch_in_source)
+                              : `${todayRecord.punch_in_distance ?? currentDistance}m from office`}
+                            )
                           </span>
                         </div>
 
@@ -2119,8 +2198,40 @@ export function AttendancePage() {
                           </div>
                         )}
                       </>
+                    ) : todayRecord.punch_in_source === "BIOMETRIC_TERMINAL" ||
+                      todayRecord.punch_out_source === "BIOMETRIC_TERMINAL" ||
+                      todayRecord.punch_in_source === "MOBILE_BIOMETRIC" ? (
+                      // Biometric / Door Access day (multiple IN -> OUT cycles allowed during working hours)
+                      <div style={{ padding: "18px 12px", textAlign: "center" }} data-testid="door-tracking-status-card">
+                        <div style={{ fontSize: "40px", marginBottom: "6px" }}>🚪</div>
+                        <h3 style={{ fontSize: "17px", fontWeight: 700, color: "#1e3a8a", margin: 0 }}>
+                          Currently Outside — Door Tracking Active
+                        </h3>
+                        <p style={{ color: "#475569", fontSize: "13px", marginTop: "6px", marginBottom: "12px" }}>
+                          Last OUT at <strong>{formatDateTimeIST(todayRecord.punch_out)}</strong>.
+                          Multiple IN / OUT door swipes are recorded automatically during working hours.
+                        </p>
+                        <div style={{ display: "flex", justifyContent: "center", gap: "10px", flexWrap: "wrap", marginBottom: "12px", fontSize: "12.5px" }}>
+                          <span style={{ padding: "4px 10px", borderRadius: "999px", background: "#ecfdf5", color: "#065f46", border: "1px solid #a7f3d0" }}>
+                            Inside: <strong>{Math.floor((todayRecord.total_inside_minutes || 0) / 60)}h {String((todayRecord.total_inside_minutes || 0) % 60).padStart(2, "0")}m</strong>
+                          </span>
+                          <span style={{ padding: "4px 10px", borderRadius: "999px", background: "#fffbeb", color: "#92400e", border: "1px solid #fde68a" }}>
+                            Out / Break: <strong>{Math.floor((todayRecord.total_outside_minutes || 0) / 60)}h {String((todayRecord.total_outside_minutes || 0) % 60).padStart(2, "0")}m</strong>
+                          </span>
+                          <span style={{ padding: "4px 10px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
+                            Swipes: <strong>{Math.max(todayRecord.punch_count || 0, todayLogCount)}</strong>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => setPunchLogDrawerDate(todayRecord.attendance_date)}
+                        >
+                          View All IN / OUT Logs
+                        </button>
+                      </div>
                     ) : (
-                      // Completed Session
+                      // Completed pure-Geofence Session
                       <div style={{ padding: "20px 0", textAlign: "center" }}>
                         <div style={{ fontSize: "48px", marginBottom: "8px" }}>✅</div>
                         <h3 style={{ fontSize: "18px", fontWeight: "bold", color: "#065f46" }}>
@@ -2133,7 +2244,7 @@ export function AttendancePage() {
                     )}
                   </div>
 
-                  <div style={{ fontSize: "12px", color: "#64748b", textAlign: "center" }}>
+                  <div style={{ fontSize: "12px", color: "#64748b", textAlign: "center", marginTop: "10px" }}>
                     Shift Policy: {formatTime12h(policy?.shift_start_time || "10:30")} –{" "}
                     {formatTime12h(policy?.shift_end_time || "19:00")} • Grace up to{" "}
                     {formatTime12h(policy?.grace_end_time || "10:45")} • Half Day after{" "}
@@ -2188,6 +2299,10 @@ export function AttendancePage() {
                         ? "Not Started"
                         : !todayRecord?.punch_out
                         ? "In Progress • Active"
+                        : todayRecord.punch_in_source === "BIOMETRIC_TERMINAL" ||
+                          todayRecord.punch_out_source === "BIOMETRIC_TERMINAL" ||
+                          todayRecord.punch_in_source === "MOBILE_BIOMETRIC"
+                        ? "Outside • Door Active"
                         : "Completed"}
                     </span>
                   </div>
@@ -2241,10 +2356,25 @@ export function AttendancePage() {
 
                 <div className="hrms-summary-item">
                   <span className="hrms-summary-label">Late Minutes</span>
-                  <span className="hrms-summary-value" style={{ color: (todayRecord?.late_minutes || 0) > 0 ? "#b45309" : "inherit" }}>
-                    {todayRecord?.late_minutes ? `${todayRecord.late_minutes} mins` : "0 mins"}
+                  <span className="hrms-summary-value" style={{ color: !todayRecord?.is_exempt && (todayRecord?.late_minutes || 0) > 0 ? "#b45309" : "inherit" }}>
+                    {todayRecord?.is_exempt
+                      ? "0 mins (Exempt)"
+                      : todayRecord?.late_minutes
+                      ? `${todayRecord.late_minutes} mins`
+                      : "0 mins"}
                   </span>
                 </div>
+
+                {todayRecord?.can_view_overtime && (
+                  <div className="hrms-summary-item" data-testid="today-overtime-summary">
+                    <span className="hrms-summary-label">Overtime</span>
+                    <span className="hrms-summary-value" style={{ color: (todayRecord?.overtime_minutes || 0) > 0 ? "#1d4ed8" : "inherit" }}>
+                      {(todayRecord?.overtime_minutes || 0) > 0
+                        ? `+${Math.floor((todayRecord?.overtime_minutes || 0) / 60)}h ${String((todayRecord?.overtime_minutes || 0) % 60).padStart(2, "0")}m`
+                        : "0h 00m"}
+                    </span>
+                  </div>
+                )}
 
                 <div className="hrms-summary-item">
                   <span className="hrms-summary-label">Office Name</span>
@@ -2256,7 +2386,37 @@ export function AttendancePage() {
                 <div className="hrms-summary-item">
                   <span className="hrms-summary-label">Geofence Status</span>
                   <span className="hrms-summary-value" style={{ fontSize: "13.5px" }}>
-                    {isInsideGeofence ? "Verified Inside" : "Outside Zone"}
+                    {todayRecord?.punch_in_source === "BIOMETRIC_TERMINAL" ||
+                    todayRecord?.punch_in_source === "MOBILE_BIOMETRIC"
+                      ? `Exempt (${formatPunchSourceLabel(todayRecord.punch_in_source)})`
+                      : isInsideGeofence
+                      ? "Verified Inside"
+                      : "Outside Zone"}
+                  </span>
+                </div>
+
+                <div className="hrms-summary-item">
+                  <span className="hrms-summary-label">Punch Source / Logs</span>
+                  <span className="hrms-summary-value" style={{ fontSize: "12.5px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span>
+                      {todayRecord?.punch_in_source
+                        ? formatPunchSourceLabel(todayRecord.punch_in_source)
+                        : "Biometric or Geofence"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      style={{ fontSize: "11px", padding: "2px 8px" }}
+                      onClick={() =>
+                        setPunchLogDrawerDate(
+                          todayRecord?.attendance_date ||
+                            new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })
+                        )
+                      }
+                      data-testid="open-punch-log-drawer-btn"
+                    >
+                      View IN/OUT ({Math.max(todayRecord?.punch_count || 0, todayLogCount)})
+                    </button>
                   </span>
                 </div>
               </div>
@@ -2519,6 +2679,8 @@ export function AttendancePage() {
                                 ? "Weekend"
                                 : rawStatus === "ABSENT"
                                 ? "Absent"
+                                : rawStatus === "PRESENT" && day.is_exempt
+                                ? "Present (Exempt)"
                                 : rawStatus === "PRESENT"
                                 ? "Present"
                                 : rawStatus === "LATE"
@@ -2565,6 +2727,14 @@ export function AttendancePage() {
                             <div className="hrms-cal-timing-row early-exit">
                               <span className="hrms-cal-timing-label">Exit:</span>
                               <span className="hrms-cal-timing-val">-{day.early_exit_minutes}m</span>
+                            </div>
+                          )}
+                          {day.can_view_overtime && (day.overtime_minutes || 0) > 0 && (
+                            <div className="hrms-cal-timing-row" style={{ color: "#1d4ed8", fontWeight: 700 }} data-testid={`ot-badge-${day.date}`}>
+                              <span className="hrms-cal-timing-label">OT:</span>
+                              <span className="hrms-cal-timing-val">
+                                +{Math.floor((day.overtime_minutes || 0) / 60)}h {String((day.overtime_minutes || 0) % 60).padStart(2, "0")}m
+                              </span>
                             </div>
                           )}
                         </div>
@@ -2879,9 +3049,41 @@ export function AttendancePage() {
                           {activeDayDetail.day.shift_name || "General Shift"} ({activeDayDetail.day.shift_start || "10:30"} - {activeDayDetail.day.shift_end || "19:00"})
                         </div>
                       </div>
+
+                      {(activeDayDetail.day.punch_count > 0 || activeDayDetail.day.punch_in_source) && (
+                        <>
+                          <div style={{ background: "#ecfdf5", padding: "10px", borderRadius: "6px", border: "1px solid #a7f3d0" }}>
+                            <div style={{ color: "#065f46", fontSize: "11px", fontWeight: 600, textTransform: "uppercase" }}>Inside Working Time</div>
+                            <div style={{ fontWeight: 700, color: "#065f46", marginTop: "2px" }}>
+                              {activeDayDetail.day.inside_hours || "0h 00m"} ({activeDayDetail.day.punch_count || 0} swipes)
+                            </div>
+                          </div>
+
+                          <div style={{ background: "#fffbeb", padding: "10px", borderRadius: "6px", border: "1px solid #fde68a" }}>
+                            <div style={{ color: "#92400e", fontSize: "11px", fontWeight: 600, textTransform: "uppercase" }}>Out / Break &amp; Source</div>
+                            <div style={{ fontWeight: 700, color: "#92400e", marginTop: "2px" }}>
+                              {activeDayDetail.day.outside_hours || "0h 00m"} • {formatPunchSourceLabel(activeDayDetail.day.punch_in_source)}
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {activeDayDetail.day.can_view_overtime && (activeDayDetail.day.overtime_minutes || 0) > 0 && (
+                        <div style={{ background: "#eff6ff", padding: "10px", borderRadius: "6px", border: "1px solid #bfdbfe", gridColumn: "1 / -1" }}>
+                          <div style={{ color: "#1e40af", fontSize: "11px", fontWeight: 600, textTransform: "uppercase" }}>Overtime (Permitted View)</div>
+                          <div style={{ fontWeight: 700, color: "#1e3a8a", marginTop: "2px" }}>
+                            +{Math.floor((activeDayDetail.day.overtime_minutes || 0) / 60)}h {String((activeDayDetail.day.overtime_minutes || 0) % 60).padStart(2, "0")}m ({activeDayDetail.day.overtime_minutes} mins)
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "8px", fontSize: "12.5px" }}>
+                      {activeDayDetail.day.is_exempt && (
+                        <div style={{ background: "#dcfce7", color: "#166534", padding: "8px 12px", borderRadius: "6px", fontWeight: 600 }}>
+                          ✓ Attendance Exempt: Marked Complete / Present automatically (excluded from Absent, Late &amp; Early Exit penalties).
+                        </div>
+                      )}
                       {activeDayDetail.day.is_late && (
                         <div style={{ background: "#fef9c3", color: "#854d0e", padding: "8px 12px", borderRadius: "6px", fontWeight: 500 }}>
                           ⚠️ Late Arrival: {activeDayDetail.day.late_minutes} minutes after grace threshold.
@@ -2920,18 +3122,32 @@ export function AttendancePage() {
                     </div>
                   </div>
 
-                  <div style={{ padding: "14px 20px", borderTop: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", background: "#f8fafc" }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setSelectedEmployeeId(activeDayDetail.employee.employee_id);
-                        setCalendarViewMode("individual");
-                        setActiveDayDetail(null);
-                      }}
-                    >
-                      Open {activeDayDetail.employee.employee_name}'s Full Calendar
-                    </button>
+                  <div style={{ padding: "14px 20px", borderTop: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", gap: "8px", flexWrap: "wrap", background: "#f8fafc" }}>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setSelectedEmployeeId(activeDayDetail.employee.employee_id);
+                          setCalendarViewMode("individual");
+                          setActiveDayDetail(null);
+                        }}
+                      >
+                        Open {activeDayDetail.employee.employee_name}'s Full Calendar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setPunchLogDrawerEmpId(activeDayDetail.employee.employee_id);
+                          setPunchLogDrawerDate(activeDayDetail.day.date);
+                          setActiveDayDetail(null);
+                        }}
+                        data-testid="day-detail-view-logs-btn"
+                      >
+                        View IN / OUT Logs
+                      </button>
+                    </div>
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -4027,16 +4243,17 @@ export function AttendancePage() {
                           />
                         </div>
                         <div className="hrms-field-group">
-                          <label className="hrms-field-label">Weekly Off (Sunday only default)</label>
+                          <label className="hrms-field-label">Weekly Off (Weekend)</label>
                           <select
                             className="hrms-field-input"
                             value={policyForm.weekly_off}
                             onChange={(e) => setPolicyForm({ ...policyForm, weekly_off: e.target.value })}
                             data-testid="policy-weekly-off-select"
                           >
-                            <option value="Sunday">Sunday</option>
-                            <option value="Saturday, Sunday">Saturday, Sunday</option>
-                            <option value="Friday, Saturday">Friday, Saturday</option>
+                            <option value="Sunday">Sunday Only</option>
+                            <option value="Saturday, Sunday">Saturday &amp; Sunday</option>
+                            <option value="Saturday">Saturday Only</option>
+                            <option value="Friday, Saturday">Friday &amp; Saturday</option>
                           </select>
                         </div>
                         <div className="hrms-field-group">
@@ -4500,6 +4717,15 @@ export function AttendancePage() {
                             {policyForm.payroll_cycle}
                           </span>
                         </div>
+
+                        <div className="hrms-preview-item">
+                          <span className="hrms-preview-key">Overtime</span>
+                          <span className="hrms-preview-val">
+                            {policyForm.enable_overtime
+                              ? `After +${policyForm.overtime_after_minutes}m (×${policyForm.overtime_multiplier})`
+                              : "Disabled"}
+                          </span>
+                        </div>
                       </div>
 
                       <div style={{ marginTop: 24 }}>
@@ -4520,46 +4746,40 @@ export function AttendancePage() {
             )}
 
             {settingsSubTab === "exemption" && (
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h2 className="hrms-section-title">Attendance Exemption</h2>
-                    <div className="hrms-section-desc">Exemption rules for specific roles, field agents, and executive staff</div>
-                  </div>
-                </div>
-                <div className="hrms-placeholder-box">
-                  <div className="hrms-placeholder-icon">
-                    <IconSettings />
-                  </div>
-                  <h3 className="hrms-placeholder-title">Attendance Exemption Management</h3>
-                  <p className="hrms-placeholder-text">
-                    Configure role-based exemptions from geofencing constraints, strict punch windows, and automated late markings.
-                  </p>
-                </div>
-              </div>
+              <AttendanceExemptionPanel
+                employees={employees}
+                canConfigure={canConfigureAttendance}
+              />
             )}
 
             {settingsSubTab === "overtime" && (
-              <div className="card">
-                <div className="card-header">
-                  <div>
-                    <h2 className="hrms-section-title">Overtime</h2>
-                    <div className="hrms-section-desc">Overtime threshold calculations, approvals, and payout rules</div>
-                  </div>
-                </div>
-                <div className="hrms-placeholder-box">
-                  <div className="hrms-placeholder-icon">
-                    <IconClock />
-                  </div>
-                  <h3 className="hrms-placeholder-title">Overtime Calculation Rules</h3>
-                  <p className="hrms-placeholder-text">
-                    Set up overtime multipliers, minimum extra duration thresholds, weekend overtime policies, and supervisor approval chains.
-                  </p>
-                </div>
-              </div>
+              <OvertimeSettingsPanel
+                policyForm={{
+                  shift_start_time: policyForm.shift_start_time,
+                  shift_end_time: policyForm.shift_end_time,
+                  enable_overtime: policyForm.enable_overtime ?? false,
+                  overtime_after_minutes: policyForm.overtime_after_minutes ?? 30,
+                  overtime_multiplier: policyForm.overtime_multiplier ?? 1.5,
+                  weekend_overtime: policyForm.weekend_overtime ?? false,
+                  holiday_overtime: policyForm.holiday_overtime ?? false,
+                }}
+                setPolicyForm={(patch) => setPolicyForm((prev) => ({ ...prev, ...patch }))}
+                onSave={() => handleSavePolicy()}
+                saving={policySaving}
+                canConfigure={canConfigureAttendance}
+              />
             )}
           </div>
         )}
+        <PunchLogDrawer
+          isOpen={Boolean(punchLogDrawerDate)}
+          onClose={() => {
+            setPunchLogDrawerDate(null);
+            setPunchLogDrawerEmpId(null);
+          }}
+          employeeId={punchLogDrawerEmpId || selectedEmployeeId || null}
+          targetDate={punchLogDrawerDate || ""}
+        />
       </main>
     </AppShell>
   );

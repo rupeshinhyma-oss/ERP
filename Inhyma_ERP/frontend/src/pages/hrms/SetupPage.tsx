@@ -22,6 +22,8 @@ import {
   UnifiedPlacePrediction,
 } from "@/lib/googleMaps";
 import "./hrms.css";
+import { BiometricSetupTab } from "@/components/BiometricSetupTab";
+import { AttendanceReportSummaryPanel } from "@/components/AttendanceReportSummaryPanel";
 
 // ---------------------------------------------------------------------------
 // Type Definitions
@@ -185,6 +187,7 @@ function SetupLeaveTypesSkeletonRows({ rowCount = 4 }: { rowCount?: number }) {
           <td><span className="skeleton-line" style={{ width: index % 2 === 0 ? "70%" : "50%", height: 14 }} /></td>
           <td><span className="skeleton-badge" style={{ width: 50, height: 20 }} /></td>
           <td><span className="skeleton-line" style={{ width: 70, height: 14 }} /></td>
+          <td><span className="skeleton-badge" style={{ width: 48, height: 20 }} /></td>
           <td><span className="skeleton-line" style={{ width: 35, height: 14 }} /></td>
           <td><span className="skeleton-line" style={{ width: 35, height: 14 }} /></td>
           <td><span className="skeleton-badge" style={{ width: 45, height: 20 }} /></td>
@@ -249,6 +252,7 @@ function SetupEmployeeLocationsSkeletonRows({ rowCount = 5 }: { rowCount?: numbe
           <td><span className="skeleton-badge" style={{ width: 80, height: 20 }} /></td>
           <td><span className="skeleton-badge" style={{ width: 120, height: 24 }} /></td>
           <td><span className="skeleton-line" style={{ width: 100, height: 16 }} /></td>
+          <td><span className="skeleton-badge" style={{ width: 90, height: 20 }} /></td>
           <td><span className="skeleton-badge" style={{ width: 60, height: 20 }} /></td>
           <td><span className="skeleton-line" style={{ width: 90, height: 28 }} /></td>
         </tr>
@@ -302,7 +306,7 @@ function SetupReturnTimerSkeletonRows({ rowCount = 5 }: { rowCount?: number }) {
 
 export function SetupPage() {
   const [activeTab, setActiveTab] = useState<
-    "leaveTypes" | "expenseSettings" | "geoFencing" | "detailedTracking" | "returnTimer" | "attendanceDownload" | "employeeLocations"
+    "leaveTypes" | "expenseSettings" | "geoFencing" | "biometric" | "detailedTracking" | "returnTimer" | "attendanceDownload" | "employeeLocations"
   >("leaveTypes");
 
   // Notifications -> Floating Toasts
@@ -354,6 +358,7 @@ export function SetupPage() {
   const canSeeLeaveTypesTab = canViewSetup || canConfigureLeave;
   const canSeeExpenseSettingsTab = canViewSetup || canConfigureExpenses;
   const canSeeGeoFencingTab = canViewSetup || canConfigureAttendance;
+  const canSeeBiometricTab = canViewSetup || canConfigureAttendance;
   const canSeeEmployeeLocationsTab = canViewSetup || canManageLocationAssignments;
   const canSeeDetailedTrackingTab = canViewSetup || canConfigureAttendance;
   const canSeeReturnTimerTab = canViewSetup || canConfigureAttendance;
@@ -378,6 +383,7 @@ export function SetupPage() {
     if (canSeeLeaveTypesTab) permittedTabs.push("leaveTypes");
     if (canSeeExpenseSettingsTab) permittedTabs.push("expenseSettings");
     if (canSeeGeoFencingTab) permittedTabs.push("geoFencing");
+    if (canSeeBiometricTab) permittedTabs.push("biometric");
     if (canSeeEmployeeLocationsTab) permittedTabs.push("employeeLocations");
     if (canSeeDetailedTrackingTab) permittedTabs.push("detailedTracking");
     if (canSeeReturnTimerTab) permittedTabs.push("returnTimer");
@@ -390,6 +396,7 @@ export function SetupPage() {
     canSeeLeaveTypesTab,
     canSeeExpenseSettingsTab,
     canSeeGeoFencingTab,
+    canSeeBiometricTab,
     canSeeEmployeeLocationsTab,
     canSeeDetailedTrackingTab,
     canSeeReturnTimerTab,
@@ -420,12 +427,17 @@ export function SetupPage() {
   const [empLocSearch, setEmpLocSearch] = useState("");
   const [empLocDeptFilter, setEmpLocDeptFilter] = useState("");
   const [empLocOfficeFilter, setEmpLocOfficeFilter] = useState("");
+  const [biometricDevicesList, setBiometricDevicesList] = useState<Array<{ id: string; name: string; serial_number: string; vendor: string; direction: string; location_name?: string | null; is_active: boolean }>>([]);
+  const [biometricEnrollmentsList, setBiometricEnrollmentsList] = useState<Array<{ id: string; user_id: string; device_id: string | null; device_name?: string | null; device_user_id: string; rfid_card_no?: string | null; is_active: boolean }>>([]);
 
-  // Modal: Assign / Edit
+  // Modal: Assign / Edit (Office Locations + Biometric Machines)
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [selectedEmpLocation, setSelectedEmpLocation] = useState<EmployeeLocationOverview | null>(null);
   const [assignPrimaryId, setAssignPrimaryId] = useState("");
   const [assignAdditionalIds, setAssignAdditionalIds] = useState<string[]>([]);
+  const [assignDeviceIds, setAssignDeviceIds] = useState<string[]>([]);
+  const [assignDevicePin, setAssignDevicePin] = useState("");
+  const [assignRfidCard, setAssignRfidCard] = useState("");
   const [locationToAddId, setLocationToAddId] = useState("");
   const [assignNotes, setAssignNotes] = useState("");
   const [isSavingAssignments, setIsSavingAssignments] = useState(false);
@@ -462,13 +474,33 @@ export function SetupPage() {
     }
   };
 
+  const fetchBiometricAssignmentData = async () => {
+    try {
+      const [devRes, enrRes] = await Promise.all([
+        apiGet<any[]>("/hrms/setup/biometric-devices"),
+        apiGet<any[]>("/hrms/setup/biometric-enrollments"),
+      ]);
+      setBiometricDevicesList(Array.isArray(devRes?.data) ? devRes.data : []);
+      setBiometricEnrollmentsList(Array.isArray(enrRes?.data) ? enrRes.data : []);
+    } catch {
+      // Non-fatal: location assignments still render cleanly
+    }
+  };
+
   const handleOpenAssignModal = (emp: EmployeeLocationOverview) => {
     if (locations.length === 0) {
       fetchLocations();
     }
+    fetchBiometricAssignmentData();
     setSelectedEmpLocation(emp);
     setAssignPrimaryId(emp.primary_location?.location_id || "");
     setAssignAdditionalIds(emp.additional_locations?.map((l) => l.location_id) || []);
+    const empEnrollments = biometricEnrollmentsList.filter(
+      (e) => e.user_id === emp.employee_id && e.is_active && e.device_id
+    );
+    setAssignDeviceIds(Array.from(new Set(empEnrollments.map((e) => e.device_id as string))));
+    setAssignDevicePin(empEnrollments[0]?.device_user_id || emp.employee_code || "");
+    setAssignRfidCard(empEnrollments[0]?.rfid_card_no || "");
     setLocationToAddId("");
     setAssignNotes("");
     setAssignModalError(null);
@@ -494,13 +526,23 @@ export function SetupPage() {
         `/hrms/setup/employee-locations/${selectedEmpLocation.employee_id}`,
         payload
       );
+      // Sync assigned biometric machines alongside office locations when machines exist
+      if (biometricDevicesList.length > 0 || assignDeviceIds.length > 0) {
+        await apiPut(`/hrms/setup/employee-biometric-machines/${selectedEmpLocation.employee_id}`, {
+          device_ids: assignDeviceIds,
+          device_user_id: assignDevicePin.trim() || undefined,
+          rfid_card_no: assignRfidCard.trim() || null,
+          notes: assignNotes.trim() || undefined,
+        });
+      }
       if (res?.data) {
-        showSuccess(`Office locations updated for ${selectedEmpLocation.employee_name}.`);
+        showSuccess(`Locations & biometric machines updated for ${selectedEmpLocation.employee_name}.`);
         setAssignModalOpen(false);
         fetchEmployeeLocations();
+        fetchBiometricAssignmentData();
       }
     } catch (err: any) {
-      setAssignModalError(err.message || "Failed to update employee location assignment.");
+      setAssignModalError(err.message || "Failed to update employee location & machine assignment.");
     } finally {
       setIsSavingAssignments(false);
     }
@@ -770,6 +812,7 @@ export function SetupPage() {
   const [exportSingleDate, setExportSingleDate] = useState<string>(todayStr);
 
   const [exportEmployeeId, setExportEmployeeId] = useState<string>("ALL");
+  const [includeBiometricDetails, setIncludeBiometricDetails] = useState<boolean>(true);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportStatusText, setExportStatusText] = useState<string | null>(null);
   const [lastExportEmptyNotice, setLastExportEmptyNotice] = useState<string | null>(null);
@@ -855,6 +898,9 @@ export function SetupPage() {
 
       if (exportEmployeeId && exportEmployeeId !== "ALL") {
         params.append("employee_id", exportEmployeeId);
+      }
+      if (includeBiometricDetails) {
+        params.append("include_biometric_details", "true");
       }
 
       params.append("_t", Date.now().toString());
@@ -1543,6 +1589,10 @@ export function SetupPage() {
     if (activeTab === "leaveTypes" && canSeeLeaveTypesTab) fetchLeaveTypes();
     else if (activeTab === "expenseSettings" && canSeeExpenseSettingsTab) fetchExpenseData();
     else if (activeTab === "geoFencing" && canSeeGeoFencingTab) fetchLocations();
+    else if (activeTab === "biometric" && canSeeBiometricTab) {
+      fetchLocations();
+      fetchEmployeesList();
+    }
     else if (activeTab === "detailedTracking" && canSeeDetailedTrackingTab) {
       fetchDetailedTrackingEmployees();
     } else if (activeTab === "returnTimer" && canSeeReturnTimerTab) {
@@ -1552,12 +1602,14 @@ export function SetupPage() {
     } else if (activeTab === "employeeLocations" && canSeeEmployeeLocationsTab) {
       fetchEmployeeLocations();
       fetchLocations();
+      fetchBiometricAssignmentData();
     }
   }, [
     activeTab,
     canSeeLeaveTypesTab,
     canSeeExpenseSettingsTab,
     canSeeGeoFencingTab,
+    canSeeBiometricTab,
     canSeeDetailedTrackingTab,
     canSeeReturnTimerTab,
     canSeeAttendanceDownloadTab,
@@ -1628,6 +1680,17 @@ export function SetupPage() {
               <span>Geo Fencing</span>
             </button>
           )}
+          {canSeeBiometricTab && (
+            <button
+              type="button"
+              className={`hrms-tab-btn ${activeTab === "biometric" ? "active" : ""}`}
+              onClick={() => setActiveTab("biometric")}
+              data-testid="tab-biometric-setup"
+            >
+              <IconClock />
+              <span>Biometric Machines</span>
+            </button>
+          )}
           {canSeeEmployeeLocationsTab && (
             <button
               type="button"
@@ -1676,6 +1739,7 @@ export function SetupPage() {
         {!canSeeLeaveTypesTab &&
           !canSeeExpenseSettingsTab &&
           !canSeeGeoFencingTab &&
+          !canSeeBiometricTab &&
           !canSeeEmployeeLocationsTab &&
           !canSeeDetailedTrackingTab &&
           !canSeeReturnTimerTab &&
@@ -1714,6 +1778,7 @@ export function SetupPage() {
                         <th>Leave Name</th>
                         <th>Code</th>
                         <th>Category</th>
+                        <th>Pay Type</th>
                         <th>Annual Balance</th>
                         <th>Max Consecutive</th>
                         <th>Carry Forward</th>
@@ -1742,6 +1807,7 @@ export function SetupPage() {
                         <th>Leave Name</th>
                         <th>Code</th>
                         <th>Category</th>
+                        <th>Pay Type</th>
                         <th>Annual Balance</th>
                         <th>Max Consecutive</th>
                         <th>Carry Forward</th>
@@ -2531,6 +2597,26 @@ export function SetupPage() {
                 </div>
               </div>
             </div>
+
+            <div style={{ maxWidth: "1100px", margin: "0 auto" }}>
+              <AttendanceReportSummaryPanel
+                startDate={
+                  exportMode === "calendar_month"
+                    ? calendarMonthStartDate
+                    : exportMode === "single_day"
+                    ? exportSingleDate
+                    : exportStartDate
+                }
+                endDate={
+                  exportMode === "calendar_month"
+                    ? calendarMonthEndDate
+                    : exportMode === "single_day"
+                    ? exportSingleDate
+                    : exportEndDate
+                }
+                employeeId={exportEmployeeId}
+              />
+            </div>
           </div>
         )}
 
@@ -2864,7 +2950,7 @@ export function SetupPage() {
         {/* ================================================================= */}
         {activeTab === "attendanceDownload" && canSeeAttendanceDownloadTab && (
           <div className="hrms-tab-content">
-            <div className="card" style={{ maxWidth: "760px", margin: "0 auto" }}>
+            <div className="card" style={{ maxWidth: "1100px", margin: "0 auto" }}>
               <div className="card-header" style={{ borderBottom: "1px solid var(--color-border, #e2e8f0)" }}>
                 <div>
                   <h2 className="hrms-section-title">Attendance Excel Export</h2>
@@ -2981,7 +3067,7 @@ export function SetupPage() {
                           style={{ fontSize: "11.5px", padding: "3px 10px" }}
                           onClick={() => handleSelectQuickMonth("thisMonth")}
                         >
-                          This Month (October 2026)
+                          This Month ({MONTH_NAMES[currentMonthNum - 1]} {currentYearNum})
                         </button>
                         <button
                           type="button"
@@ -2989,7 +3075,7 @@ export function SetupPage() {
                           style={{ fontSize: "11.5px", padding: "3px 10px" }}
                           onClick={() => handleSelectQuickMonth("lastMonth")}
                         >
-                          Last Month (September 2026)
+                          Last Month ({MONTH_NAMES[new Date(currentYearNum, currentMonthNum - 2, 1).getMonth()]} {new Date(currentYearNum, currentMonthNum - 2, 1).getFullYear()})
                         </button>
                       </div>
 
@@ -3071,31 +3157,69 @@ export function SetupPage() {
                   </div>
                 )}
 
+                {/* Include Biometric & Door Details Toggle */}
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "10px",
+                    padding: "12px 14px",
+                    borderRadius: "8px",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    cursor: "pointer",
+                    fontSize: "13px",
+                    color: "#1e3a8a",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeBiometricDetails}
+                    onChange={(e) => setIncludeBiometricDetails(e.target.checked)}
+                    data-testid="include-biometric-details-checkbox"
+                    style={{ marginTop: "3px" }}
+                  />
+                  <span>
+                    <strong>Include Biometric &amp; Door IN/OUT Details (4-Tab Complete Report)</strong>
+                    <div style={{ fontSize: "12px", color: "#3b82f6", marginTop: "2px" }}>
+                      Adds <em>Biometric &amp; Working Summary</em> (inside vs out/break time, swipe counts), <em>Daily Entry &amp; Exit Sessions</em> (every lunch/break pair), and <em>Raw Door &amp; Punch Log</em> (incl. denied &amp; debounced swipes). Uncheck for the classic 1-tab Attendance Matrix.
+                    </div>
+                  </span>
+                </label>
+
                 {/* Fields Included Preview Card */}
                 <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "16px" }}>
                   <div style={{ fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "8px", textTransform: "uppercase" }}>
-                    📋 Unified Attendance Matrix Workbook (.xlsx)
+                    {includeBiometricDetails
+                      ? "📋 Complete Biometric & Attendance Workbook (.xlsx — 4 Worksheets)"
+                      : "📋 Unified Attendance Matrix Workbook (.xlsx — 1 Worksheet)"}
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "10px", fontSize: "12px", color: "#475569" }}>
                     <div>
-                      <strong style={{ color: "#0f172a" }}>Worksheet: Attendance Matrix</strong> — Single consolidated worksheet combining employee identification, payroll reconciliation totals, and calendar day attendance (Day 1 to {daysInSelectedMonth}).
+                      <strong style={{ color: "#0f172a" }}>Worksheet 1: Attendance Matrix</strong> — Employee identification, payroll reconciliation totals, and calendar day attendance (Day 1 to {daysInSelectedMonth}).
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "4px", marginTop: "6px", color: "#64748b" }}>
                         <div>• Employee Code & Name (Frozen)</div>
                         <div>• Branch & Department</div>
-                        <div>• Employment Type & DOJ</div>
                         <div>• Total Working Days & Paid Days</div>
                         <div>• Present & Absent Days</div>
                         <div>• Paid & Unpaid Leave</div>
-                        <div>• Total Working & Shift Hours</div>
-                        <div>• Total Overtime & Week-Offs</div>
-                        <div>• Total Holidays & DB Punches</div>
                         <div>• Daily Status, In/Out (IST) & Hours</div>
                         <div>• Daily Shift, OT & Regularization</div>
+                        {includeBiometricDetails && <div>• Door / GPS Source & Break Summary</div>}
                       </div>
                     </div>
+                    {includeBiometricDetails && (
+                      <>
+                        <div><strong style={{ color: "#0f172a" }}>Worksheet 2: Biometric &amp; Working Summary</strong> — Actual inside working time, total out/break time, span hours, biometric vs GPS swipes, denied &amp; debounced counts per employee.</div>
+                        <div><strong style={{ color: "#0f172a" }}>Worksheet 3: Daily Entry &amp; Exit Sessions</strong> — Every paired IN → OUT session across lunch, tea, and mid-day exits with duration and machine/office name.</div>
+                        <div><strong style={{ color: "#0f172a" }}>Worksheet 4: Raw Door &amp; Punch Log</strong> — Complete chronological audit trail of all swipes including denied access attempts and GPS accuracy/distance.</div>
+                      </>
+                    )}
                   </div>
                   <div style={{ fontSize: "11px", color: "#059669", marginTop: "10px", borderTop: "1px solid #e2e8f0", paddingTop: "8px", fontWeight: 600 }}>
-                    ✓ Exactly one worksheet. Frozen header rows & employee identification with full horizontal and vertical scrolling.
+                    {includeBiometricDetails
+                      ? "✓ 4 structured worksheets with frozen headers, formula-safe cells, and color-coded status/denial highlights."
+                      : "✓ Exactly one worksheet. Frozen header rows & employee identification with full horizontal and vertical scrolling."}
                   </div>
                 </div>
 
@@ -3122,7 +3246,41 @@ export function SetupPage() {
                 </div>
               </div>
             </div>
+
+            <div style={{ maxWidth: "1100px", margin: "0 auto" }}>
+              <AttendanceReportSummaryPanel
+                startDate={
+                  exportMode === "calendar_month"
+                    ? calendarMonthStartDate
+                    : exportMode === "single_day"
+                    ? exportSingleDate
+                    : exportStartDate
+                }
+                endDate={
+                  exportMode === "calendar_month"
+                    ? calendarMonthEndDate
+                    : exportMode === "single_day"
+                    ? exportSingleDate
+                    : exportEndDate
+                }
+                employeeId={exportEmployeeId}
+              />
+            </div>
           </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* SUB-TAB: BIOMETRIC MACHINES & DOOR ACCESS                         */}
+        {/* ================================================================= */}
+        {activeTab === "biometric" && canSeeBiometricTab && (
+          <BiometricSetupTab
+            canConfigure={canConfigureAttendance}
+            locations={locations}
+            onDevicesChanged={fetchBiometricAssignmentData}
+            onGoToAssignments={
+              canSeeEmployeeLocationsTab ? () => setActiveTab("employeeLocations") : undefined
+            }
+          />
         )}
 
         {/* ================================================================= */}
@@ -3251,6 +3409,7 @@ export function SetupPage() {
                           <th>Department</th>
                           <th>Primary Location</th>
                           <th>Additional Locations</th>
+                          <th>Biometric Machines</th>
                           <th>Permitted Offices</th>
                           <th>Actions</th>
                         </tr>
@@ -3281,6 +3440,7 @@ export function SetupPage() {
                           <th>Department</th>
                           <th>Primary Location</th>
                           <th>Additional Locations</th>
+                          <th>Biometric Machines</th>
                           <th>Permitted Offices</th>
                           <th>Actions</th>
                         </tr>
@@ -3397,6 +3557,36 @@ export function SetupPage() {
                                 ) : (
                                   <span style={{ fontSize: "12px", color: "#94a3b8" }}>— None</span>
                                 )}
+                              </td>
+                              <td>
+                                {(() => {
+                                  const empMachines = biometricEnrollmentsList.filter(
+                                    (e) => e.user_id === emp.employee_id && e.is_active && e.device_id
+                                  );
+                                  if (empMachines.length === 0) {
+                                    return <span style={{ fontSize: "12px", color: "#94a3b8" }}>— None</span>;
+                                  }
+                                  return (
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                                      {empMachines.map((m) => (
+                                        <span
+                                          key={m.id}
+                                          style={{
+                                            background: "#eff6ff",
+                                            border: "1px solid #bfdbfe",
+                                            color: "#1e40af",
+                                            borderRadius: "4px",
+                                            padding: "2px 6px",
+                                            fontSize: "11.5px",
+                                            fontWeight: 600,
+                                          }}
+                                        >
+                                          {m.device_name || "Machine"} ({m.device_user_id})
+                                        </span>
+                                      ))}
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td>
                                 <span
@@ -4179,7 +4369,9 @@ export function SetupPage() {
               <div className="hrms-modal-header">
                 <div>
                   <h3 style={{ margin: 0, fontSize: "16px" }}>
-                    {canManageLocationAssignments ? "Manage Office Locations" : "View Office Locations"}
+                    {canManageLocationAssignments
+                      ? "Manage Office Locations & Biometric Machines"
+                      : "View Office Locations & Biometric Machines"}
                   </h3>
                   <div style={{ fontSize: "12px", color: "var(--color-muted, #64748b)", marginTop: "2px" }}>
                     {selectedEmpLocation.employee_name} ({selectedEmpLocation.employee_code || selectedEmpLocation.employee_id}) • {selectedEmpLocation.department || "General"}
@@ -4372,6 +4564,117 @@ export function SetupPage() {
                     )}
                   </div>
 
+                  {/* Section 3: Assigned Biometric Machines (Punch via Machine OR GPS) */}
+                  <div style={{ marginBottom: "20px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px" }}>
+                      <label style={{ fontWeight: 700, fontSize: "13px", color: "#1e293b" }}>
+                        Assigned Biometric Machines (Optional)
+                      </label>
+                      {assignDeviceIds.length > 0 && canManageLocationAssignments && (
+                        <button
+                          type="button"
+                          style={{ background: "none", border: "none", color: "#0284c7", fontSize: "12px", cursor: "pointer", fontWeight: 600 }}
+                          onClick={() => setAssignDeviceIds([])}
+                          disabled={isSavingAssignments}
+                        >
+                          Clear machines
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "10px" }}>
+                      Assign one or more biometric/door machines. Employees can punch IN/OUT using any assigned machine OR any permitted GPS office location above.
+                    </div>
+                    {biometricDevicesList.filter((d) => d.is_active).length === 0 ? (
+                      <div style={{ background: "#f8fafc", border: "1px dashed #cbd5e1", padding: "12px", borderRadius: "6px", fontSize: "12.5px", color: "#64748b", textAlign: "center" }}>
+                        No active biometric machines configured yet. Add one in the <strong>Biometric Machines</strong> tab first.
+                      </div>
+                    ) : (
+                      <>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>
+                          <div>
+                            <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569", display: "block", marginBottom: "3px" }}>
+                              Machine User ID / PIN
+                            </label>
+                            <input
+                              type="text"
+                              className="form-control"
+                              placeholder={selectedEmpLocation.employee_code || "Auto-assigned"}
+                              value={assignDevicePin}
+                              onChange={(e) => setAssignDevicePin(e.target.value)}
+                              disabled={!canManageLocationAssignments || isSavingAssignments}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569", display: "block", marginBottom: "3px" }}>
+                              RFID Card No (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              className="form-control"
+                              placeholder="e.g. 00123456"
+                              value={assignRfidCard}
+                              onChange={(e) => setAssignRfidCard(e.target.value)}
+                              disabled={!canManageLocationAssignments || isSavingAssignments}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "180px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "10px", background: "#ffffff" }}>
+                          {biometricDevicesList
+                            .filter((d) => d.is_active)
+                            .map((dev) => {
+                              const isChecked = assignDeviceIds.includes(dev.id);
+                              return (
+                                <label
+                                  key={dev.id}
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: "10px",
+                                    padding: "8px 10px",
+                                    borderRadius: "6px",
+                                    background: isChecked ? "#eff6ff" : "#f8fafc",
+                                    border: `1px solid ${isChecked ? "#bfdbfe" : "#e2e8f0"}`,
+                                    cursor: canManageLocationAssignments ? "pointer" : "default",
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    disabled={!canManageLocationAssignments || isSavingAssignments}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setAssignDeviceIds((prev) => (prev.includes(dev.id) ? prev : [...prev, dev.id]));
+                                      } else {
+                                        setAssignDeviceIds((prev) => prev.filter((id) => id !== dev.id));
+                                      }
+                                    }}
+                                    style={{ width: "16px", height: "16px" }}
+                                  />
+                                  <div style={{ flex: 1 }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                      <span style={{ fontWeight: 700, fontSize: "13px", color: "#0f172a" }}>{dev.name}</span>
+                                      <span style={{ background: "#e2e8f0", color: "#334155", fontSize: "11px", fontWeight: 600, padding: "1px 6px", borderRadius: "4px" }}>
+                                        {dev.vendor} • {dev.direction}
+                                      </span>
+                                      {dev.location_name && (
+                                        <span style={{ fontSize: "11.5px", color: "#64748b" }}>{dev.location_name}</span>
+                                      )}
+                                      {isChecked && (
+                                        <span style={{ color: "#1d4ed8", fontSize: "11.5px", fontWeight: 700, marginLeft: "auto" }}>
+                                          ✓ Assigned
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div style={{ fontSize: "11px", color: "#64748b" }}>SN: {dev.serial_number}</div>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+
                   {/* Section 4: Improved Authorized Locations Summary */}
                   {assignPrimaryId && (
                     <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
@@ -4400,7 +4703,7 @@ export function SetupPage() {
                         })}
                       </ul>
                       <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0369a1", borderTop: "1px solid #e2e8f0", paddingTop: "8px" }}>
-                        Total permitted locations: {1 + assignAdditionalIds.length}
+                        Total permitted locations: {1 + assignAdditionalIds.length} • Assigned biometric machines: {assignDeviceIds.length}
                       </div>
                     </div>
                   )}
@@ -4438,7 +4741,7 @@ export function SetupPage() {
                       className="btn btn-primary"
                       disabled={isSavingAssignments || !assignPrimaryId}
                     >
-                      {isSavingAssignments ? "Saving..." : "Save Locations"}
+                      {isSavingAssignments ? "Saving..." : "Save Locations & Machines"}
                     </button>
                   )}
                 </div>

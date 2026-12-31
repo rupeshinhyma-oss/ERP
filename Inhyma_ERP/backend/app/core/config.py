@@ -219,6 +219,16 @@ class Settings(BaseSettings):
         "JWT_SECRET_KEY, in every non-local environment. Rotating this key makes every "
         "previously-encrypted member password unrecoverable.",
     )
+    BIOMETRIC_ENCRYPTION_KEY: str | None = Field(
+        default=None,
+        description="Optional dedicated encryption key for biometric device HMAC secrets. "
+        "Set independently of JWT_SECRET_KEY in production so JWT rotation never breaks paired terminals.",
+    )
+    ALLOW_BIOMETRIC_SIMULATOR: bool = Field(
+        default=False,
+        description="Explicit opt-in flag to allow simulated biometric punches when ENVIRONMENT=production "
+        "(keep false in real production; use only on dedicated staging environments).",
+    )
     JWT_ISSUER: str = "erp-backend"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 365  # 1 year; access tokens stay short and renew through it
@@ -574,6 +584,19 @@ class Settings(BaseSettings):
                 "production environment. Set a strong, random MEMBER_PASSWORD_ENCRYPTION_KEY "
                 "via the environment."
             )
+        if self.is_production:
+            bio_key = (self.BIOMETRIC_ENCRYPTION_KEY or "").strip()
+            if bio_key and ("CHANGE-ME" in bio_key or len(bio_key) < 24):
+                raise RuntimeError(
+                    "BIOMETRIC_ENCRYPTION_KEY must be at least 24 characters and not a placeholder in production."
+                )
+            elif not bio_key:
+                import logging as _logging
+
+                _logging.getLogger("app.core.config").warning(
+                    "BIOMETRIC_ENCRYPTION_KEY is unset in production; falling back to JWT_SECRET_KEY. "
+                    "Set a dedicated BIOMETRIC_ENCRYPTION_KEY so JWT rotation never breaks paired terminals."
+                )
         if self.is_production and ("*" in self.cors_allowed_origins_list or not self.CORS_ALLOWED_ORIGINS):
             raise RuntimeError(
                 "CORS_ALLOWED_ORIGINS cannot be wildcard '*' or empty in production when credentials are enabled."

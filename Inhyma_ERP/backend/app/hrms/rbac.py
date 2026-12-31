@@ -429,6 +429,23 @@ class HrmsUserContext:
             or self.has_perm("hrms.setup")
         )
 
+    def can_view_overtime(self) -> bool:
+        """True if user can view calculated overtime minutes/hours in attendance & reports."""
+        if self.is_admin:
+            return True
+        if not self.is_module_allowed_by_location("attendance"):
+            return False
+        if self.is_denied("hrms.attendance.overtime.view", "hrms.attendance.overtime", "hrms.attendance"):
+            return False
+        return (
+            self.has_perm("hrms.manage")
+            or self.has_perm("hrms.attendance.overtime.view")
+            or self.has_perm("hrms.attendance.overtime")
+            or self.has_perm("hrms.attendance.configure")
+            or self.has_perm("hrms.attendance.approve")
+            or self.has_perm("hrms.approve")
+        )
+
     def can_configure_leave(self) -> bool:
         """Leave types, plans, holidays & balance adjustment configuration (separate from viewing and approvals)."""
         if self.is_admin:

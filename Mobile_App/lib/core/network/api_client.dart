@@ -72,7 +72,7 @@ class ApiClient {
   final String? offlineKey;
 
   /// Writes that must never be replayed later (auth, devices, GPS punches / tracking, uploads).
-  static final _noQueue = RegExp(r'^/(auth|mobile|global)/|/punch-(in|out)|/tracking/|/check-(in|out)|upload|/read(-all)?$');
+  static final _noQueue = RegExp(r'^/(auth|mobile|global)/|/punch-(in|out)|/biometric-punch|/tracking/|/check-(in|out)|upload|/read(-all)?$');
   final Dio _dio;
   static const _uuid = Uuid();
   static const _maxGetRetries = 2;

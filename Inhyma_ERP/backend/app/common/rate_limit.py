@@ -42,6 +42,8 @@ class RateLimiter:
 public_rfq_limiter = RateLimiter(max_attempts=60, window_seconds=60)
 forgot_password_limiter = RateLimiter(max_attempts=5, window_seconds=300)
 webhook_limiter = RateLimiter(max_attempts=120, window_seconds=60)
+biometric_device_limiter = RateLimiter(max_attempts=120, window_seconds=60)
+biometric_sim_limiter = RateLimiter(max_attempts=60, window_seconds=60)
 
 
 def enforce_rate_limit(limiter: RateLimiter, request: Request, key_suffix: str = "") -> None:

@@ -239,6 +239,17 @@ class HrmsAttendancePolicy(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     flexible_shift: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     grace_extension: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # Hybrid Biometric + Geofence & IN/OUT Pairing Rules
+    attendance_mode: Mapped[str] = mapped_column(String(50), default="BIOMETRIC_OR_GEOFENCE", nullable=False)
+    allow_mobile_biometric_punch: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    door_debounce_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    pairing_rule: Mapped[str] = mapped_column(String(50), default="FIRST_IN_LAST_OUT", nullable=False)
+
+    # Overtime Calculation Rules
+    enable_overtime: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    overtime_after_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    overtime_multiplier: Mapped[float] = mapped_column(Float, default=1.5, nullable=False)
+
 
 class HrmsAttendance(Base, UUIDPrimaryKeyMixin, TimestampMixin, VersionMixin):
     """
@@ -271,6 +282,21 @@ class HrmsAttendance(Base, UUIDPrimaryKeyMixin, TimestampMixin, VersionMixin):
     regularization_status: Mapped[str] = mapped_column(String(50), default="NONE", nullable=False, index=True)
     regularization_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     regularization_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Punch Source & Multi-Punch IN/OUT Tracking Summary
+    punch_in_source: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    punch_out_source: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    punch_in_device_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("hrms_biometric_devices.id", ondelete="SET NULL"), nullable=True
+    )
+    punch_out_device_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("hrms_biometric_devices.id", ondelete="SET NULL"), nullable=True
+    )
+    total_inside_minutes: Mapped[int | None] = mapped_column(Integer, default=0, nullable=True)
+    total_outside_minutes: Mapped[int | None] = mapped_column(Integer, default=0, nullable=True)
+    punch_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    has_unpaired_punch: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    overtime_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("employee_id", "attendance_date", name="uq_hrms_attendance_employee_date"),
@@ -1092,6 +1118,186 @@ class HrmsGeofenceViolation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     # Relationships
     employee: Mapped["User"] = relationship("User", foreign_keys=[employee_id], lazy="selectin")
+
+
+class HrmsBiometricDevice(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, VersionMixin):
+    """
+    Physical biometric attendance machine / door access controller registry.
+
+    Vendor-agnostic: terminals (or a lightweight LAN bridge agent) push signed
+    HTTPS event batches using per-device API key + HMAC secret. Raw biometric
+    templates are NEVER stored in the ERP database.
+    """
+
+    __tablename__ = "hrms_biometric_devices"
+
+    name: Mapped[str] = mapped_column(String(150), nullable=False, index=True)
+    serial_number: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    vendor: Mapped[str] = mapped_column(String(50), default="GENERIC", nullable=False)
+    location_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("hrms_locations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    direction: Mapped[str] = mapped_column(String(20), default="BOTH", nullable=False)  # IN, OUT, BOTH
+    is_door_access: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    api_key_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    hmac_secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    location: Mapped["HrmsLocation | None"] = relationship("HrmsLocation", foreign_keys=[location_id], lazy="selectin")
+
+
+class HrmsAttendanceExemption(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, VersionMixin):
+    """
+    Employees exempted from attendance absence, late-mark, early-exit, and missing-punch
+    penalties. Default record on working days is PRESENT (Complete) in calendars & reports.
+    """
+
+    __tablename__ = "hrms_attendance_exemptions"
+    __table_args__ = (
+        Index(
+            "uq_hrms_att_exemption_emp_active",
+            "employee_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND is_active = true"),
+            sqlite_where=text("deleted_at IS NULL AND is_active = 1"),
+        ),
+    )
+
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reason: Mapped[str] = mapped_column(String(255), default="Executive / Field Exemption", nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exempt_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    exempt_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    employee: Mapped["User"] = relationship("User", foreign_keys=[employee_id], lazy="selectin")
+
+
+class HrmsEmployeeBiometricEnrollment(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, VersionMixin):
+    """
+    Maps an ERP employee (users.id) to their biometric terminal user ID / PIN and/or
+    RFID door-access card number. Stores NO raw fingerprint or face templates.
+    """
+
+    __tablename__ = "hrms_employee_biometric_enrollments"
+    __table_args__ = (
+        Index(
+            "uq_hrms_bio_enroll_device_user",
+            "device_id",
+            "device_user_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND is_active = true AND device_id IS NOT NULL"),
+            sqlite_where=text("deleted_at IS NULL AND is_active = 1 AND device_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_hrms_bio_enroll_global_user",
+            "device_user_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND is_active = true AND device_id IS NULL"),
+            sqlite_where=text("deleted_at IS NULL AND is_active = 1 AND device_id IS NULL"),
+        ),
+        Index(
+            "uq_hrms_bio_enroll_user_scope",
+            "user_id",
+            "device_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND device_id IS NOT NULL"),
+            sqlite_where=text("deleted_at IS NULL AND device_id IS NOT NULL"),
+        ),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("hrms_biometric_devices.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    device_user_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    rfid_card_no: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    mobile_biometric_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    enrolled_by: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    user: Mapped["User"] = relationship("User", foreign_keys=[user_id], lazy="selectin")
+    device: Mapped["HrmsBiometricDevice | None"] = relationship(
+        "HrmsBiometricDevice", foreign_keys=[device_id], lazy="selectin"
+    )
+    enroller: Mapped["User | None"] = relationship("User", foreign_keys=[enrolled_by], lazy="selectin")
+
+
+class HrmsAttendancePunchLog(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """
+    Append-only raw IN/OUT punch & door-access event ledger.
+    Stores every swipe/punch across physical biometric machines, mobile fingerprint
+    testing punches, assigned office geofence punches, and regularizations.
+    Daily HrmsAttendance aggregates these via FIRST_IN_LAST_OUT + session pairing.
+    """
+
+    __tablename__ = "hrms_attendance_punch_logs"
+    __table_args__ = (
+        Index(
+            "uq_hrms_punch_log_device_event",
+            "device_id",
+            "device_event_id",
+            unique=True,
+            postgresql_where=text("device_id IS NOT NULL AND device_event_id IS NOT NULL"),
+            sqlite_where=text("device_id IS NOT NULL AND device_event_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_hrms_punch_logs_emp_date_time",
+            "employee_id",
+            "attendance_date",
+            "event_time",
+        ),
+    )
+
+    employee_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    attendance_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    event_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), default="AUTO", nullable=False)  # IN, OUT, AUTO
+    resolved_direction: Mapped[str | None] = mapped_column(String(10), nullable=True)  # IN, OUT
+    source: Mapped[str] = mapped_column(String(50), nullable=False, index=True)  # BIOMETRIC_TERMINAL, MOBILE_BIOMETRIC, GEOFENCE, REGULARIZATION
+    verification_method: Mapped[str] = mapped_column(String(50), nullable=False)  # FINGERPRINT, FACE, RFID, PIN, GPS, MANUAL
+    device_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("hrms_biometric_devices.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    device_event_id: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    device_user_id_raw: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    access_result: Mapped[str] = mapped_column(String(20), default="GRANTED", nullable=False, index=True)  # GRANTED, DENIED
+    denial_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    location_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("hrms_locations.id", ondelete="SET NULL"), nullable=True
+    )
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    accuracy_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    distance_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    clock_drift_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_debounced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    raw_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    employee: Mapped["User | None"] = relationship("User", foreign_keys=[employee_id], lazy="selectin")
+    device: Mapped["HrmsBiometricDevice | None"] = relationship(
+        "HrmsBiometricDevice", foreign_keys=[device_id], lazy="selectin"
+    )
+    location: Mapped["HrmsLocation | None"] = relationship(
+        "HrmsLocation", foreign_keys=[location_id], lazy="selectin"
+    )
 
 
 

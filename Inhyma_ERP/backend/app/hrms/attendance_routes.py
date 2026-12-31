@@ -35,6 +35,8 @@ from app.hrms.attendance_service import HrmsAttendanceService, IST
 logger = get_logger(__name__)
 from app.hrms.schemas import (
     AssignedOfficeRead,
+    AttendanceExemptionCreate,
+    AttendanceExemptionUpdate,
     AttendancePolicyRead,
     AttendancePolicyUpdate,
     AttendanceRecordRead,
@@ -226,7 +228,9 @@ async def get_today_attendance(
         if target_id == ctx.user_id
         else (await _load_employee_location_scope(db, target_id))[0]
     )
-    session_state = await service.get_today_session_state(target_id)
+    session_state = await service.get_today_session_state(
+        target_id, can_view_overtime=ctx.can_view_overtime()
+    )
     if not target_loc_ids:
         session_state.has_assigned_location = False
         session_state.assigned_office = None
@@ -307,7 +311,9 @@ async def get_calendar(
     now = datetime.now(IST)
     y = year or now.year
     m = month or now.month
-    calendar_days = await service.get_calendar(target_id, y, m)
+    calendar_days = await service.get_calendar(
+        target_id, y, m, can_view_overtime=ctx.can_view_overtime()
+    )
     return build_success_response(
         data=[d.model_dump(mode="json") for d in calendar_days],
         message="Monthly attendance calendar retrieved successfully.",
@@ -371,6 +377,7 @@ async def get_all_calendar(
         search=search,
         page=page,
         page_size=page_size,
+        can_view_overtime=ctx.can_view_overtime(),
     )
     envelope = build_success_response(
         data=calendar_matrix,
@@ -615,6 +622,10 @@ async def export_attendance(
     year: Optional[int] = Query(None, description="Calendar year (e.g. 2026)"),
     month: Optional[int] = Query(None, description="Calendar month (1-12)"),
     employee_id: Optional[str] = Query(None, description="Optional employee UUID or employee code filter or 'ALL'"),
+    include_biometric_details: bool = Query(
+        False,
+        description="When true, appends Biometric & Working Summary, Daily Entry & Exit Sessions, and Raw Door & Punch Log tabs.",
+    ),
     ctx: HrmsUserContext = Depends(get_hrms_user_context),
     service: HrmsAttendanceService = Depends(get_attendance_service),
     db: AsyncSession = Depends(get_db_session),
@@ -717,6 +728,8 @@ async def export_attendance(
             allowed_employee_ids=allowed_ids,
             is_admin=is_admin,
             calendar_month_name=calendar_month_name,
+            include_biometric_details=include_biometric_details,
+            include_overtime=ctx.can_view_overtime(),
         )
 
         target_label = "All_Employees"
@@ -765,5 +778,161 @@ async def export_attendance(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to export attendance Excel: {str(exc)}",
         )
+
+
+@router.get("/report-summary")
+async def get_attendance_report_summary(
+    start_date: Optional[date] = Query(None, description="From date (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(None, description="To date (YYYY-MM-DD)"),
+    year: Optional[int] = Query(None, description="Calendar year (e.g. 2026)"),
+    month: Optional[int] = Query(None, description="Calendar month (1-12)"),
+    employee_id: Optional[str] = Query(None, description="Optional employee UUID or code or 'ALL'"),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
+    service: HrmsAttendanceService = Depends(get_attendance_service),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """JSON attendance + biometric/door entry-exit & inside/outside summary for the Report UI."""
+    ctx.require_module_access("attendance")
+
+    resolved_emp_id: Optional[uuid.UUID] = None
+    if employee_id and employee_id.strip() and employee_id.strip().upper() != "ALL":
+        if not (ctx.is_admin or ctx.is_hr):
+            try:
+                parsed_uuid = uuid.UUID(employee_id.strip())
+                if ctx.is_manager:
+                    if parsed_uuid not in ctx.managed_employee_ids:
+                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
+                elif parsed_uuid != ctx.user_id:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
+            except ValueError:
+                pass
+        target_user = await resolve_hrms_employee_or_404(db, employee_id, error_label="employee")
+        resolved_emp_id = target_user.id
+
+    if year is not None and month is not None:
+        if month < 1 or month > 12:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Month must be between 1 and 12.")
+        _, num_days = calendar.monthrange(year, month)
+        resolved_start = date(year, month, 1)
+        resolved_end = date(year, month, num_days)
+    elif start_date is not None and end_date is not None:
+        if start_date > end_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Start date cannot be after end date.")
+        resolved_start = start_date
+        resolved_end = end_date
+    elif start_date is not None:
+        resolved_start = start_date
+        resolved_end = start_date
+    elif end_date is not None:
+        resolved_start = end_date
+        resolved_end = end_date
+    else:
+        now_date = datetime.now(IST).date()
+        _, num_days = calendar.monthrange(now_date.year, now_date.month)
+        resolved_start = date(now_date.year, now_date.month, 1)
+        resolved_end = date(now_date.year, now_date.month, num_days)
+
+    is_admin = ctx.is_admin or ctx.is_hr
+    allowed_ids = None
+    if not is_admin:
+        if ctx.is_manager:
+            if resolved_emp_id:
+                ctx.require_employee_access(resolved_emp_id)
+            else:
+                allowed_ids = ctx.managed_employee_ids
+        else:
+            if resolved_emp_id and resolved_emp_id != ctx.user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
+            resolved_emp_id = ctx.user_id
+
+    data = await service.get_attendance_report_summary(
+        start_date=resolved_start,
+        end_date=resolved_end,
+        employee_id=resolved_emp_id,
+        allowed_employee_ids=allowed_ids,
+        is_admin=is_admin,
+        include_overtime=ctx.can_view_overtime(),
+    )
+    return build_success_response(
+        data=data,
+        message="Attendance report summary retrieved successfully.",
+    )
+
+
+# ===========================================================================
+# Attendance Exemptions CRUD
+# ===========================================================================
+
+@router.get("/exemptions")
+async def list_attendance_exemptions(
+    service: HrmsAttendanceService = Depends(get_attendance_service),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
+):
+    ctx.require_module_access("attendance")
+    if not (ctx.is_admin or ctx.is_hr or ctx.can_configure_attendance() or ctx.can_view_setup()):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied. Attendance configuration or HR permission is required to view exemptions.",
+        )
+    rows = await service.list_exemptions()
+    return build_success_response(
+        data=[r.model_dump(mode="json") for r in rows],
+        message="Attendance exemptions retrieved successfully.",
+    )
+
+
+@router.post("/exemptions", status_code=status.HTTP_201_CREATED)
+async def create_attendance_exemption(
+    payload: AttendanceExemptionCreate,
+    service: HrmsAttendanceService = Depends(get_attendance_service),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
+):
+    ctx.require_module_access("attendance")
+    if not ctx.can_configure_attendance():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied. Attendance configuration permission is required.",
+        )
+    row = await service.create_exemption(payload, created_by=ctx.user_id)
+    return build_success_response(
+        data=row.model_dump(mode="json"),
+        message="Employee added to attendance exemption.",
+    )
+
+
+@router.put("/exemptions/{exemption_id}")
+async def update_attendance_exemption(
+    exemption_id: uuid.UUID,
+    payload: AttendanceExemptionUpdate,
+    service: HrmsAttendanceService = Depends(get_attendance_service),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
+):
+    ctx.require_module_access("attendance")
+    if not ctx.can_configure_attendance():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied. Attendance configuration permission is required.",
+        )
+    row = await service.update_exemption(exemption_id, payload)
+    return build_success_response(
+        data=row.model_dump(mode="json"),
+        message="Attendance exemption updated.",
+    )
+
+
+@router.delete("/exemptions/{exemption_id}")
+async def delete_attendance_exemption(
+    exemption_id: uuid.UUID,
+    service: HrmsAttendanceService = Depends(get_attendance_service),
+    ctx: HrmsUserContext = Depends(get_hrms_user_context),
+):
+    ctx.require_module_access("attendance")
+    if not ctx.can_configure_attendance():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied. Attendance configuration permission is required.",
+        )
+    await service.delete_exemption(exemption_id)
+    return build_success_response(data=None, message="Attendance exemption removed.")
 
 

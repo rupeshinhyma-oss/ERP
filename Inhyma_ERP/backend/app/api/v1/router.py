@@ -81,6 +81,7 @@ from app.financial_planning.routes import router as financial_planning_router
 from app.cargo_overview.routes import router as cargo_overview_router
 from app.hrms.routes import router as hrms_router
 from app.hrms.attendance_routes import router as hrms_attendance_router
+from app.hrms.biometric_routes import router as hrms_biometric_router
 from app.hrms.leave_routes import router as hrms_leave_router
 from app.hrms.asset_routes import router as hrms_asset_router
 from app.hrms.expense_routes import router as hrms_expense_router
@@ -102,6 +103,7 @@ api_router.include_router(crm_quotation_router)
 api_router.include_router(hrms_router)
 api_router.include_router(hrms_employee_router)
 api_router.include_router(hrms_attendance_router)
+api_router.include_router(hrms_biometric_router)
 api_router.include_router(hrms_leave_router)
 api_router.include_router(hrms_asset_router)
 api_router.include_router(hrms_expense_router)
